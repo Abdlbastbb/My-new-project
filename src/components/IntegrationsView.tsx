@@ -1,0 +1,860 @@
+import { useEffect, useState } from 'react';
+import {
+  ArrowRight,
+  BookOpen,
+  Check,
+  Copy,
+  KeyRound,
+  Plug,
+  RefreshCw,
+  Terminal,
+  Webhook,
+} from 'lucide-react';
+import type { NavSectionId } from '../lib/navigation';
+import { useSentinel } from '../lib/sentinelStore';
+import {
+  FilterButtonGroup,
+  PageHeader,
+  SegmentedTabs,
+  SurfacePanel,
+} from './SentinelPrimitives';
+import { AgentStatusLabel, formatRelativeTime } from './StatusText';
+
+type CatalogFilter = 'all' | 'framework' | 'model_provider' | 'alerting';
+type CredentialsTab = 'credentials' | 'webhooks' | 'catalog';
+
+function resolveCredentialsTab(hint?: string): CredentialsTab {
+  if (hint === 'webhooks' || hint === 'catalog') return hint;
+  return 'credentials';
+}
+
+const BOUNDARY_MATRIX_ROWS = [
+  {
+    integration: 'Native TS SDK',
+    intercepted: 'Protected action requests, /start, /complete, telemetry',
+    notIntercepted: 'Direct process I/O outside executeProtectedAction',
+    enforcementPoint: 'Gateway PEP + downstream /verify-capability',
+    identityBinding: 'SHA-256 API key + optional HMAC nonce signature',
+    authorizationCheck: 'Fail-closed PDP + capability token + digest binding',
+    failureMode: 'Throws SentinelClientError; blocks tool callback',
+    credentialHandling: 'Key hashed server-side; short-lived scoped capability',
+  },
+  {
+    integration: 'Node.js + PEP',
+    intercepted: 'Inbound HTTP resource mutations carrying x-sentinel-capability',
+    notIntercepted: 'Direct DB/disk writes if network allows bypassing PEP server',
+    enforcementPoint: 'createProtectedResourcePep.verifyIncomingHeaders()',
+    identityBinding: 'Capability token claims (sub, jti, cid, ctg, tgt)',
+    authorizationCheck: 'Server /verify-capability + single-use replay lock',
+    failureMode: 'HTTP 401/403/409 aborts mutation before ledger write',
+    credentialHandling: 'Only short-lived capability forwarded; never agent key',
+  },
+  {
+    integration: 'Custom HTTP',
+    intercepted: 'HTTP calls routed through /gateway/executions',
+    notIntercepted: 'Unproxied third-party sockets if agent skips gateway',
+    enforcementPoint: 'Control-plane Gateway + target resource verifier',
+    identityBinding: 'x-sentinel-api-key + agent_id/org_id match',
+    authorizationCheck: 'Pre-execution policy + UTC window + approval gate',
+    failureMode: 'HTTP 401/403/409 aborts dispatch before side effect',
+    credentialHandling: 'Bearer/secrets scrubbed; rotation invalidates old key',
+  },
+  {
+    integration: 'LangChain Guard',
+    intercepted: 'Wrapped tool.invoke() calls via guardLangChainTool',
+    notIntercepted: 'Unwrapped standard LangChain tools',
+    enforcementPoint: 'Tool wrapper pre-hook + Gateway /start lock',
+    identityBinding: 'Bound SentinelAgentClient instance',
+    authorizationCheck: 'Category + tool/resource glob scopes + approval',
+    failureMode: 'Throws before underlying func() executes',
+    credentialHandling: 'Passes executionReceipt + capabilityToken to func',
+  },
+  {
+    integration: 'LangGraph Node',
+    intercepted: 'Graph node transitions via createSentinelLangGraphNode',
+    notIntercepted: 'State mutations outside guarded graph nodes',
+    enforcementPoint: 'Node entrypoint; interrupts on APPROVAL_REQUIRED',
+    identityBinding: 'Bound SentinelAgentClient instance',
+    authorizationCheck: 'Pre-node PDP check; no wait loop on held state',
+    failureMode: 'Returns blocked or interrupted_for_approval',
+    credentialHandling: 'No agent secret written into graph state object',
+  },
+  {
+    integration: 'n8n Workflow',
+    intercepted: 'HTTP Request nodes calling /gateway/executions & /start',
+    notIntercepted: 'Independent n8n nodes bypassing SENTINEL branch',
+    enforcementPoint: 'Branch IF gate on state === EXECUTING + receipt',
+    identityBinding: 'n8n credential header x-sentinel-api-key',
+    authorizationCheck: 'Workflow pauses/halts unless /start yields receipt',
+    failureMode: 'Workflow routes to denied/escalation branch',
+    credentialHandling: 'Credential stored in n8n vault; redacted in payloads',
+  },
+];
+
+export function IntegrationsView({
+  section,
+  initialTab,
+  onNavigate,
+}: {
+  section: 'developer-docs' | 'api-credentials';
+  initialTab?: string;
+  onNavigate: (target: NavSectionId, explicitSubTab?: string, agentId?: string) => void;
+}) {
+  const {
+    workspace,
+    agentPlaintextKeys,
+    rotateAgentKey,
+    updateIntegration,
+    testIntegrationEndpoint,
+  } = useSentinel();
+  const [activeTab, setActiveTab] = useState<CredentialsTab>(() =>
+    resolveCredentialsTab(initialTab)
+  );
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [rotatingId, setRotatingId] = useState<string | null>(null);
+  const [editingHosts, setEditingHosts] = useState<Record<string, string>>({});
+  const [testingId, setTestingId] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, { ok: boolean; message: string }>>(
+    {}
+  );
+  const [catalogFilter, setCatalogFilter] = useState<CatalogFilter>('all');
+  const [activeGuideStep, setActiveGuideStep] = useState<number>(1);
+
+  useEffect(() => {
+    setActiveTab(resolveCredentialsTab(initialTab));
+  }, [initialTab]);
+
+  if (!workspace) return null;
+
+  const handleCopy = (id: string, text: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(null), 2000);
+  };
+
+  const handleRotate = async (agentId: string) => {
+    setRotatingId(agentId);
+    try {
+      await rotateAgentKey(agentId);
+    } finally {
+      setRotatingId(null);
+    }
+  };
+
+  const handleTestEndpoint = async (id: string, fallbackHost: string) => {
+    const raw = (editingHosts[id] ?? fallbackHost).trim();
+    const urlToTest =
+      raw.startsWith('http://') || raw.startsWith('https://')
+        ? raw
+        : raw
+          ? `https://${raw}/sentinel-webhook`
+          : '';
+    if (!urlToTest) {
+      setTestResults((prev) => ({
+        ...prev,
+        [id]: { ok: false, message: 'Enter an HTTPS endpoint URL or host before validating.' },
+      }));
+      return;
+    }
+    setTestingId(id);
+    try {
+      const res = await testIntegrationEndpoint(id, urlToTest);
+      setTestResults((prev) => ({
+        ...prev,
+        [id]: { ok: res.ok, message: res.message },
+      }));
+      if (res.ok && res.endpointHost) {
+        setEditingHosts((prev) => ({ ...prev, [id]: res.endpointHost! }));
+      }
+    } finally {
+      setTestingId(null);
+    }
+  };
+
+  const primaryAgent = workspace.agents[0];
+  const origin = window.location.origin;
+
+  const curlSnippet = `curl -X POST "${origin}/api/v1/events/ingest" \\
+  -H "Content-Type: application/json" \\
+  -H "x-sentinel-api-key: <AGENT_API_KEY>" \\
+  -d '{
+    "event_id": "evt_unique_001",
+    "agent_id": "${primaryAgent?.id || 'agt_id'}",
+    "organization_id": "${workspace.organization.id}",
+    "event_type": "tool_call",
+    "action": "data_export",
+    "resource": "snowflake.customer_records",
+    "timestamp": "${new Date().toISOString()}",
+    "metadata": {
+      "toolName": "snowflake.export_csv",
+      "payloadSummary": "Export billing table snapshot",
+      "model": "gpt-4o",
+      "tokensInput": 1800,
+      "tokensOutput": 520
+    }
+  }'`;
+
+  if (section === 'developer-docs') {
+    const sdkSnippet = `import { SentinelAgentClient } from './src/sdk/sentinelClient';
+
+const client = new SentinelAgentClient({
+  baseUrl: '${origin}',
+  apiKey: process.env.SENTINEL_AGENT_KEY!,
+  signingSecret: process.env.SENTINEL_SIGNING_SECRET, // optional HMAC-SHA256 signing
+});
+
+// Explicit Enforcement Lifecycle:
+// REQUESTED -> VALIDATING -> APPROVAL_REQUIRED -> APPROVED -> EXECUTING -> COMPLETED
+const result = await client.executeProtectedAction(
+  {
+    actionCategory: 'financial_tx',
+    toolName: 'stripe.bulk_refund',
+    targetResource: 'prod/payouts/batch_09',
+    idempotencyKey: 'refund-batch-09',
+    payloadSummary: 'Refund 3 duplicate charges',
+  },
+  async ({ executionReceipt, capabilityToken }) => {
+    // Forward capabilityToken to downstream PEP resource
+    return { refundedCount: 3, receipt: executionReceipt, hasCap: Boolean(capabilityToken) };
+  },
+  { pollIntervalMs: 1000, timeoutMs: 60_000 }
+);`;
+
+    const onboardingSteps = [
+      {
+        step: 1,
+        title: 'Issue Agent Credentials',
+        summary:
+          'Register an autonomous agent or rotate an existing SHA-256 API key inside Credentials & Catalog.',
+        ctaLabel: 'Open Credentials',
+        onClick: () => onNavigate('api-credentials', 'credentials'),
+      },
+      {
+        step: 2,
+        title: 'Configure SDK Client',
+        summary:
+          'Instantiate SentinelAgentClient with SENTINEL_URL, your agent API key, and optional HMAC signingSecret.',
+        ctaLabel: 'Inspect SDK Code',
+        onClick: () => setActiveGuideStep(2),
+      },
+      {
+        step: 3,
+        title: 'Bind Agent Identity',
+        summary:
+          'Every API call is cryptographically bound to agent_id, org_id, environment, and server-side key hash.',
+        ctaLabel: 'Open Agent Profile',
+        onClick: () => onNavigate('agent-details', 'profile', primaryAgent?.id),
+      },
+      {
+        step: 4,
+        title: 'Define Least-Privilege Scopes',
+        summary:
+          'Restrict allowed action categories, globbed tool/target scopes, and credential expiry windows per agent.',
+        ctaLabel: 'Edit Capabilities',
+        onClick: () => onNavigate('agent-details', 'capabilities', primaryAgent?.id),
+      },
+      {
+        step: 5,
+        title: 'Enforce Gateway & Downstream PEP',
+        summary:
+          'Wrap side-effect tools with executeProtectedAction and verify x-sentinel-capability on target servers via createProtectedResourcePep.',
+        ctaLabel: 'View Endpoint Contracts',
+        onClick: () => setActiveGuideStep(5),
+      },
+      {
+        step: 6,
+        title: 'Verify Live Event Ingestion',
+        summary:
+          'Send a signed or dry-run telemetry event through the gateway and confirm fail-closed PDP evaluation.',
+        ctaLabel: 'Open Live Gateway',
+        onClick: () => onNavigate('activity-monitor'),
+      },
+      {
+        step: 7,
+        title: 'Monitor Protected Executions',
+        summary:
+          'Inspect execution state transitions, capability JTIs, and verifiable evidence bundles in real time.',
+        ctaLabel: 'Open Executions',
+        onClick: () => onNavigate('execution-history'),
+      },
+    ];
+
+    const selectedGuide =
+      onboardingSteps.find((s) => s.step === activeGuideStep) ?? onboardingSteps[0];
+
+    return (
+      <div className="space-y-6">
+        <PageHeader
+          eyebrow="Developer Platform"
+          title="Developer Onboarding, SDK & Security Boundaries"
+          description="Guided 7-step integration workflow, TypeScript SDK contracts, downstream PEP verification, and explicit runtime boundaries across TypeScript, Node.js, LangChain, LangGraph, and n8n."
+          actions={
+            <button
+              type="button"
+              onClick={() => onNavigate('api-credentials', 'credentials')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white rounded-md"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>Manage API Credentials</span>
+            </button>
+          }
+        />
+
+        {/* 7-Step Developer Onboarding Workflow */}
+        <SurfacePanel
+          title="7-Step Agent Integration Workflow"
+          description="Follow each checkpoint to move an autonomous agent from key issuance to downstream PEP enforcement."
+        >
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-2">
+              {onboardingSteps.map((s) => {
+                const selected = s.step === activeGuideStep;
+                return (
+                  <button
+                    key={s.step}
+                    type="button"
+                    onClick={() => setActiveGuideStep(s.step)}
+                    className={`p-3 rounded-md border text-left transition-colors ${
+                      selected
+                        ? 'bg-blue-600/15 border-blue-500/50 text-slate-100'
+                        : 'bg-[#070B14] border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                    }`}
+                  >
+                    <p className="font-mono text-[10px] text-blue-400">STEP 0{s.step}</p>
+                    <p className="text-xs font-medium mt-1 leading-snug">{s.title}</p>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="p-4 rounded-md bg-[#070B14] border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <p className="text-xs font-semibold text-slate-100">
+                  Step {selectedGuide.step}: {selectedGuide.title}
+                </p>
+                <p className="text-xs text-slate-400 leading-relaxed">{selectedGuide.summary}</p>
+              </div>
+              <button
+                type="button"
+                onClick={selectedGuide.onClick}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 rounded-md shrink-0"
+              >
+                <span>{selectedGuide.ctaLabel}</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </SurfacePanel>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <SurfacePanel
+            title="TypeScript SDK (src/sdk/sentinelClient.ts)"
+            headerRight={
+              <button
+                type="button"
+                onClick={() => handleCopy('sdk-doc', sdkSnippet)}
+                className="inline-flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300"
+              >
+                {copiedId === 'sdk-doc' ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                <span>{copiedId === 'sdk-doc' ? 'Copied' : 'Copy'}</span>
+              </button>
+            }
+          >
+            <div className="space-y-3">
+              <div className="flex items-center gap-2 text-xs text-slate-400">
+                <Terminal className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                <span>Fail-closed execution wrapper with automatic approval polling</span>
+              </div>
+              <pre className="bg-[#070B14] border border-slate-800 rounded-md p-4 text-[11px] font-mono text-cyan-200 overflow-x-auto leading-relaxed">
+                {sdkSnippet}
+              </pre>
+              <div className="text-[11px] text-slate-400 space-y-1">
+                <p className="font-semibold text-slate-300">
+                  Runnable Repository Examples (/examples/README.md):
+                </p>
+                <p className="font-mono text-slate-400">
+                  /examples/nodejs-pep-resource-agent.ts · /examples/custom-http-agent.ts
+                </p>
+                <p className="font-mono text-slate-400">
+                  /examples/langchain-tool-guard.ts · /examples/langgraph-node-guard.ts · /examples/n8n-workflow.json
+                </p>
+                <p className="text-slate-400 pt-1">
+                  Exports <code className="font-mono text-cyan-300">createProtectedResourcePep</code>,{' '}
+                  <code className="font-mono text-cyan-300">createFinancialTransactionGuard</code>,{' '}
+                  <code className="font-mono text-cyan-300">createDatabaseOperationGuard</code>,{' '}
+                  <code className="font-mono text-cyan-300">createRestApiPepGuard</code>,{' '}
+                  <code className="font-mono text-cyan-300">createFileExportGuard</code>, and{' '}
+                  <code className="font-mono text-cyan-300">getExecutionEvidence</code>.
+                </p>
+              </div>
+            </div>
+          </SurfacePanel>
+
+          <SurfacePanel
+            title="SOEP-1.0 Gateway &amp; Ed25519 Signing Contracts"
+            headerRight={<BookOpen className="w-4 h-4 text-cyan-400" />}
+          >
+            <div className="divide-y divide-slate-800/70 text-xs text-slate-300">
+              <div className="py-2.5">
+                <span className="font-mono text-cyan-300">GET /.well-known/sentinel-enforcement-protocol.json &amp; /.well-known/sentinel-jwks.json</span> — Public SOEP-1.0 protocol discovery manifest and Ed25519 public JWKS verification key ring.
+              </div>
+              <div className="py-2.5">
+                <span className="font-mono text-emerald-400">POST /api/v1/gateway/executions</span> — Creates tracked execution (<code className="font-mono text-slate-200">APPROVED</code>, <code className="font-mono text-slate-200">APPROVAL_REQUIRED</code> 202, or <code className="font-mono text-slate-200">REJECTED</code> 403) with idempotency keys, argument binding, and monotonic <code className="font-mono text-slate-200">delegation</code> narrowing.
+              </div>
+              <div className="py-2.5">
+                <span className="font-mono text-amber-300">POST /api/v1/gateway/executions/:id/start</span> — Acquires concurrency lock, checks credential expiry, post-approval <code className="font-mono text-slate-200">requestDigest</code> binding &amp; policy drift, issues <code className="font-mono text-slate-200">rcp_*</code> receipt + Ed25519 <code className="font-mono text-slate-200">sentinel-cap+jwt</code> capability token (<code className="font-mono text-slate-200">kid</code>, <code className="font-mono text-slate-200">operationParamsDigest</code>).
+              </div>
+              <div className="py-2.5">
+                <span className="font-mono text-purple-300">POST /api/v1/gateway/verify-capability</span> — Accepts <code className="font-mono text-slate-200">x-sentinel-service-key</code> (<code className="font-mono text-slate-200">snt_srv_*</code>) or agent auth; verifies Ed25519 signature, revoked <code className="font-mono text-slate-200">kid</code>, service audience, <code className="font-mono text-slate-200">operationParamsDigest</code>, and atomic single-use <code className="font-mono text-slate-200">jti</code> consumption.
+              </div>
+              <div className="py-2.5">
+                <span className="font-mono text-cyan-300">POST /api/v1/gateway/executions/:id/complete &amp; GET /api/v1/gateway/executions</span> — Finalizes state (<code className="font-mono text-slate-200">COMPLETED</code>/<code className="font-mono text-slate-200">FAILED</code>) with <code className="font-mono text-slate-200">AUDIT_COMMIT</code>; lists token-redacted execution &amp; capability status.
+              </div>
+              <div className="py-2.5">
+                <span className="font-mono text-slate-200">GET /api/v1/audit/evidence/:id &amp; /api/v1/service-identities</span> — Exports SOEP-1.0 verifiable evidence bundles and manages audience-bound downstream PEP service identities.
+              </div>
+              <div className="py-2.5">
+                <span className="font-mono text-slate-200">Optional Request Signing Headers</span> — <code className="font-mono text-slate-200">x-sentinel-timestamp</code> (ms, ±5m skew), <code className="font-mono text-slate-200">x-sentinel-nonce</code> (10m persistent replay window), <code className="font-mono text-slate-200">x-sentinel-signature</code> (<code className="font-mono text-slate-200">HMAC-SHA256(METHOD|PATH|TS|NONCE|RAWBODY)</code>).
+              </div>
+            </div>
+          </SurfacePanel>
+        </div>
+
+        <SurfacePanel
+          title="Integration Security Boundary Matrix (Explicit Guarantees)"
+          description="SENTINEL enforces pre-execution gates at the gateway and downstream PEP verifiers — it cannot intercept out-of-band OS syscalls executed by unmanaged processes."
+          padded={false}
+        >
+          <div className="md:hidden divide-y divide-slate-800/70">
+            {BOUNDARY_MATRIX_ROWS.map((row) => (
+              <div key={row.integration} className="p-4 space-y-2 text-xs">
+                <p className="font-semibold text-slate-100">{row.integration}</p>
+                <p className="font-mono text-[11px] text-cyan-300">{row.enforcementPoint}</p>
+                <div className="space-y-1 text-[11px] text-slate-300">
+                  <p>
+                    <span className="text-slate-500">Intercepted:</span> {row.intercepted}
+                  </p>
+                  <p>
+                    <span className="text-slate-500">Not Intercepted:</span> {row.notIntercepted}
+                  </p>
+                  <p>
+                    <span className="text-slate-500">Authorization:</span> {row.authorizationCheck}
+                  </p>
+                  <p className="text-amber-300">
+                    <span className="text-slate-500">Failure Mode:</span> {row.failureMode}
+                  </p>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="hidden md:block overflow-x-auto">
+            <table className="w-full text-left text-[11px]">
+              <thead>
+                <tr className="border-b border-slate-800 bg-[#0A0F1D] text-slate-400">
+                  <th className="py-2.5 px-3 font-medium">Integration</th>
+                  <th className="py-2.5 px-3 font-medium">Intercepted</th>
+                  <th className="py-2.5 px-3 font-medium">Not Intercepted</th>
+                  <th className="py-2.5 px-3 font-medium">Enforcement Point</th>
+                  <th className="py-2.5 px-3 font-medium">Identity Binding</th>
+                  <th className="py-2.5 px-3 font-medium">Authorization Check</th>
+                  <th className="py-2.5 px-3 font-medium">Failure Mode</th>
+                  <th className="py-2.5 px-3 font-medium">Credential Handling</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70 text-slate-300">
+                {BOUNDARY_MATRIX_ROWS.map((row) => (
+                  <tr key={row.integration} className="hover:bg-slate-800/20 align-top">
+                    <td className="py-2.5 px-3 font-medium text-slate-100 whitespace-nowrap">
+                      {row.integration}
+                    </td>
+                    <td className="py-2.5 px-3">{row.intercepted}</td>
+                    <td className="py-2.5 px-3 text-slate-400">{row.notIntercepted}</td>
+                    <td className="py-2.5 px-3 font-mono text-cyan-300">{row.enforcementPoint}</td>
+                    <td className="py-2.5 px-3">{row.identityBinding}</td>
+                    <td className="py-2.5 px-3">{row.authorizationCheck}</td>
+                    <td className="py-2.5 px-3 text-amber-300">{row.failureMode}</td>
+                    <td className="py-2.5 px-3">{row.credentialHandling}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </SurfacePanel>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 text-xs">
+          <SurfacePanel title="Security Architecture">
+            <p className="text-slate-400 leading-relaxed">
+              Agent keys are stored only as SHA-256 hashes and verified with timing-safe comparison. Server-side RBAC enforces <code className="font-mono text-slate-300">viewer</code>, <code className="font-mono text-slate-300">operator</code>, and <code className="font-mono text-slate-300">admin</code> privileges across containment, policy simulation, gateway sync, and approval decisions. Payloads are scrubbed for secrets and regulated patterns before persistence.
+            </p>
+          </SurfacePanel>
+          <SurfacePanel title="Deployment, Backup & Recovery">
+            <p className="text-slate-400 leading-relaxed">
+              Tenant records reside in Cloud Firestore (<code className="font-mono text-slate-300">firestore.rules</code>). Active gateway executions, replay nonces, dedupe caches, hash-chained + HMAC-signed audit logs, and webhook DLQ snapshots flush atomically to <code className="font-mono text-slate-300">.sentinel-runtime/gateway-state.json</code>. Use Organization &amp; Privacy → Export Archive for portable JSON backups.
+            </p>
+          </SurfacePanel>
+          <SurfacePanel title="Troubleshooting & Known Boundaries">
+            <p className="text-slate-400 leading-relaxed">
+              HTTP 409 indicates duplicate event/nonce replay, capability replay, payload conflict on an idempotency key, policy drift, expired approvals, or concurrent <code className="font-mono text-slate-300">/start</code> lock contention; 429 includes <code className="font-mono text-slate-300">Retry-After</code>. Current gateway state persistence targets a single Node instance; external WORM object-lock storage and Stripe payment collection are not enabled.
+            </p>
+          </SurfacePanel>
+        </div>
+      </div>
+    );
+  }
+
+  const webhooks = workspace.integrations.filter((i) => i.category === 'alerting');
+  const filteredConnectors = workspace.integrations.filter((i) =>
+    catalogFilter === 'all' ? true : i.category === catalogFilter
+  );
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        eyebrow="Developer Platform"
+        title="Credentials, Webhooks & Integration Catalog"
+        description="Manage per-agent SHA-256 credentials, SSRF-guarded outbound webhook endpoints, and connector validation states."
+      />
+
+      <SegmentedTabs
+        tabs={[
+          { id: 'credentials', label: 'API Credentials', count: workspace.agents.length },
+          { id: 'webhooks', label: 'Webhook Endpoints (SSRF-Guarded)', count: webhooks.length },
+          { id: 'catalog', label: 'Integration Catalog', count: workspace.integrations.length },
+        ]}
+        value={activeTab}
+        onChange={setActiveTab}
+        ariaLabel="Credentials and integrations tabs"
+      />
+
+      {activeTab === 'credentials' && (
+        <div className="space-y-6">
+          <SurfacePanel
+            title="Agent API Credentials & Cryptographic Keys"
+            description="Plaintext tokens are shown only during initial issuance or rotation in the active session."
+            padded={false}
+          >
+            <div className="md:hidden divide-y divide-slate-800/70">
+              {workspace.agents.map((ag) => {
+                const sessionKey = agentPlaintextKeys[ag.id];
+                return (
+                  <div key={ag.id} className="p-4 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="font-medium text-slate-100">{ag.name}</p>
+                        <p className="font-mono text-[11px] text-slate-500">{ag.id}</p>
+                      </div>
+                      <AgentStatusLabel status={ag.status} />
+                    </div>
+                    <p className="font-mono text-[11px] text-cyan-300">
+                      Prefix: {ag.apiKeyPrefix}
+                    </p>
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      {sessionKey && !ag.keyRevoked ? (
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(ag.id, sessionKey)}
+                          className="inline-flex items-center gap-1.5 text-xs font-mono text-emerald-300 hover:text-emerald-200"
+                        >
+                          {copiedId === ag.id ? (
+                            <>
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Copied Key</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>Copy Key</span>
+                            </>
+                          )}
+                        </button>
+                      ) : (
+                        <span className="text-[11px] font-mono text-slate-500">
+                          {ag.keyRevoked ? 'Revoked' : 'Hash stored only'}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        disabled={rotatingId === ag.id}
+                        onClick={() => handleRotate(ag.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 rounded-md"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>{rotatingId === ag.id ? 'Rotating...' : 'Rotate Key'}</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-800 text-slate-400 bg-[#0A0F1D]">
+                    <th className="py-3 px-4 font-medium">Agent</th>
+                    <th className="py-3 px-4 font-medium">Status</th>
+                    <th className="py-3 px-4 font-medium">Key Prefix</th>
+                    <th className="py-3 px-4 font-medium">Session Secret</th>
+                    <th className="py-3 px-4 font-medium text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70">
+                  {workspace.agents.map((ag) => {
+                    const sessionKey = agentPlaintextKeys[ag.id];
+                    return (
+                      <tr key={ag.id} className="hover:bg-slate-800/20">
+                        <td className="py-3 px-4">
+                          <p className="font-medium text-slate-100">{ag.name}</p>
+                          <p className="font-mono text-[11px] text-slate-500">{ag.id}</p>
+                        </td>
+                        <td className="py-3 px-4">
+                          <AgentStatusLabel status={ag.status} />
+                        </td>
+                        <td className="py-3 px-4 font-mono text-cyan-300">{ag.apiKeyPrefix}</td>
+                        <td className="py-3 px-4">
+                          {sessionKey && !ag.keyRevoked ? (
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(ag.id, sessionKey)}
+                              className="inline-flex items-center gap-1.5 text-xs font-mono text-emerald-300 hover:text-emerald-200"
+                            >
+                              {copiedId === ag.id ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>Copied Key</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3.5 h-3.5" />
+                                  <span>Copy Key</span>
+                                </>
+                              )}
+                            </button>
+                          ) : (
+                            <span className="text-[11px] font-mono text-slate-500">
+                              {ag.keyRevoked ? 'Revoked' : 'Hash stored only'}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <button
+                            type="button"
+                            disabled={rotatingId === ag.id}
+                            onClick={() => handleRotate(ag.id)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 rounded-md"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            <span>{rotatingId === ag.id ? 'Rotating...' : 'Rotate Key'}</span>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </SurfacePanel>
+
+          <SurfacePanel
+            title="Quick Ingestion Verification (cURL)"
+            headerRight={
+              <button
+                type="button"
+                onClick={() => handleCopy('curl', curlSnippet)}
+                className="inline-flex items-center gap-1.5 text-xs text-blue-400 hover:text-blue-300"
+              >
+                {copiedId === 'curl' ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                <span>{copiedId === 'curl' ? 'Copied' : 'Copy'}</span>
+              </button>
+            }
+          >
+            <pre className="bg-[#070B14] border border-slate-800 rounded-md p-4 text-[11px] font-mono text-cyan-200 overflow-x-auto leading-relaxed">
+              {curlSnippet}
+            </pre>
+          </SurfacePanel>
+        </div>
+      )}
+
+      {activeTab === 'webhooks' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {webhooks.map((intg) => {
+            const hostValue = editingHosts[intg.id] ?? intg.endpointHost;
+            const feedback = testResults[intg.id];
+            return (
+              <SurfacePanel
+                key={intg.id}
+                title={intg.name}
+                headerRight={
+                  <span
+                    className={`text-xs font-mono ${
+                      intg.configured && intg.enabled
+                        ? 'text-emerald-400'
+                        : intg.configured
+                          ? 'text-amber-300'
+                          : 'text-slate-500'
+                    }`}
+                  >
+                    {intg.configured
+                      ? intg.enabled
+                        ? 'Validated & Enabled'
+                        : 'Configured (Paused)'
+                      : 'Unconfigured'}
+                  </span>
+                }
+              >
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Destination URL or Hostname (SSRF-filtered: public HTTPS only)
+                    </label>
+                    <input
+                      type="text"
+                      value={hostValue}
+                      onChange={(e) =>
+                        setEditingHosts((prev) => ({ ...prev, [intg.id]: e.target.value }))
+                      }
+                      placeholder="https://hooks.example.com/sentinel"
+                      className="w-full px-3 py-2 text-xs font-mono bg-[#070B14] border border-slate-800 rounded-md text-slate-100 focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+
+                  {feedback && (
+                    <p className={`text-xs ${feedback.ok ? 'text-emerald-400' : 'text-red-400'}`}>
+                      {feedback.message}
+                    </p>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <span className="text-[11px] font-mono text-slate-500 flex items-center gap-1.5">
+                      <Webhook className="w-3.5 h-3.5 text-blue-400" />
+                      <span>
+                        {intg.lastTestedAtMs > 0
+                          ? `Tested ${formatRelativeTime(intg.lastTestedAtMs)}`
+                          : 'Not yet validated'}
+                      </span>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={testingId === intg.id}
+                        onClick={() => handleTestEndpoint(intg.id, intg.endpointHost)}
+                        className="px-3 py-1.5 text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-md"
+                      >
+                        {testingId === intg.id ? 'Validating...' : 'Validate & Test'}
+                      </button>
+                      {intg.configured && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateIntegration(intg.id, {
+                              endpointHost: hostValue,
+                              configured: true,
+                              enabled: !intg.enabled,
+                            })
+                          }
+                          className="px-3 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md"
+                        >
+                          {intg.enabled ? 'Disable' : 'Enable'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </SurfacePanel>
+            );
+          })}
+        </div>
+      )}
+
+      {activeTab === 'catalog' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-slate-400">
+              Connectors explicitly show whether real endpoint credentials have been configured and validated — no simulated connection statuses.
+            </p>
+            <FilterButtonGroup
+              options={[
+                { id: 'all', label: 'All Connectors' },
+                { id: 'framework', label: 'Frameworks' },
+                { id: 'model_provider', label: 'Model Providers' },
+                { id: 'alerting', label: 'Alerting & SIEM' },
+              ]}
+              value={catalogFilter}
+              onChange={setCatalogFilter}
+              ariaLabel="Filter connector catalog"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {filteredConnectors.map((intg) => {
+              const hostVal = editingHosts[intg.id] ?? intg.endpointHost;
+              const fb = testResults[intg.id];
+              return (
+                <div
+                  key={intg.id}
+                  className="bg-[#0D1322] border border-slate-800/80 rounded-lg p-5 flex flex-col justify-between gap-4"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2">
+                      <Plug className="w-4 h-4 text-blue-400 shrink-0" />
+                      <h3 className="text-sm font-semibold text-white">{intg.name}</h3>
+                    </div>
+                    <p
+                      className={`text-[11px] font-mono ${
+                        intg.configured ? 'text-emerald-400' : 'text-amber-300'
+                      }`}
+                    >
+                      {intg.configured
+                        ? intg.enabled
+                          ? 'Configured & Active'
+                          : 'Configured (Disabled)'
+                        : 'Unconfigured — Requires Endpoint/Credentials'}
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      Category: <span className="font-mono text-slate-300">{intg.category}</span>
+                    </p>
+                  </div>
+
+                  <div className="space-y-2">
+                    <input
+                      type="text"
+                      value={hostVal}
+                      onChange={(e) =>
+                        setEditingHosts((prev) => ({ ...prev, [intg.id]: e.target.value }))
+                      }
+                      placeholder="https://connector-endpoint.example.com"
+                      aria-label={`Endpoint for ${intg.name}`}
+                      className="w-full px-3 py-1.5 text-xs font-mono bg-[#070B14] border border-slate-800 rounded-md text-slate-100 placeholder-slate-500 focus:outline-none focus:border-blue-500"
+                    />
+                    {fb && (
+                      <p className={`text-[11px] ${fb.ok ? 'text-emerald-400' : 'text-red-400'}`}>
+                        {fb.message}
+                      </p>
+                    )}
+                    <button
+                      type="button"
+                      disabled={testingId === intg.id}
+                      onClick={() => handleTestEndpoint(intg.id, intg.endpointHost)}
+                      className="w-full px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 rounded-md"
+                    >
+                      {testingId === intg.id ? 'Validating...' : 'Save & Validate Endpoint'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

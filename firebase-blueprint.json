@@ -1,0 +1,327 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Authenticated user identity and active organization preference.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "defaultOrgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "Organization": {
+      "title": "Organization",
+      "description": "Tenant boundary isolating AI agents, policies, events, and audit logs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-z0-9-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "plan": { "type": "string", "enum": ["STARTER", "PROFESSIONAL", "BUSINESS", "ENTERPRISE", "Enterprise", "Growth", "Starter"] },
+        "monthlyBudgetUsd": { "type": "number" },
+        "rateLimitPerMinute": { "type": "number" },
+        "approvalTtlMinutes": { "type": "number" },
+        "retentionDays": { "type": "number" },
+        "autoBlockThreshold": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "slug", "ownerId", "plan", "monthlyBudgetUsd", "rateLimitPerMinute", "createdAt", "updatedAt"]
+    },
+    "OrgMember": {
+      "title": "Organization Member",
+      "description": "Role-based membership record inside an organization.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "role": { "type": "string", "enum": ["admin", "operator", "viewer"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "ownerUid", "email", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "Agent": {
+      "title": "AI Agent",
+      "description": "Registered autonomous AI employee managed by SENTINEL.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "identityCode": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "project": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "environment": { "type": "string", "enum": ["production", "staging", "sandbox"] },
+        "model": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "status": { "type": "string", "enum": ["ACTIVE", "PAUSED", "BLOCKED", "REVOKED", "OFFLINE", "Active", "Paused", "Blocked", "Offline"] },
+        "riskScore": { "type": "number" },
+        "apiKeyPrefix": { "type": "string", "minLength": 8, "maxLength": 24 },
+        "apiKeyHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "keyRevoked": { "type": "boolean" },
+        "description": { "type": "string", "maxLength": 500 },
+        "totalRequests": { "type": "number" },
+        "failedRequests": { "type": "number" },
+        "avgLatencyMs": { "type": "number" },
+        "estimatedCostUsd": { "type": "number" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "credentialExpiresAtMs": { "type": "number" },
+        "allowedCategories": { "type": "array" },
+        "allowedToolPatterns": { "type": "array" },
+        "allowedResourcePatterns": { "type": "array" },
+        "deniedToolPatterns": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "ownerUid", "name", "identityCode", "project", "environment", "model", "status", "riskScore", "apiKeyPrefix", "apiKeyHash", "keyRevoked", "description", "totalRequests", "estimatedCostUsd", "lastSeenAt", "createdAt", "updatedAt"]
+    },
+    "PermissionPolicy": {
+      "title": "Permission Policy",
+      "description": "Configurable authorization rule governing agent tool and resource access.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetAgentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actionCategory": { "type": "string", "enum": ["data_read", "data_export", "financial_tx", "credential_access", "code_exec", "external_api", "system_config"] },
+        "effect": { "type": "string", "enum": ["allow", "require_approval", "deny"] },
+        "maxCostPerCallUsd": { "type": "number" },
+        "enabled": { "type": "boolean" },
+        "description": { "type": "string", "maxLength": 300 },
+        "resourcePattern": { "type": "string", "maxLength": 200 },
+        "toolPattern": { "type": "string", "maxLength": 120 },
+        "allowedHoursUtc": { "type": "string", "maxLength": 20 },
+        "version": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "ownerUid", "name", "targetAgentId", "actionCategory", "effect", "maxCostPerCallUsd", "enabled", "description", "createdAt", "updatedAt"]
+    },
+    "ActivityEvent": {
+      "title": "Activity Event",
+      "description": "Validated telemetry event ingested from an AI agent.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "agentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "agentName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "eventType": { "type": "string", "enum": ["tool_call", "execution", "error", "permission_request", "auth_check"] },
+        "actionCategory": { "type": "string", "enum": ["data_read", "data_export", "financial_tx", "credential_access", "code_exec", "external_api", "system_config"] },
+        "toolName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "targetResource": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "decision": { "type": "string", "enum": ["allowed", "blocked", "pending_approval"] },
+        "riskLevel": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL", "Low", "Medium", "High", "Critical"] },
+        "riskReasons": { "type": "array" },
+        "model": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "tokensInput": { "type": "number" },
+        "tokensOutput": { "type": "number" },
+        "estimatedCostUsd": { "type": "number" },
+        "latencyMs": { "type": "number" },
+        "payloadSummary": { "type": "string", "maxLength": 500 },
+        "correlationId": { "type": "string", "maxLength": 128 },
+        "triggeredPolicyId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "ownerUid", "agentId", "agentName", "eventType", "actionCategory", "toolName", "targetResource", "decision", "riskLevel", "riskReasons", "model", "tokensInput", "tokensOutput", "estimatedCostUsd", "latencyMs", "payloadSummary", "createdAt"]
+    },
+    "ApprovalRequest": {
+      "title": "Approval Request",
+      "description": "Human-in-the-loop authorization request for protected agent operations.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "agentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "agentName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "toolName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "actionCategory": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "targetResource": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "riskLevel": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL", "Low", "Medium", "High", "Critical"] },
+        "justification": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "expired"] },
+        "executionOutcome": { "type": "string", "enum": ["not_applicable", "held", "executed", "denied"] },
+        "decidedByUid": { "type": "string", "maxLength": 128 },
+        "decidedByEmail": { "type": "string", "maxLength": 200 },
+        "decisionNote": { "type": "string", "maxLength": 300 },
+        "expiresAtMs": { "type": "number" },
+        "correlationId": { "type": "string", "maxLength": 128 },
+        "executionReceipt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "ownerUid", "eventId", "agentId", "agentName", "toolName", "actionCategory", "targetResource", "riskLevel", "justification", "status", "decidedByUid", "decidedByEmail", "decisionNote", "createdAt", "updatedAt"]
+    },
+    "SecurityAlert": {
+      "title": "Security Alert",
+      "description": "Risk detection engine alert with severity, evidence, and recommended response.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "agentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "agentName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "severity": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL", "Low", "Medium", "High", "Critical"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "explanation": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "evidence": { "type": "string", "maxLength": 500 },
+        "recommendedResponse": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["open", "acknowledged", "resolved"] },
+        "resolvedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "ownerUid", "eventId", "agentId", "agentName", "severity", "title", "explanation", "status", "resolvedByUid", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "Audit Log",
+      "description": "Immutable compliance and administrative audit record with hash chaining.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetType": { "type": "string", "enum": ["agent", "policy", "approval", "alert", "organization", "integration", "emergency", "auth", "billing"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "severity": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL", "Low", "Medium", "High", "Critical"] },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "prevHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$" },
+        "entryHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$" },
+        "entryMac": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$" },
+        "canonicalVersion": { "type": "number", "enum": [1, 2] },
+        "correlationId": { "type": "string", "maxLength": 128 },
+        "policyVersion": { "type": "number" },
+        "executionId": { "type": "string", "maxLength": 128 },
+        "requestDigest": { "type": "string", "maxLength": 64 },
+        "resultDigest": { "type": "string", "maxLength": 64 },
+        "executionReceipt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "ownerUid", "actorUid", "actorEmail", "action", "targetType", "targetId", "summary", "createdAt"]
+    },
+    "Integration": {
+      "title": "Integration",
+      "description": "External notification, agent framework, model provider, or SIEM connector configuration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "provider": { "type": "string", "enum": ["slack", "pagerduty", "datadog", "webhook", "n8n", "langchain", "langgraph", "openai", "gemini", "anthropic", "custom"] },
+        "category": { "type": "string", "enum": ["alerting", "framework", "model_provider"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "endpointHost": { "type": "string", "maxLength": 200 },
+        "configured": { "type": "boolean" },
+        "enabled": { "type": "boolean" },
+        "lastTestedAtMs": { "type": "number" },
+        "eventsSubscribed": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "ownerUid", "provider", "name", "endpointHost", "configured", "enabled", "eventsSubscribed", "createdAt", "updatedAt"]
+    },
+    "BillingSubscription": {
+      "title": "Billing Subscription",
+      "description": "Server-verified organization subscription state and trial window.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "planId": { "type": "string", "enum": ["STARTER", "PROFESSIONAL", "BUSINESS", "ENTERPRISE"] },
+        "status": { "type": "string", "enum": ["none", "trialing", "active", "past_due", "canceled", "expired"] },
+        "cadence": { "type": "string", "enum": ["monthly", "annual"] },
+        "provider": { "type": "string", "enum": ["paddle", "stripe", "paypal", "mock"] },
+        "trialEndsAtMs": { "type": "number" },
+        "currentPeriodEndMs": { "type": "number" },
+        "cancelAtPeriodEnd": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "ownerUid", "planId", "status", "cadence", "updatedAt"]
+    },
+    "BillingInvoice": {
+      "title": "Billing Invoice",
+      "description": "Verified payment, renewal, failure, or refund invoice ledger record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "provider": { "type": "string", "enum": ["paddle", "stripe", "paypal", "mock"] },
+        "planId": { "type": "string", "enum": ["STARTER", "PROFESSIONAL", "BUSINESS", "ENTERPRISE"] },
+        "amountCents": { "type": "number" },
+        "currency": { "type": "string", "maxLength": 8 },
+        "status": { "type": "string", "enum": ["paid", "failed", "refunded", "open"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "ownerUid", "provider", "planId", "amountCents", "currency", "status", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile with PII isolation."
+    },
+    "/organizations/{orgId}": {
+      "schema": { "$ref": "#/entities/Organization" },
+      "description": "Top-level organization tenant documents."
+    },
+    "/organizations/{orgId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/OrgMember" },
+      "description": "Organization membership and RBAC role assignments."
+    },
+    "/organizations/{orgId}/agents/{agentId}": {
+      "schema": { "$ref": "#/entities/Agent" },
+      "description": "AI agents scoped to an organization."
+    },
+    "/organizations/{orgId}/policies/{policyId}": {
+      "schema": { "$ref": "#/entities/PermissionPolicy" },
+      "description": "Granular permission policies scoped to an organization."
+    },
+    "/organizations/{orgId}/events/{eventId}": {
+      "schema": { "$ref": "#/entities/ActivityEvent" },
+      "description": "Ingested activity telemetry events scoped to an organization."
+    },
+    "/organizations/{orgId}/approvals/{approvalId}": {
+      "schema": { "$ref": "#/entities/ApprovalRequest" },
+      "description": "Human approval queue scoped to an organization."
+    },
+    "/organizations/{orgId}/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/SecurityAlert" },
+      "description": "Security risk alerts scoped to an organization."
+    },
+    "/organizations/{orgId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable audit trail scoped to an organization."
+    },
+    "/organizations/{orgId}/integrations/{integrationId}": {
+      "schema": { "$ref": "#/entities/Integration" },
+      "description": "External webhook, framework, model provider, and SIEM integration settings."
+    },
+    "/organizations/{orgId}/subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/BillingSubscription" },
+      "description": "Server-controlled subscription entitlement state."
+    },
+    "/organizations/{orgId}/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/BillingInvoice" },
+      "description": "Server-verified billing invoices and refunds."
+    }
+  }
+}

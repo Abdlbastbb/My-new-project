@@ -1,0 +1,85 @@
+{
+  "name": "SENTINEL Protected Agent Execution Workflow",
+  "meta": {
+    "description": "Enforces pre-execution SENTINEL policy, single-use /start lock, downstream x-sentinel-capability forwarding, and /complete audit commit.",
+    "boundaryNote": "Protects downstream actions called via the Claim Single-Use Start Lock -> Protected Resource PEP branch; standalone n8n nodes outside this branch are not intercepted."
+  },
+  "nodes": [
+    {
+      "name": "Request Execution Gate",
+      "type": "n8n-nodes-base.httpRequest",
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.SENTINEL_URL}}/api/v1/gateway/executions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-sentinel-api-key", "value": "={{$env.SENTINEL_AGENT_KEY}}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "jsonBody": "={\n  \"agent_id\": \"agt_fin_reconciler\",\n  \"organization_id\": \"org_demo_sentinel\",\n  \"idempotencyKey\": \"n8n_{{$execution.id}}_{{$itemIndex}}\",\n  \"actionCategory\": \"financial_tx\",\n  \"toolName\": \"stripe.bulk_refund\",\n  \"targetResource\": \"prod/payouts/{{$json.batchId}}\",\n  \"payloadSummary\": \"n8n automated refund batch\"\n}"
+      }
+    },
+    {
+      "name": "Check Decision",
+      "type": "n8n-nodes-base.if",
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json.execution.state}}",
+              "operation": "equals",
+              "value2": "APPROVED"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Claim Single-Use Start Lock",
+      "type": "n8n-nodes-base.httpRequest",
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.SENTINEL_URL}}/api/v1/gateway/executions/{{$json.execution.id}}/start",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-sentinel-api-key", "value": "={{$env.SENTINEL_AGENT_KEY}}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "jsonBody": "={\n  \"requestDigest\": \"{{$json.execution.requestDigest}}\",\n  \"actionCategory\": \"{{$json.execution.actionCategory}}\",\n  \"toolName\": \"{{$json.execution.toolName}}\",\n  \"targetResource\": \"{{$json.execution.targetResource}}\"\n}"
+      }
+    },
+    {
+      "name": "Invoke Protected Target PEP",
+      "type": "n8n-nodes-base.httpRequest",
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.PROTECTED_RESOURCE_URL}}/api/execute",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-sentinel-capability", "value": "={{$json.capabilityToken}}" },
+            { "name": "x-sentinel-receipt", "value": "={{$json.executionReceipt}}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Request Execution Gate": {
+      "main": [[{ "node": "Check Decision", "type": "main", "index": 0 }]]
+    },
+    "Check Decision": {
+      "main": [[{ "node": "Claim Single-Use Start Lock", "type": "main", "index": 0 }]]
+    },
+    "Claim Single-Use Start Lock": {
+      "main": [[{ "node": "Invoke Protected Target PEP", "type": "main", "index": 0 }]]
+    }
+  }
+}

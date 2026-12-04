@@ -1,0 +1,468 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'bwrgwbbdalbast@gmail.com';
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isOrgMember(orgId) {
+      return isVerifiedUser() && exists(/databases/$(database)/documents/organizations/$(orgId)/members/$(request.auth.uid));
+    }
+
+    function orgMemberRole(orgId) {
+      return get(/databases/$(database)/documents/organizations/$(orgId)/members/$(request.auth.uid)).data.role;
+    }
+
+    function isOrgAdmin(orgId) {
+      return isBootstrappedAdmin() || (isOrgMember(orgId) && orgMemberRole(orgId) == 'admin');
+    }
+
+    function isOrgOperator(orgId) {
+      return isOrgAdmin(orgId) || (isOrgMember(orgId) && orgMemberRole(orgId) == 'operator');
+    }
+
+    // Validation Blueprints
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'defaultOrgId', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && (!('defaultOrgId' in data) || (data.defaultOrgId is string && data.defaultOrgId.size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrganization(data) {
+      return data.keys().hasAll(['id', 'name', 'slug', 'ownerId', 'plan', 'monthlyBudgetUsd', 'rateLimitPerMinute', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'slug', 'ownerId', 'plan', 'monthlyBudgetUsd', 'rateLimitPerMinute', 'approvalTtlMinutes', 'retentionDays', 'autoBlockThreshold', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 64 && data.slug.matches('^[a-z0-9-]+$')
+        && isValidId(data.ownerId)
+        && data.plan in ['STARTER', 'PROFESSIONAL', 'BUSINESS', 'ENTERPRISE', 'Enterprise', 'Growth', 'Starter']
+        && data.monthlyBudgetUsd is number && data.monthlyBudgetUsd >= 0 && data.monthlyBudgetUsd <= 10000000
+        && data.rateLimitPerMinute is number && data.rateLimitPerMinute >= 1 && data.rateLimitPerMinute <= 100000
+        && (!('approvalTtlMinutes' in data) || (data.approvalTtlMinutes is number && data.approvalTtlMinutes >= 1 && data.approvalTtlMinutes <= 10080))
+        && (!('retentionDays' in data) || (data.retentionDays is number && data.retentionDays >= 1 && data.retentionDays <= 3650))
+        && (!('autoBlockThreshold' in data) || (data.autoBlockThreshold is number && data.autoBlockThreshold >= 50 && data.autoBlockThreshold <= 100))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrgMember(data) {
+      return data.keys().hasAll(['uid', 'ownerUid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'ownerUid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && isValidId(data.ownerUid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.role in ['admin', 'operator', 'viewer']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAgent(data) {
+      return data.keys().hasAll(['id', 'orgId', 'ownerUid', 'name', 'identityCode', 'project', 'environment', 'model', 'status', 'riskScore', 'apiKeyPrefix', 'apiKeyHash', 'keyRevoked', 'description', 'totalRequests', 'estimatedCostUsd', 'lastSeenAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'orgId', 'ownerUid', 'name', 'identityCode', 'project', 'environment', 'model', 'status', 'riskScore', 'apiKeyPrefix', 'apiKeyHash', 'keyRevoked', 'description', 'totalRequests', 'failedRequests', 'avgLatencyMs', 'estimatedCostUsd', 'lastSeenAt', 'credentialExpiresAtMs', 'allowedCategories', 'allowedToolPatterns', 'allowedResourcePatterns', 'deniedToolPatterns', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.orgId)
+        && isValidId(data.ownerUid)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.identityCode is string && data.identityCode.size() >= 3 && data.identityCode.size() <= 40
+        && data.project is string && data.project.size() >= 1 && data.project.size() <= 60
+        && data.environment in ['production', 'staging', 'sandbox']
+        && data.model is string && data.model.size() >= 1 && data.model.size() <= 60
+        && data.status in ['ACTIVE', 'PAUSED', 'BLOCKED', 'REVOKED', 'OFFLINE', 'Active', 'Paused', 'Blocked', 'Offline']
+        && data.riskScore is number && data.riskScore >= 0 && data.riskScore <= 100
+        && data.apiKeyPrefix is string && data.apiKeyPrefix.size() >= 8 && data.apiKeyPrefix.size() <= 24
+        && data.apiKeyHash is string && data.apiKeyHash.size() == 64
+        && data.keyRevoked is bool
+        && data.description is string && data.description.size() <= 500
+        && data.totalRequests is number && data.totalRequests >= 0
+        && (!('failedRequests' in data) || (data.failedRequests is number && data.failedRequests >= 0))
+        && (!('avgLatencyMs' in data) || (data.avgLatencyMs is number && data.avgLatencyMs >= 0))
+        && data.estimatedCostUsd is number && data.estimatedCostUsd >= 0
+        && data.lastSeenAt is timestamp
+        && (!('credentialExpiresAtMs' in data) || (data.credentialExpiresAtMs is number && data.credentialExpiresAtMs >= 0))
+        && (!('allowedCategories' in data) || (data.allowedCategories is list && data.allowedCategories.size() <= 10))
+        && (!('allowedToolPatterns' in data) || (data.allowedToolPatterns is list && data.allowedToolPatterns.size() <= 50))
+        && (!('allowedResourcePatterns' in data) || (data.allowedResourcePatterns is list && data.allowedResourcePatterns.size() <= 50))
+        && (!('deniedToolPatterns' in data) || (data.deniedToolPatterns is list && data.deniedToolPatterns.size() <= 50))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPolicy(data) {
+      return data.keys().hasAll(['id', 'orgId', 'ownerUid', 'name', 'targetAgentId', 'actionCategory', 'effect', 'maxCostPerCallUsd', 'enabled', 'description', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'orgId', 'ownerUid', 'name', 'targetAgentId', 'actionCategory', 'effect', 'maxCostPerCallUsd', 'enabled', 'description', 'resourcePattern', 'toolPattern', 'allowedHoursUtc', 'version', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.orgId)
+        && isValidId(data.ownerUid)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.targetAgentId is string && data.targetAgentId.size() >= 1 && data.targetAgentId.size() <= 128
+        && data.actionCategory in ['data_read', 'data_export', 'financial_tx', 'credential_access', 'code_exec', 'external_api', 'system_config']
+        && data.effect in ['allow', 'require_approval', 'deny']
+        && data.maxCostPerCallUsd is number && data.maxCostPerCallUsd >= 0 && data.maxCostPerCallUsd <= 100000
+        && data.enabled is bool
+        && data.description is string && data.description.size() <= 300
+        && (!('resourcePattern' in data) || (data.resourcePattern is string && data.resourcePattern.size() <= 200))
+        && (!('toolPattern' in data) || (data.toolPattern is string && data.toolPattern.size() <= 120))
+        && (!('allowedHoursUtc' in data) || (data.allowedHoursUtc is string && data.allowedHoursUtc.size() <= 20))
+        && (!('version' in data) || (data.version is number && data.version >= 1 && data.version <= 100000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEvent(data) {
+      return data.keys().hasAll(['id', 'orgId', 'ownerUid', 'agentId', 'agentName', 'eventType', 'actionCategory', 'toolName', 'targetResource', 'decision', 'riskLevel', 'riskReasons', 'model', 'tokensInput', 'tokensOutput', 'estimatedCostUsd', 'latencyMs', 'payloadSummary', 'createdAt'])
+        && data.keys().hasOnly(['id', 'orgId', 'ownerUid', 'agentId', 'agentName', 'eventType', 'actionCategory', 'toolName', 'targetResource', 'decision', 'riskLevel', 'riskReasons', 'model', 'tokensInput', 'tokensOutput', 'estimatedCostUsd', 'latencyMs', 'payloadSummary', 'correlationId', 'triggeredPolicyId', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.orgId)
+        && isValidId(data.ownerUid)
+        && data.agentId is string && data.agentId.size() >= 1 && data.agentId.size() <= 128
+        && data.agentName is string && data.agentName.size() >= 1 && data.agentName.size() <= 80
+        && data.eventType in ['tool_call', 'execution', 'error', 'permission_request', 'auth_check']
+        && data.actionCategory in ['data_read', 'data_export', 'financial_tx', 'credential_access', 'code_exec', 'external_api', 'system_config']
+        && data.toolName is string && data.toolName.size() >= 1 && data.toolName.size() <= 100
+        && data.targetResource is string && data.targetResource.size() >= 1 && data.targetResource.size() <= 200
+        && data.decision in ['allowed', 'blocked', 'pending_approval']
+        && data.riskLevel in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL', 'Low', 'Medium', 'High', 'Critical']
+        && data.riskReasons is list && data.riskReasons.size() <= 10 && (data.riskReasons.size() == 0 || data.riskReasons[0] is string)
+        && data.model is string && data.model.size() >= 1 && data.model.size() <= 60
+        && data.tokensInput is number && data.tokensInput >= 0
+        && data.tokensOutput is number && data.tokensOutput >= 0
+        && data.estimatedCostUsd is number && data.estimatedCostUsd >= 0
+        && data.latencyMs is number && data.latencyMs >= 0
+        && data.payloadSummary is string && data.payloadSummary.size() <= 500
+        && (!('correlationId' in data) || (data.correlationId is string && data.correlationId.size() <= 128))
+        && (!('triggeredPolicyId' in data) || (data.triggeredPolicyId is string && data.triggeredPolicyId.size() <= 128))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidApproval(data) {
+      return data.keys().hasAll(['id', 'orgId', 'ownerUid', 'eventId', 'agentId', 'agentName', 'toolName', 'actionCategory', 'targetResource', 'riskLevel', 'justification', 'status', 'decidedByUid', 'decidedByEmail', 'decisionNote', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'orgId', 'ownerUid', 'eventId', 'agentId', 'agentName', 'toolName', 'actionCategory', 'targetResource', 'riskLevel', 'justification', 'status', 'executionOutcome', 'decidedByUid', 'decidedByEmail', 'decisionNote', 'expiresAtMs', 'correlationId', 'executionReceipt', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.orgId)
+        && isValidId(data.ownerUid)
+        && data.eventId is string && data.eventId.size() >= 1 && data.eventId.size() <= 128
+        && data.agentId is string && data.agentId.size() >= 1 && data.agentId.size() <= 128
+        && data.agentName is string && data.agentName.size() >= 1 && data.agentName.size() <= 80
+        && data.toolName is string && data.toolName.size() >= 1 && data.toolName.size() <= 100
+        && data.actionCategory is string && data.actionCategory.size() >= 1 && data.actionCategory.size() <= 40
+        && data.targetResource is string && data.targetResource.size() >= 1 && data.targetResource.size() <= 200
+        && data.riskLevel in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL', 'Low', 'Medium', 'High', 'Critical']
+        && data.justification is string && data.justification.size() <= 400
+        && data.status in ['pending', 'approved', 'rejected', 'expired']
+        && (!('executionOutcome' in data) || data.executionOutcome in ['not_applicable', 'held', 'executed', 'denied'])
+        && data.decidedByUid is string && data.decidedByUid.size() <= 128
+        && data.decidedByEmail is string && data.decidedByEmail.size() <= 200
+        && data.decisionNote is string && data.decisionNote.size() <= 300
+        && (!('expiresAtMs' in data) || (data.expiresAtMs is number && data.expiresAtMs >= 0))
+        && (!('correlationId' in data) || (data.correlationId is string && data.correlationId.size() <= 128))
+        && (!('executionReceipt' in data) || (data.executionReceipt is string && data.executionReceipt.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAlert(data) {
+      return data.keys().hasAll(['id', 'orgId', 'ownerUid', 'eventId', 'agentId', 'agentName', 'severity', 'title', 'explanation', 'status', 'resolvedByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'orgId', 'ownerUid', 'eventId', 'agentId', 'agentName', 'severity', 'title', 'explanation', 'evidence', 'recommendedResponse', 'status', 'resolvedByUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.orgId)
+        && isValidId(data.ownerUid)
+        && data.eventId is string && data.eventId.size() >= 1 && data.eventId.size() <= 128
+        && data.agentId is string && data.agentId.size() >= 1 && data.agentId.size() <= 128
+        && data.agentName is string && data.agentName.size() >= 1 && data.agentName.size() <= 80
+        && data.severity in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL', 'Low', 'Medium', 'High', 'Critical']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.explanation is string && data.explanation.size() >= 1 && data.explanation.size() <= 500
+        && (!('evidence' in data) || (data.evidence is string && data.evidence.size() <= 500))
+        && (!('recommendedResponse' in data) || (data.recommendedResponse is string && data.recommendedResponse.size() <= 500))
+        && data.status in ['open', 'acknowledged', 'resolved']
+        && data.resolvedByUid is string && data.resolvedByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['id', 'orgId', 'ownerUid', 'actorUid', 'actorEmail', 'action', 'targetType', 'targetId', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['id', 'orgId', 'ownerUid', 'actorUid', 'actorEmail', 'action', 'targetType', 'targetId', 'severity', 'summary', 'prevHash', 'entryHash', 'entryMac', 'canonicalVersion', 'correlationId', 'policyVersion', 'executionId', 'requestDigest', 'resultDigest', 'executionReceipt', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.orgId)
+        && isValidId(data.ownerUid)
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 && data.actorUid == request.auth.uid
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 200
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 80
+        && data.targetType in ['agent', 'policy', 'approval', 'alert', 'organization', 'integration', 'emergency', 'auth', 'billing']
+        && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
+        && (!('severity' in data) || data.severity in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL', 'Low', 'Medium', 'High', 'Critical'])
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 400
+        && (!('prevHash' in data) || (data.prevHash is string && data.prevHash.size() == 64 && data.prevHash.matches('^[0-9a-f]{64}$')))
+        && (!('entryHash' in data) || (data.entryHash is string && data.entryHash.size() == 64 && data.entryHash.matches('^[0-9a-f]{64}$')))
+        && (!('entryMac' in data) || (data.entryMac is string && data.entryMac.size() == 64 && data.entryMac.matches('^[0-9a-f]{64}$')))
+        && (!('canonicalVersion' in data) || data.canonicalVersion in [1, 2])
+        && (!('correlationId' in data) || (data.correlationId is string && data.correlationId.size() <= 128))
+        && (!('policyVersion' in data) || (data.policyVersion is number && data.policyVersion >= 1))
+        && (!('executionId' in data) || (data.executionId is string && data.executionId.size() <= 128))
+        && (!('requestDigest' in data) || (data.requestDigest is string && data.requestDigest.size() <= 64))
+        && (!('resultDigest' in data) || (data.resultDigest is string && data.resultDigest.size() <= 64))
+        && (!('executionReceipt' in data) || (data.executionReceipt is string && data.executionReceipt.size() <= 64))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidIntegration(data) {
+      return data.keys().hasAll(['id', 'orgId', 'ownerUid', 'provider', 'name', 'endpointHost', 'configured', 'enabled', 'eventsSubscribed', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'orgId', 'ownerUid', 'provider', 'category', 'name', 'endpointHost', 'configured', 'enabled', 'lastTestedAtMs', 'eventsSubscribed', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.orgId)
+        && isValidId(data.ownerUid)
+        && data.provider in ['slack', 'pagerduty', 'datadog', 'webhook', 'n8n', 'langchain', 'langgraph', 'openai', 'gemini', 'anthropic', 'custom']
+        && (!('category' in data) || data.category in ['alerting', 'framework', 'model_provider'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.endpointHost is string && data.endpointHost.size() <= 200
+        && data.configured is bool
+        && data.enabled is bool
+        && (!('lastTestedAtMs' in data) || (data.lastTestedAtMs is number && data.lastTestedAtMs >= 0))
+        && data.eventsSubscribed is list && data.eventsSubscribed.size() <= 10 && (data.eventsSubscribed.size() == 0 || data.eventsSubscribed[0] is string)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Users Collection (PII Isolated)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isBootstrappedAdmin());
+      allow list: if false;
+      allow create: if isValidId(userId) && isOwner(userId) && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isOwner(userId) && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'defaultOrgId', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Organizations Collection
+    match /organizations/{orgId} {
+      allow get: if isValidId(orgId) && (isOrgMember(orgId) || existing().ownerId == request.auth.uid || isBootstrappedAdmin());
+      allow list: if isVerifiedUser() && (resource.data.ownerId == request.auth.uid || request.auth.token.email == 'bwrgwbbdalbast@gmail.com');
+      allow create: if isValidId(orgId) && isVerifiedUser() && isValidOrganization(incoming())
+        && incoming().id == orgId
+        && incoming().ownerId == request.auth.uid
+        && incoming().plan == 'STARTER'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(orgId) && isOrgAdmin(orgId) && isValidOrganization(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().plan == existing().plan
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'monthlyBudgetUsd', 'rateLimitPerMinute', 'approvalTtlMinutes', 'retentionDays', 'autoBlockThreshold', 'updatedAt']);
+      allow delete: if false;
+
+      // Organization Members
+      match /members/{memberId} {
+        allow get: if isValidId(orgId) && isValidId(memberId) && (isOwner(memberId) || isOrgAdmin(orgId));
+        allow list: if isVerifiedUser() && (resource.data.uid == request.auth.uid || resource.data.ownerUid == request.auth.uid || request.auth.token.email == 'bwrgwbbdalbast@gmail.com');
+        allow create: if isValidId(orgId) && isValidId(memberId) && isVerifiedUser() && isValidOrgMember(incoming())
+          && incoming().uid == memberId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            (isOwner(memberId) && get(/databases/$(database)/documents/organizations/$(orgId)).data.ownerId == request.auth.uid && incoming().role == 'admin')
+            || isOrgAdmin(orgId)
+          );
+        allow update: if isValidId(orgId) && isValidId(memberId) && isOrgAdmin(orgId) && isValidOrgMember(incoming())
+          && incoming().uid == existing().uid
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'updatedAt']);
+        allow delete: if isValidId(orgId) && isValidId(memberId) && isOrgAdmin(orgId) && memberId != request.auth.uid;
+      }
+
+      // AI Agents
+      match /agents/{agentId} {
+        allow get: if isValidId(orgId) && isValidId(agentId) && isOrgMember(orgId);
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email == 'bwrgwbbdalbast@gmail.com');
+        allow create: if isValidId(orgId) && isValidId(agentId) && isOrgOperator(orgId) && isValidAgent(incoming())
+          && incoming().id == agentId && incoming().orgId == orgId
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isValidId(orgId) && isValidId(agentId) && isOrgOperator(orgId) && isValidAgent(incoming())
+          && incoming().id == existing().id && incoming().orgId == existing().orgId && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && (
+            isOrgAdmin(orgId)
+            || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'riskScore', 'failedRequests', 'avgLatencyMs', 'totalRequests', 'estimatedCostUsd', 'lastSeenAt', 'updatedAt'])
+          );
+        allow delete: if isValidId(orgId) && isValidId(agentId) && isOrgAdmin(orgId);
+      }
+
+      // Permission Policies
+      match /policies/{policyId} {
+        allow get: if isValidId(orgId) && isValidId(policyId) && isOrgMember(orgId);
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email == 'bwrgwbbdalbast@gmail.com');
+        allow create: if isValidId(orgId) && isValidId(policyId) && isOrgAdmin(orgId) && isValidPolicy(incoming())
+          && incoming().id == policyId && incoming().orgId == orgId
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isValidId(orgId) && isValidId(policyId) && isOrgAdmin(orgId) && isValidPolicy(incoming())
+          && incoming().id == existing().id && incoming().orgId == existing().orgId && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'targetAgentId', 'actionCategory', 'effect', 'maxCostPerCallUsd', 'enabled', 'description', 'resourcePattern', 'toolPattern', 'allowedHoursUtc', 'version', 'updatedAt']);
+        allow delete: if isValidId(orgId) && isValidId(policyId) && isOrgAdmin(orgId);
+      }
+
+      // Activity Events
+      match /events/{eventId} {
+        allow get: if isValidId(orgId) && isValidId(eventId) && isOrgMember(orgId);
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email == 'bwrgwbbdalbast@gmail.com');
+        allow create: if isValidId(orgId) && isValidId(eventId) && isOrgOperator(orgId) && isValidEvent(incoming())
+          && incoming().id == eventId && incoming().orgId == orgId
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(orgId) && isValidId(eventId) && isOrgAdmin(orgId) && isValidEvent(incoming())
+          && incoming().id == existing().id && incoming().orgId == existing().orgId && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && existing().decision == 'pending_approval'
+          && incoming().decision in ['allowed', 'blocked']
+          && incoming().diff(existing()).affectedKeys().hasOnly(['decision']);
+        allow delete: if false;
+      }
+
+      // Approval Queue (Terminal State Locked)
+      match /approvals/{approvalId} {
+        allow get: if isValidId(orgId) && isValidId(approvalId) && isOrgMember(orgId);
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email == 'bwrgwbbdalbast@gmail.com');
+        allow create: if isValidId(orgId) && isValidId(approvalId) && isOrgOperator(orgId) && isValidApproval(incoming())
+          && incoming().id == approvalId && incoming().orgId == orgId
+          && incoming().status == 'pending'
+          && (!('executionOutcome' in incoming()) || incoming().executionOutcome == 'held')
+          && !('executionReceipt' in incoming())
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isValidId(orgId) && isValidId(approvalId) && isOrgOperator(orgId) && isValidApproval(incoming())
+          && incoming().id == existing().id && incoming().orgId == existing().orgId && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && (
+            (
+              existing().status == 'pending'
+              && incoming().status in ['approved', 'rejected', 'expired']
+              && (
+                incoming().status == 'expired'
+                || (
+                  incoming().decidedByUid == request.auth.uid
+                  && (!('expiresAtMs' in existing()) || request.time.toMillis() <= existing().expiresAtMs)
+                )
+              )
+              && (!('executionOutcome' in incoming()) || incoming().executionOutcome in ['held', 'denied', 'not_applicable'])
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'executionOutcome', 'decidedByUid', 'decidedByEmail', 'decisionNote', 'updatedAt'])
+            )
+            || (
+              existing().status == 'approved'
+              && incoming().status == 'approved'
+              && (!('executionOutcome' in existing()) || existing().executionOutcome == 'held')
+              && incoming().executionOutcome == 'executed'
+              && 'executionReceipt' in incoming()
+              && incoming().executionReceipt is string
+              && incoming().executionReceipt.matches('^rcp_[0-9a-f]{12}$')
+              && incoming().diff(existing()).affectedKeys().hasOnly(['executionOutcome', 'executionReceipt', 'updatedAt'])
+            )
+          );
+        allow delete: if false;
+      }
+
+      // Security Alerts
+      match /alerts/{alertId} {
+        allow get: if isValidId(orgId) && isValidId(alertId) && isOrgMember(orgId);
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email == 'bwrgwbbdalbast@gmail.com');
+        allow create: if isValidId(orgId) && isValidId(alertId) && isOrgOperator(orgId) && isValidAlert(incoming())
+          && incoming().id == alertId && incoming().orgId == orgId
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isValidId(orgId) && isValidId(alertId) && isOrgOperator(orgId) && isValidAlert(incoming())
+          && incoming().id == existing().id && incoming().orgId == existing().orgId && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && (isOrgAdmin(orgId) || existing().status != 'resolved')
+          && (incoming().status != 'resolved' || incoming().resolvedByUid == request.auth.uid)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolvedByUid', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      // Immutable Audit Logs
+      match /auditLogs/{logId} {
+        allow get: if isValidId(orgId) && isValidId(logId) && isOrgMember(orgId);
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email == 'bwrgwbbdalbast@gmail.com');
+        allow create: if isValidId(orgId) && isValidId(logId) && isOrgOperator(orgId) && isValidAuditLog(incoming())
+          && incoming().id == logId && incoming().orgId == orgId
+          && (!('canonicalVersion' in incoming()) || incoming().canonicalVersion == 1)
+          && !('entryMac' in incoming())
+          && !('executionId' in incoming())
+          && !('requestDigest' in incoming())
+          && !('resultDigest' in incoming())
+          && !('executionReceipt' in incoming())
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if false;
+      }
+
+      // Integrations
+      match /integrations/{integrationId} {
+        allow get: if isValidId(orgId) && isValidId(integrationId) && isOrgMember(orgId);
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email == 'bwrgwbbdalbast@gmail.com');
+        allow create: if isValidId(orgId) && isValidId(integrationId) && isOrgAdmin(orgId) && isValidIntegration(incoming())
+          && incoming().id == integrationId && incoming().orgId == orgId
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isValidId(orgId) && isValidId(integrationId) && isOrgAdmin(orgId) && isValidIntegration(incoming())
+          && incoming().id == existing().id && incoming().orgId == existing().orgId && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'endpointHost', 'configured', 'enabled', 'lastTestedAtMs', 'eventsSubscribed', 'updatedAt']);
+        allow delete: if isValidId(orgId) && isValidId(integrationId) && isOrgAdmin(orgId);
+      }
+
+      // Server-Controlled Billing Subscriptions (Client Writes Strictly Forbidden)
+      match /subscriptions/{subId} {
+        allow get: if isValidId(orgId) && isValidId(subId) && isOrgMember(orgId);
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email == 'bwrgwbbdalbast@gmail.com');
+        allow create, update, delete: if false;
+      }
+
+      // Verified Billing Invoices (Client Writes Strictly Forbidden)
+      match /invoices/{invoiceId} {
+        allow get: if isValidId(orgId) && isValidId(invoiceId) && isOrgMember(orgId);
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email == 'bwrgwbbdalbast@gmail.com');
+        allow create, update, delete: if false;
+      }
+    }
+  }
+}

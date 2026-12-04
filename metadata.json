@@ -1,0 +1,6 @@
+{
+  "name": "SENTINEL",
+  "description": "The Control Center for AI Employees. Enterprise AI Agent Governance, Monitoring, and Security Platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
