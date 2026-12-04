@@ -17,6 +17,33 @@ function triggerDownload(filename: string, blob: Blob): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function drawPdfBrandHeader(doc: jsPDF, title: string, subtitle: string): number {
+  // Architectural Enforcement Mark in pure deep black (#09090B)
+  doc.setFillColor(9, 9, 11);
+  doc.rect(40, 36, 3.5, 18, 'F');
+  doc.rect(54.5, 36, 3.5, 18, 'F');
+  doc.rect(45.5, 36, 7, 3.5, 'F');
+  doc.rect(45.5, 50.5, 7, 3.5, 'F');
+  doc.setFillColor(113, 113, 122);
+  doc.rect(45.5, 43.25, 7, 3.5, 'F');
+
+  doc.setTextColor(9, 9, 11);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.text(`SENTINEL — ${title}`, 68, 49);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(82, 82, 91);
+  doc.text(subtitle, 40, 72);
+
+  doc.setDrawColor(228, 228, 231);
+  doc.setLineWidth(0.75);
+  doc.line(40, 82, 555, 82);
+
+  return 100;
+}
+
 export function exportAuditLogsCsv(orgSlug: string, logs: AuditLogRecord[]): void {
   const csv = buildAuditCsv(logs);
   triggerDownload(
@@ -43,31 +70,21 @@ export function exportAuditPdf(params: {
   pendingApprovals: number;
 }): void {
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
-  let y = 48;
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(16);
-  doc.text('SENTINEL — Security & Governance Audit Report', 40, y);
-  y += 20;
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(10);
-  doc.setTextColor(90, 100, 115);
-  doc.text(
-    `Organization: ${params.orgName}  |  Generated: ${new Date().toISOString()}`,
-    40,
-    y
+  let y = drawPdfBrandHeader(
+    doc,
+    'Security & Governance Audit Report',
+    `Organization: ${params.orgName}  |  Generated: ${new Date().toISOString()}`
   );
-  y += 24;
 
-  doc.setTextColor(20, 25, 35);
+  doc.setTextColor(9, 9, 11);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
   doc.text('Executive Operational Summary', 40, y);
   y += 16;
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(10);
+  doc.setFontSize(9.5);
+  doc.setTextColor(39, 39, 42);
   doc.text(
     `Active Agents: ${params.activeAgents}   |   Suspended/Revoked: ${params.blockedAgents}   |   Open Alerts: ${params.openAlerts}   |   Pending Approvals: ${params.pendingApprovals}`,
     40,
@@ -75,6 +92,7 @@ export function exportAuditPdf(params: {
   );
   y += 26;
 
+  doc.setTextColor(9, 9, 11);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
   doc.text(`Immutable Audit Trail (${params.logs.length} records)`, 40, y);
@@ -82,6 +100,7 @@ export function exportAuditPdf(params: {
 
   doc.setFont('courier', 'normal');
   doc.setFontSize(8.2);
+  doc.setTextColor(39, 39, 42);
   for (const log of params.logs.slice(0, 80)) {
     if (y > 760) {
       doc.addPage();
@@ -105,37 +124,31 @@ export function exportCostPdf(params: {
   summaries: AgentCostSummary[];
 }): void {
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
-  let y = 48;
-
   const totalCost = params.summaries.reduce((acc, s) => acc + s.totalCostUsd, 0);
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(16);
-  doc.text('SENTINEL — Estimated Token & Agent Performance Report', 40, y);
-  y += 20;
+  let y = drawPdfBrandHeader(
+    doc,
+    'Estimated Token & Agent Performance Report',
+    `Organization: ${params.orgName}  |  Monthly Cap: $${params.monthlyBudgetUsd.toFixed(2)}  |  Estimated Spend: $${totalCost.toFixed(4)}`
+  );
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
-  doc.setTextColor(90, 100, 115);
-  doc.text(
-    `Organization: ${params.orgName}  |  Monthly Cap: $${params.monthlyBudgetUsd.toFixed(2)}  |  Estimated Spend: $${totalCost.toFixed(4)}`,
-    40,
-    y
-  );
-  y += 14;
+  doc.setFontSize(9);
+  doc.setTextColor(82, 82, 91);
   doc.text(
     'Note: Cost figures are calculated from ingested token counts & configured model rates (not verified provider invoices).',
     40,
     y
   );
-  y += 26;
+  y += 24;
 
-  doc.setTextColor(20, 25, 35);
+  doc.setTextColor(9, 9, 11);
   doc.setFont('courier', 'bold');
   doc.setFontSize(8.5);
   doc.text('Agent                      Model            Calls   Latency   Fail%     Cost (USD)  Anomaly', 40, y);
   y += 14;
   doc.setFont('courier', 'normal');
+  doc.setTextColor(39, 39, 42);
 
   for (const row of params.summaries) {
     if (y > 760) {

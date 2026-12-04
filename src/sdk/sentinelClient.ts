@@ -141,7 +141,9 @@ export interface ExecutionGatewayRecord {
   capabilityVerifiedAtMs?: number;
   capabilityVerificationResult?: 'verified' | 'rejected';
   capabilityConsumedAtMs?: number;
-  capabilityConsumptionResult?: 'unconsumed' | 'consumed' | 'replayed' | 'storage_error';
+  capabilityRevokedAtMs?: number;
+  capabilityRevokedReason?: string;
+  capabilityConsumptionResult?: 'unconsumed' | 'consumed' | 'replayed' | 'revoked' | 'storage_error';
   resourceExecutionOutcome?: 'not_executed' | 'completed' | 'failed';
   capabilityState?: CapabilityTokenLifecycleState;
   capabilityIssued?: boolean;
@@ -247,12 +249,18 @@ export interface ExecutionEvidenceBundle {
   capabilityVerifiedAtMs?: number | null;
   capabilityConsumptionResult?: string | null;
   capabilityConsumedAtMs?: number | null;
+  capabilityRevoked?: boolean;
+  capabilityRevokedAtMs?: number | null;
+  capabilityRevokedReason?: string | null;
   resourceExecutionOutcome?: string | null;
   replayProtectionStore?: {
     backend: string;
     distributedSafeAcrossNodes: boolean;
     limitationNote: string;
   };
+  keyProviderStatus?: Record<string, unknown>;
+  auditAnchorStatus?: Record<string, unknown>;
+  anchorReceipt?: Record<string, unknown> | null;
   state: ExecutionLifecycleState;
   pipelineTrace: ExecutionPipelineStageEntry[];
   auditTrail?: AuditLogRecord[];
@@ -260,6 +268,45 @@ export interface ExecutionEvidenceBundle {
   auditEntryMac: string | null;
   canonicalVersion: number;
   chainVerification: ChainVerificationResult;
+}
+
+export interface RevokedCapabilityRecord {
+  jti: string;
+  orgId: string;
+  execId?: string;
+  agentId?: string;
+  reason: string;
+  revokedBy: string;
+  revokedAtMs: number;
+  expiresAtMs?: number;
+}
+
+export interface EvidenceVerificationResponse {
+  valid: boolean;
+  executionId: string;
+  orgId: string;
+  verifiedAtMs: number;
+  checks: {
+    requestDigestValid: boolean;
+    operationParamsDigestValid: boolean;
+    resultDigestValid: boolean;
+    digestsMatchLive: boolean;
+    signingKeyRecognized: boolean;
+    signingKeyNotRevoked: boolean;
+    auditChainValid: boolean;
+    anchorReceiptValid: boolean;
+  };
+  chainVerification: ChainVerificationResult;
+  anchorVerification: {
+    valid: boolean;
+    anchorType: string;
+    immutableWormBacked: boolean;
+    digestValid: boolean;
+    macValid: boolean;
+    headHashMatches: boolean;
+    reason?: string;
+  };
+  trustBoundaries: string[];
 }
 
 export class SentinelClientError extends Error {
@@ -771,13 +818,39 @@ export class SentinelAgentClient {
   async cancelExecution(
     executionId: string,
     reason?: string
-  ): Promise<{ cancelled: boolean; execution: ExecutionGatewayRecord }> {
+  ): Promise<{ cancelled: boolean; capabilityRevoked?: boolean; execution: ExecutionGatewayRecord }> {
     const cleanId = assertNonEmptyString(executionId, 'executionId');
     return this.requestJson(
       'POST',
       `/api/v1/gateway/executions/${encodeURIComponent(cleanId)}/cancel`,
       { reason }
     );
+  }
+
+  async revokeCapability(
+    jti: string,
+    reason = 'agent_or_operator_revoked'
+  ): Promise<{
+    revoked: boolean;
+    alreadyRevoked: boolean;
+    revocation: RevokedCapabilityRecord;
+    execution: ExecutionGatewayRecord | null;
+  }> {
+    const cleanJti = assertNonEmptyString(jti, 'jti');
+    return this.requestJson(
+      'POST',
+      `/api/v1/gateway/capabilities/${encodeURIComponent(cleanJti)}/revoke`,
+      { reason }
+    );
+  }
+
+  async listRevocations(orgId?: string): Promise<{
+    orgId: string;
+    total: number;
+    revocations: RevokedCapabilityRecord[];
+  }> {
+    const qs = orgId?.trim() ? `?orgId=${encodeURIComponent(orgId.trim())}` : '';
+    return this.requestJson('GET', `/api/v1/gateway/revocations${qs}`);
   }
 
   async completeExecution(
@@ -1585,6 +1658,86 @@ export class SentinelControlPlaneClient {
     }>('POST', `/api/v1/service-identities/${encodeURIComponent(cleanId)}/revoke`, {
       ...(effectiveOrg ? { orgId: effectiveOrg } : {}),
     });
+    return data;
+  }
+
+  async revokeCapability(
+    jti: string,
+    reason = 'operator_capability_revoked',
+    orgId?: string
+  ): Promise<{
+    revoked: boolean;
+    alreadyRevoked: boolean;
+    revocation: RevokedCapabilityRecord;
+    execution: ExecutionGatewayRecord | null;
+  }> {
+    const cleanJti = assertNonEmptyString(jti, 'jti');
+    const effectiveOrg = orgId?.trim() || this.organizationId || this.demoOrgId;
+    const { data } = await this.requestJson<{
+      revoked: boolean;
+      alreadyRevoked: boolean;
+      revocation: RevokedCapabilityRecord;
+      execution: ExecutionGatewayRecord | null;
+    }>('POST', `/api/v1/gateway/capabilities/${encodeURIComponent(cleanJti)}/revoke`, {
+      ...(effectiveOrg ? { orgId: effectiveOrg } : {}),
+      reason,
+    });
+    return data;
+  }
+
+  async listRevocations(orgId?: string): Promise<{
+    orgId: string;
+    total: number;
+    revocations: RevokedCapabilityRecord[];
+  }> {
+    const qs = this.resolveOrgQuery(orgId);
+    const { data } = await this.requestJson<{
+      orgId: string;
+      total: number;
+      revocations: RevokedCapabilityRecord[];
+    }>('GET', qs ? `/api/v1/gateway/revocations?${qs}` : '/api/v1/gateway/revocations');
+    return data;
+  }
+
+  async getExecutionEvidence(
+    executionId: string,
+    orgId?: string
+  ): Promise<ExecutionEvidenceBundle> {
+    const cleanId = assertNonEmptyString(executionId, 'executionId');
+    const qs = this.resolveOrgQuery(orgId);
+    const { data } = await this.requestJson<{ evidence: ExecutionEvidenceBundle }>(
+      'GET',
+      qs
+        ? `/api/v1/audit/evidence/${encodeURIComponent(cleanId)}?${qs}`
+        : `/api/v1/audit/evidence/${encodeURIComponent(cleanId)}`
+    );
+    return data.evidence;
+  }
+
+  async verifyEvidenceBundle(input: {
+    executionId?: string;
+    evidence?: ExecutionEvidenceBundle | Record<string, unknown>;
+    orgId?: string;
+  }): Promise<EvidenceVerificationResponse> {
+    const effectiveOrg = input.orgId?.trim() || this.organizationId || this.demoOrgId;
+    const { data } = await this.requestJson<EvidenceVerificationResponse>(
+      'POST',
+      '/api/v1/audit/evidence/verify',
+      {
+        ...(effectiveOrg ? { orgId: effectiveOrg } : {}),
+        ...(input.executionId ? { executionId: input.executionId } : {}),
+        ...(input.evidence ? { evidence: input.evidence } : {}),
+      }
+    );
+    return data;
+  }
+
+  async getInfrastructureStatus(orgId?: string): Promise<Record<string, unknown>> {
+    const qs = this.resolveOrgQuery(orgId);
+    const { data } = await this.requestJson<Record<string, unknown>>(
+      'GET',
+      qs ? `/api/v1/infrastructure/status?${qs}` : '/api/v1/infrastructure/status'
+    );
     return data;
   }
 }

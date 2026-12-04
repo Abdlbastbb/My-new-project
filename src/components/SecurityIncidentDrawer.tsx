@@ -18,7 +18,20 @@ import {
   type SecurityIncidentRecord,
 } from '../lib/securityIntelligence';
 import { useSentinel, type IncidentDetailBundle } from '../lib/sentinelStore';
-import { DetailDrawer, SegmentedTabs } from './SentinelPrimitives';
+import {
+  ConfirmActionDialog,
+  CopyableCode,
+  DetailDrawer,
+  InlineNotice,
+  SegmentedTabs,
+  SNT_BTN_CRITICAL,
+  SNT_BTN_NOMINAL,
+  SNT_BTN_PRIMARY,
+  SNT_BTN_SECONDARY,
+  SNT_BTN_WARNING,
+  SNT_INPUT_CLASS,
+  SNT_SELECT_CLASS,
+} from './SentinelPrimitives';
 import { RiskLevelLabel, formatRelativeTime } from './StatusText';
 
 const INCIDENT_STATUS_ORDER: IncidentStatus[] = [
@@ -31,12 +44,12 @@ const INCIDENT_STATUS_ORDER: IncidentStatus[] = [
 ];
 
 const STATUS_STYLE: Record<IncidentStatus, string> = {
-  detected: 'text-red-300',
-  investigating: 'text-amber-300',
-  confirmed: 'text-orange-300',
-  contained: 'text-cyan-300',
-  resolved: 'text-emerald-300',
-  closed: 'text-slate-400',
+  detected: 'text-[var(--snt-crit-text)]',
+  investigating: 'text-[var(--snt-warn-text)]',
+  confirmed: 'text-[var(--snt-warn-text)]',
+  contained: 'text-[var(--snt-text-primary)]',
+  resolved: 'text-[var(--snt-ok-text)]',
+  closed: 'text-[var(--snt-text-muted)]',
 };
 
 export function SecurityIncidentDrawer({
@@ -73,6 +86,15 @@ export function SecurityIncidentDrawer({
   const [noteText, setNoteText] = useState('');
   const [responseReason, setResponseReason] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    actionType: ResponseActionType;
+    targetType: 'agent' | 'incident';
+    targetId: string;
+    title: string;
+    description: string;
+    consequence: string;
+    confirmLabel: string;
+  } | null>(null);
 
   const loadDetail = async (id: string) => {
     setLoading(true);
@@ -236,41 +258,46 @@ export function SecurityIncidentDrawer({
       onClose={onClose}
     >
       {loading && !detail ? (
-        <p className="text-xs text-slate-400">Loading correlated evidence bundle...</p>
+        <p className="text-xs text-[var(--snt-text-muted)] font-mono">
+          Loading correlated evidence bundle...
+        </p>
       ) : loadError ? (
-        <div className="bg-red-950/30 border border-red-800/60 rounded p-3 text-xs text-red-200">
-          {loadError}
-        </div>
+        <InlineNotice tone="error">{loadError}</InlineNotice>
       ) : incident && detail ? (
         <div className="space-y-5 text-xs">
           {/* Top summary bar */}
-          <div className="bg-[#0D1322] border border-slate-800/80 rounded-lg p-4 space-y-2.5">
+          <div className="bg-[var(--snt-bg-surface)] border border-[var(--snt-border)] rounded-md p-4 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 flex-wrap">
                 <RiskLevelLabel level={incident.severity} />
-                <span className="text-slate-600" aria-hidden="true">·</span>
+                <span className="text-[var(--snt-text-muted)]" aria-hidden="true">·</span>
                 <span className={`font-mono uppercase font-medium ${STATUS_STYLE[incident.status]}`}>
                   {incident.status}
                 </span>
-                <span className="text-slate-600" aria-hidden="true">·</span>
-                <span className="font-mono text-slate-400 tabular-nums">
+                <span className="text-[var(--snt-text-muted)]" aria-hidden="true">·</span>
+                <span className="font-mono text-[var(--snt-text-secondary)] tabular-nums">
                   {incident.correlatedEventIds.length} evt · {incident.correlatedExecutionIds.length} exe ·{' '}
                   {incident.correlatedAuthFailureIds.length} auth
                 </span>
               </div>
-              <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+              <span className="font-mono text-[11px] text-[var(--snt-text-muted)] tabular-nums">
                 Updated {formatRelativeTime(incident.updatedAtMs)}
               </span>
             </div>
 
-            <p className="text-slate-200 leading-relaxed">{incident.detectionReason}</p>
+            <div className="flex items-center gap-2 text-[11px] text-[var(--snt-text-muted)]">
+              <span>Incident ID:</span>
+              <CopyableCode value={incident.id} label="Copy incident ID" />
+            </div>
+
+            <p className="text-[var(--snt-text-primary)] leading-relaxed">{incident.detectionReason}</p>
 
             {incident.evidence.length > 0 && (
-              <div className="border-t border-slate-800/70 pt-2.5 space-y-1">
-                <p className="font-mono text-[10px] uppercase tracking-wider text-slate-500">
+              <div className="border-t border-[var(--snt-border)] pt-2.5 space-y-1">
+                <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--snt-text-muted)]">
                   Correlated Evidence Signals
                 </p>
-                <ul className="space-y-1 text-slate-300 font-mono text-[11px]">
+                <ul className="space-y-1 text-[var(--snt-text-secondary)] font-mono text-[11px]">
                   {incident.evidence.map((line, i) => (
                     <li key={`${incident.id}-ev-${i}`}>• {line}</li>
                   ))}
@@ -279,10 +306,12 @@ export function SecurityIncidentDrawer({
             )}
 
             {incident.agentNames.length > 0 && primaryAgentId && (
-              <div className="border-t border-slate-800/70 pt-2.5 flex flex-wrap items-center justify-between gap-2">
-                <span className="text-slate-400">
+              <div className="border-t border-[var(--snt-border)] pt-2.5 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[var(--snt-text-secondary)]">
                   Affected Agents:{' '}
-                  <span className="text-slate-100 font-medium">{incident.agentNames.join(', ')}</span>
+                  <span className="text-[var(--snt-text-primary)] font-medium">
+                    {incident.agentNames.join(', ')}
+                  </span>
                 </span>
                 <button
                   type="button"
@@ -290,7 +319,7 @@ export function SecurityIncidentDrawer({
                     onClose();
                     onInspectAgent(primaryAgentId);
                   }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded text-[11px]"
+                  className={`${SNT_BTN_SECONDARY} !px-2.5 !py-1 text-[11px]`}
                 >
                   <FileSearch className="w-3 h-3" />
                   <span>Open Agent Profile</span>
@@ -300,31 +329,31 @@ export function SecurityIncidentDrawer({
           </div>
 
           {actionFeedback && (
-            <div
-              className={`rounded-md border p-3 text-xs ${
+            <InlineNotice
+              tone={
                 actionFeedback.tone === 'err'
-                  ? 'bg-red-950/30 border-red-800/60 text-red-200'
+                  ? 'error'
                   : actionFeedback.tone === 'pending'
-                    ? 'bg-amber-950/30 border-amber-700/60 text-amber-200'
-                    : 'bg-emerald-950/30 border-emerald-800/60 text-emerald-200'
-              }`}
+                    ? 'warning'
+                    : 'success'
+              }
             >
               {actionFeedback.text}
-            </div>
+            </InlineNotice>
           )}
 
           {/* Triage & Lifecycle Controls */}
           <form
             onSubmit={handleSaveTriage}
-            className="bg-[#0D1322] border border-slate-800/80 rounded-lg p-4 space-y-3"
+            className="bg-[var(--snt-bg-surface)] border border-[var(--snt-border)] rounded-md p-4 space-y-3"
           >
             <div className="flex items-center justify-between gap-2">
-              <p className="font-display text-xs font-semibold text-slate-100 flex items-center gap-1.5">
-                <UserCheck className="w-3.5 h-3.5 text-blue-400" />
-                <span>Lifecycle Triage & Analyst Notes</span>
+              <p className="font-display text-xs font-semibold text-[var(--snt-text-primary)] flex items-center gap-1.5">
+                <UserCheck className="w-3.5 h-3.5 text-[var(--snt-text-secondary)]" />
+                <span>Lifecycle Triage &amp; Analyst Notes</span>
               </p>
               {!canOperate && (
-                <span className="font-mono text-[10px] text-slate-500">
+                <span className="font-mono text-[10px] text-[var(--snt-text-muted)]">
                   Read-only (requires operator+)
                 </span>
               )}
@@ -332,13 +361,15 @@ export function SecurityIncidentDrawer({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="space-y-1 block">
-                <span className="text-[11px] text-slate-400 block">Lifecycle Status</span>
+                <span className="text-[11px] text-[var(--snt-text-secondary)] block">
+                  Lifecycle Status
+                </span>
                 <select
                   aria-label="Incident lifecycle status"
                   disabled={!canOperate}
                   value={nextStatus}
                   onChange={(e) => setNextStatus(e.target.value as IncidentStatus)}
-                  className="w-full px-2.5 py-1.5 bg-[#070B14] border border-slate-700 rounded text-slate-200"
+                  className={`${SNT_SELECT_CLASS} w-full`}
                 >
                   {validNextStatuses.map((s) => (
                     <option key={s} value={s}>
@@ -349,13 +380,15 @@ export function SecurityIncidentDrawer({
               </label>
 
               <label className="space-y-1 block">
-                <span className="text-[11px] text-slate-400 block">Assigned Operator</span>
+                <span className="text-[11px] text-[var(--snt-text-secondary)] block">
+                  Assigned Operator
+                </span>
                 <select
                   aria-label="Incident assignee"
                   disabled={!canOperate}
                   value={assigneeUid}
                   onChange={(e) => setAssigneeUid(e.target.value)}
-                  className="w-full px-2.5 py-1.5 bg-[#070B14] border border-slate-700 rounded text-slate-200"
+                  className={`${SNT_SELECT_CLASS} w-full`}
                 >
                   <option value="">Unassigned</option>
                   {workspace?.members.map((m) => (
@@ -368,14 +401,16 @@ export function SecurityIncidentDrawer({
             </div>
 
             <label className="space-y-1 block">
-              <span className="text-[11px] text-slate-400 block">Investigation Note</span>
+              <span className="text-[11px] text-[var(--snt-text-secondary)] block">
+                Investigation Note
+              </span>
               <textarea
                 rows={2}
                 disabled={!canOperate}
                 value={noteText}
                 onChange={(e) => setNoteText(e.target.value)}
                 placeholder="Document containment rationale, root cause, or false-positive verification..."
-                className="w-full px-2.5 py-1.5 bg-[#070B14] border border-slate-700 rounded text-slate-200 placeholder:text-slate-600"
+                className={SNT_INPUT_CLASS}
               />
             </label>
 
@@ -383,7 +418,7 @@ export function SecurityIncidentDrawer({
               <button
                 type="submit"
                 disabled={!canOperate || busyAction === 'triage'}
-                className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white font-medium rounded"
+                className={SNT_BTN_PRIMARY}
               >
                 {busyAction === 'triage' ? 'Saving...' : 'Update Incident Record'}
               </button>
@@ -391,14 +426,14 @@ export function SecurityIncidentDrawer({
           </form>
 
           {/* Controlled Containment Actions */}
-          <div className="bg-[#0D1322] border border-slate-800/80 rounded-lg p-4 space-y-3">
+          <div className="bg-[var(--snt-bg-surface)] border border-[var(--snt-border)] rounded-md p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <p className="font-display text-xs font-semibold text-slate-100 flex items-center gap-1.5">
-                <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
-                <span>Controlled Containment & Escalation</span>
+              <p className="font-display text-xs font-semibold text-[var(--snt-text-primary)] flex items-center gap-1.5">
+                <ShieldAlert className="w-3.5 h-3.5 text-[var(--snt-warn-text)]" />
+                <span>Controlled Containment &amp; Escalation</span>
               </p>
-              <span className="font-mono text-[10px] text-slate-500">
-                Audited & policy-enforced
+              <span className="font-mono text-[10px] text-[var(--snt-text-muted)]">
+                Audited &amp; policy-enforced
               </span>
             </div>
 
@@ -407,7 +442,7 @@ export function SecurityIncidentDrawer({
               value={responseReason}
               onChange={(e) => setResponseReason(e.target.value)}
               placeholder="Optional operator justification for response / rollback..."
-              className="w-full px-2.5 py-1.5 bg-[#070B14] border border-slate-700 rounded text-slate-200 placeholder:text-slate-600"
+              className={SNT_INPUT_CLASS}
             />
 
             <div className="flex flex-wrap gap-2">
@@ -416,7 +451,7 @@ export function SecurityIncidentDrawer({
                   type="button"
                   disabled={!canOperate || busyAction !== null}
                   onClick={() => handleRunResponse('suspend_agent', 'agent', primaryAgent.id)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 rounded disabled:opacity-40"
+                  className={`${SNT_BTN_WARNING} !px-2.5 !py-1.5`}
                 >
                   <PauseCircle className="w-3.5 h-3.5" />
                   <span>Suspend Agent</span>
@@ -430,7 +465,7 @@ export function SecurityIncidentDrawer({
                   onClick={() =>
                     handleRunResponse('require_additional_approval', 'agent', primaryAgent.id)
                   }
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/35 text-blue-200 rounded disabled:opacity-40"
+                  className={`${SNT_BTN_SECONDARY} !px-2.5 !py-1.5`}
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />
                   <span>Add Approval Guardrail</span>
@@ -441,8 +476,18 @@ export function SecurityIncidentDrawer({
                   type="button"
                   disabled={!isAdmin || busyAction !== null}
                   title={isAdmin ? 'Admin action' : 'Requires admin role'}
-                  onClick={() => handleRunResponse('revoke_capability', 'agent', primaryAgent.id)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/35 text-orange-200 rounded disabled:opacity-40"
+                  onClick={() =>
+                    setPendingConfirm({
+                      actionType: 'revoke_capability',
+                      targetType: 'agent',
+                      targetId: primaryAgent.id,
+                      title: 'Revoke High-Risk Capabilities',
+                      description: `Restrict capability scopes for ${primaryAgent.name} during incident containment.`,
+                      consequence: 'High-risk tool and resource scopes will be revoked synchronously.',
+                      confirmLabel: 'Revoke High-Risk Scopes',
+                    })
+                  }
+                  className={`${SNT_BTN_WARNING} !px-2.5 !py-1.5`}
                 >
                   <AlertTriangle className="w-3.5 h-3.5" />
                   <span>Revoke High-Risk Scopes</span>
@@ -453,8 +498,19 @@ export function SecurityIncidentDrawer({
                   type="button"
                   disabled={!isAdmin || busyAction !== null}
                   title={isAdmin ? 'Irreversible admin action' : 'Requires admin role'}
-                  onClick={() => handleRunResponse('disable_api_key', 'agent', primaryAgent.id)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-red-600/20 hover:bg-red-600/35 border border-red-500/40 text-red-200 rounded disabled:opacity-40"
+                  onClick={() =>
+                    setPendingConfirm({
+                      actionType: 'disable_api_key',
+                      targetType: 'agent',
+                      targetId: primaryAgent.id,
+                      title: 'Revoke Agent API Credential',
+                      description: `Immediately disable the active API key for ${primaryAgent.name}.`,
+                      consequence:
+                        'All subsequent gateway requests with this key fail closed until key rotation.',
+                      confirmLabel: 'Revoke API Key',
+                    })
+                  }
+                  className={`${SNT_BTN_CRITICAL} !px-2.5 !py-1.5`}
                 >
                   <KeyRound className="w-3.5 h-3.5" />
                   <span>Revoke API Key</span>
@@ -464,7 +520,7 @@ export function SecurityIncidentDrawer({
                 type="button"
                 disabled={!canOperate || busyAction !== null}
                 onClick={() => handleRunResponse('escalate_incident', 'incident', incident.id)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded disabled:opacity-40"
+                className={`${SNT_BTN_SECONDARY} !px-2.5 !py-1.5`}
               >
                 <Clock className="w-3.5 h-3.5" />
                 <span>Escalate</span>
@@ -474,22 +530,23 @@ export function SecurityIncidentDrawer({
 
           {/* Linked Responses (Pending Approvals & Rollbacks) */}
           {detail.responses.length > 0 && (
-            <div className="bg-[#0D1322] border border-slate-800/80 rounded-lg p-4 space-y-2.5">
-              <p className="font-display text-xs font-semibold text-slate-100">
+            <div className="bg-[var(--snt-bg-surface)] border border-[var(--snt-border)] rounded-md p-4 space-y-2.5">
+              <p className="font-display text-xs font-semibold text-[var(--snt-text-primary)]">
                 Response Actions ({detail.responses.length})
               </p>
-              <div className="divide-y divide-slate-800/70">
+              <div className="divide-y divide-[var(--snt-border)]">
                 {detail.responses.map((rsp) => (
                   <div key={rsp.id} className="py-2.5 first:pt-0 last:pb-0 space-y-1.5">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <span className="font-mono text-slate-100">
-                        {rsp.actionType} · <span className="text-cyan-300">{rsp.status}</span>
+                      <span className="font-mono text-[var(--snt-text-primary)]">
+                        {rsp.actionType} ·{' '}
+                        <span className="text-[var(--snt-text-secondary)]">{rsp.status}</span>
                       </span>
-                      <span className="font-mono text-[10px] text-slate-500">
+                      <span className="font-mono text-[10px] text-[var(--snt-text-muted)]">
                         {rsp.triggerSource} · {formatRelativeTime(rsp.updatedAtMs)}
                       </span>
                     </div>
-                    <p className="text-slate-300">{rsp.outcomeDetail}</p>
+                    <p className="text-[var(--snt-text-secondary)]">{rsp.outcomeDetail}</p>
                     <div className="flex flex-wrap gap-2 pt-1">
                       {rsp.status === 'pending_approval' && isAdmin && (
                         <>
@@ -497,16 +554,16 @@ export function SecurityIncidentDrawer({
                             type="button"
                             disabled={busyAction !== null}
                             onClick={() => handleApproveResponse(rsp.id, 'approved')}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-200 border border-emerald-500/40 rounded text-[11px]"
+                            className={`${SNT_BTN_NOMINAL} !px-2.5 !py-1 text-[11px]`}
                           >
                             <CheckCircle2 className="w-3 h-3" />
-                            <span>Approve & Execute</span>
+                            <span>Approve &amp; Execute</span>
                           </button>
                           <button
                             type="button"
                             disabled={busyAction !== null}
                             onClick={() => handleApproveResponse(rsp.id, 'rejected')}
-                            className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded text-[11px]"
+                            className={`${SNT_BTN_SECONDARY} !px-2.5 !py-1 text-[11px]`}
                           >
                             Reject
                           </button>
@@ -517,7 +574,7 @@ export function SecurityIncidentDrawer({
                           type="button"
                           disabled={busyAction !== null}
                           onClick={() => handleRollbackResponse(rsp.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 rounded text-[11px]"
+                          className={`${SNT_BTN_WARNING} !px-2.5 !py-1 text-[11px]`}
                         >
                           <RotateCcw className="w-3 h-3" />
                           <span>Rollback</span>
@@ -553,29 +610,33 @@ export function SecurityIncidentDrawer({
                 {incident.timeline.map((item) => (
                   <div
                     key={item.id}
-                    className="bg-[#0D1322] border border-slate-800/80 rounded p-3 space-y-1"
+                    className="bg-[var(--snt-bg-surface)] border border-[var(--snt-border)] rounded-md p-3 space-y-1"
                   >
                     <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
-                      <span className="text-blue-300">{item.action}</span>
-                      <span className="text-slate-500">{formatRelativeTime(item.atMs)}</span>
+                      <span className="text-[var(--snt-text-primary)]">{item.action}</span>
+                      <span className="text-[var(--snt-text-muted)]">
+                        {formatRelativeTime(item.atMs)}
+                      </span>
                     </div>
-                    <p className="text-slate-200">{item.detail}</p>
-                    <p className="text-[10px] text-slate-500">Actor: {item.actor}</p>
+                    <p className="text-[var(--snt-text-secondary)]">{item.detail}</p>
+                    <p className="text-[10px] text-[var(--snt-text-muted)]">Actor: {item.actor}</p>
                   </div>
                 ))}
                 {incident.notes.length > 0 && (
                   <div className="pt-2 space-y-1.5">
-                    <p className="font-mono text-[10px] uppercase text-slate-500">Analyst Notes</p>
+                    <p className="font-mono text-[10px] uppercase text-[var(--snt-text-muted)]">
+                      Analyst Notes
+                    </p>
                     {incident.notes.map((n) => (
                       <div
                         key={n.id}
-                        className="bg-[#0D1322] border border-slate-800/80 rounded p-3 space-y-1"
+                        className="bg-[var(--snt-bg-surface)] border border-[var(--snt-border)] rounded-md p-3 space-y-1"
                       >
-                        <div className="flex items-center justify-between font-mono text-[10px] text-slate-400">
+                        <div className="flex items-center justify-between font-mono text-[10px] text-[var(--snt-text-muted)]">
                           <span>{n.authorEmail}</span>
                           <span>{formatRelativeTime(n.createdAtMs)}</span>
                         </div>
-                        <p className="text-slate-200">{n.note}</p>
+                        <p className="text-[var(--snt-text-primary)]">{n.note}</p>
                       </div>
                     ))}
                   </div>
@@ -584,19 +645,20 @@ export function SecurityIncidentDrawer({
             )}
 
             {activeTab === 'events' && (
-              <div className="divide-y divide-slate-800/70 bg-[#0D1322] border border-slate-800/80 rounded">
+              <div className="divide-y divide-[var(--snt-border)] bg-[var(--snt-bg-surface)] border border-[var(--snt-border)] rounded-md">
                 {detail.relatedEvents.length === 0 ? (
-                  <p className="p-4 text-slate-500">No linked telemetry events recorded.</p>
+                  <p className="p-4 text-[var(--snt-text-muted)]">No linked telemetry events recorded.</p>
                 ) : (
                   detail.relatedEvents.map((ev) => (
                     <div key={ev.id} className="p-3 space-y-1">
                       <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
-                        <span className="text-slate-100">
-                          {ev.toolName} · <span className="text-cyan-300">{ev.decision}</span>
+                        <span className="text-[var(--snt-text-primary)]">
+                          {ev.toolName} ·{' '}
+                          <span className="text-[var(--snt-text-secondary)]">{ev.decision}</span>
                         </span>
                         <RiskLevelLabel level={ev.riskLevel} />
                       </div>
-                      <p className="font-mono text-[11px] text-slate-400 break-all">
+                      <p className="font-mono text-[11px] text-[var(--snt-text-secondary)] break-all">
                         Target: {ev.targetResource} · Cost: ${ev.estimatedCostUsd.toFixed(4)}
                       </p>
                     </div>
@@ -606,31 +668,33 @@ export function SecurityIncidentDrawer({
             )}
 
             {activeTab === 'executions' && (
-              <div className="divide-y divide-slate-800/70 bg-[#0D1322] border border-slate-800/80 rounded">
+              <div className="divide-y divide-[var(--snt-border)] bg-[var(--snt-bg-surface)] border border-[var(--snt-border)] rounded-md">
                 {detail.relatedExecutions.length === 0 && detail.relatedApprovals.length === 0 ? (
-                  <p className="p-4 text-slate-500">No linked protected executions or approvals.</p>
+                  <p className="p-4 text-[var(--snt-text-muted)]">
+                    No linked protected executions or approvals.
+                  </p>
                 ) : (
                   <>
                     {detail.relatedExecutions.map((ex) => (
                       <div key={ex.id} className="p-3 space-y-1 font-mono text-[11px]">
                         <div className="flex justify-between">
-                          <span className="text-slate-100">
+                          <span className="text-[var(--snt-text-primary)]">
                             {ex.id} · {ex.toolName}
                           </span>
-                          <span className="text-amber-300">{ex.state}</span>
+                          <span className="text-[var(--snt-warn-text)]">{ex.state}</span>
                         </div>
-                        <p className="text-slate-400">{ex.reason}</p>
+                        <p className="text-[var(--snt-text-secondary)]">{ex.reason}</p>
                       </div>
                     ))}
                     {detail.relatedApprovals.map((ap) => (
                       <div key={ap.id} className="p-3 space-y-1 font-mono text-[11px]">
                         <div className="flex justify-between">
-                          <span className="text-slate-100">
+                          <span className="text-[var(--snt-text-primary)]">
                             {ap.id} · {ap.toolName}
                           </span>
-                          <span className="text-cyan-300">{ap.status}</span>
+                          <span className="text-[var(--snt-text-secondary)]">{ap.status}</span>
                         </div>
-                        <p className="text-slate-400">{ap.justification}</p>
+                        <p className="text-[var(--snt-text-secondary)]">{ap.justification}</p>
                       </div>
                     ))}
                   </>
@@ -639,17 +703,19 @@ export function SecurityIncidentDrawer({
             )}
 
             {activeTab === 'auth' && (
-              <div className="divide-y divide-slate-800/70 bg-[#0D1322] border border-slate-800/80 rounded">
+              <div className="divide-y divide-[var(--snt-border)] bg-[var(--snt-bg-surface)] border border-[var(--snt-border)] rounded-md">
                 {detail.relatedAuthFailures.length === 0 ? (
-                  <p className="p-4 text-slate-500">No linked authentication failures recorded.</p>
+                  <p className="p-4 text-[var(--snt-text-muted)]">
+                    No linked authentication failures recorded.
+                  </p>
                 ) : (
                   detail.relatedAuthFailures.map((f) => (
                     <div key={f.id} className="p-3 space-y-1 font-mono text-[11px]">
-                      <div className="flex justify-between text-red-300">
+                      <div className="flex justify-between text-[var(--snt-crit-text)]">
                         <span>{f.reason}</span>
                         <span>{formatRelativeTime(f.createdAtMs)}</span>
                       </div>
-                      <p className="text-slate-400">
+                      <p className="text-[var(--snt-text-secondary)]">
                         IP: {f.clientIp} · Code: {f.code}
                         {f.agentName ? ` · Agent: ${f.agentName}` : ''}
                       </p>
@@ -661,6 +727,24 @@ export function SecurityIncidentDrawer({
           </div>
         </div>
       ) : null}
+
+      <ConfirmActionDialog
+        open={Boolean(pendingConfirm)}
+        title={pendingConfirm?.title || ''}
+        description={pendingConfirm?.description || ''}
+        targetLabel={pendingConfirm?.targetId}
+        consequence={pendingConfirm?.consequence}
+        severity={pendingConfirm?.actionType === 'disable_api_key' ? 'critical' : 'warning'}
+        confirmLabel={pendingConfirm?.confirmLabel || 'Confirm'}
+        busy={busyAction !== null}
+        onCancel={() => setPendingConfirm(null)}
+        onConfirm={async () => {
+          if (!pendingConfirm) return;
+          const act = pendingConfirm;
+          setPendingConfirm(null);
+          await handleRunResponse(act.actionType, act.targetType, act.targetId);
+        }}
+      />
     </DetailDrawer>
   );
 }

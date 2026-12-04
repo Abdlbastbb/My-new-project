@@ -143,6 +143,10 @@ export interface SystemHealthSnapshot {
   protocolVersion?: string;
   capabilityActiveKid?: string;
   capabilityKeysCount?: number;
+  keyProvider?: InfrastructureKeyProviderStatus;
+  deploymentScope?: 'single_node_local' | 'multi_node_distributed';
+  distributedSafeAcrossNodes?: boolean;
+  auditAnchorType?: 'local_hmac_hash_chain' | 'external_worm_ledger';
   replayStoreBackend?: string;
   replayStoreDistributedSafe?: boolean;
   serviceIdentitiesCount?: number;
@@ -167,6 +171,118 @@ export interface SystemHealthSnapshot {
   persistencePath?: string;
   nodeVersion: string;
   timestamp: string;
+}
+
+export interface InfrastructureKeyProviderStatus {
+  providerType: 'local_ed25519' | 'cloud_kms' | 'hsm';
+  configured: boolean;
+  hardwareBacked: boolean;
+  attestationReadiness: 'software_only' | 'attestation_interface_ready' | 'hardware_attested';
+  algorithm: string;
+  issuer: string;
+  activeKid: string | null;
+  activeKeyCount: number;
+  verifyOnlyKeyCount: number;
+  revokedKeyCount: number;
+  supportsKeyRotation: boolean;
+  supportsKeyRevocation: boolean;
+  externalKmsEndpointConfigured: boolean;
+  limitationNote: string;
+}
+
+export interface AuditAnchorStatusSnapshot {
+  anchorType: 'local_hmac_hash_chain' | 'external_worm_ledger';
+  immutableWormBacked: boolean;
+  externalWormConfigured: boolean;
+  limitationNote: string;
+}
+
+export interface AuditAnchorReceiptSnapshot {
+  anchorId: string;
+  anchorType: 'local_hmac_hash_chain' | 'external_worm_ledger';
+  immutableWormBacked: boolean;
+  guaranteeScope: 'single_node_local' | 'external_immutable_worm';
+  orgId: string;
+  executionId: string;
+  headHash: string;
+  chainLength: number;
+  requestDigest: string;
+  resultDigest: string | null;
+  capabilityJti: string | null;
+  anchoredAtMs: number;
+  anchorDigest: string;
+  anchorMac: string;
+  note: string;
+}
+
+export interface InfrastructureSubsystemStatus {
+  subsystem: string;
+  backend: string;
+  distributedSafeAcrossNodes: boolean;
+  hardwareOrWormBacked: boolean;
+  readyForSingleNode: boolean;
+  readyForMultiNode: boolean;
+  limitationNote: string;
+}
+
+export interface InfrastructureStatusSnapshot {
+  orgId: string;
+  readiness: {
+    deploymentScope: 'single_node_local' | 'multi_node_distributed';
+    distributedSafeAcrossNodes: boolean;
+    hardwareBackedSigning: boolean;
+    externalWormAuditAnchor: boolean;
+    generatedAtMs: number;
+    keyProvider: InfrastructureKeyProviderStatus;
+    subsystems: InfrastructureSubsystemStatus[];
+    productionRequirementsForHorizontalScale: string[];
+  };
+  auditAnchorStatus: AuditAnchorStatusSnapshot;
+  health: {
+    consumptionStore: { ok: boolean; detail?: string };
+    keyProvider: { ok: boolean; detail?: string };
+  };
+}
+
+export interface RevokedCapabilityEntry {
+  jti: string;
+  orgId: string;
+  execId?: string;
+  agentId?: string;
+  revokedAtMs: number;
+  revokedBy?: string;
+  reason?: string;
+  expiresAtMs?: number;
+}
+
+export interface EvidenceVerificationResult {
+  valid: boolean;
+  executionId: string;
+  orgId: string;
+  verifiedAtMs: number;
+  checks: {
+    requestDigestValid: boolean;
+    operationParamsDigestValid: boolean;
+    resultDigestValid: boolean;
+    digestsMatchLive: boolean;
+    signingKeyRecognized: boolean;
+    signingKeyNotRevoked: boolean;
+    auditChainValid: boolean;
+    anchorReceiptValid: boolean;
+  };
+  chainVerification: ChainVerificationResult;
+  anchorVerification: {
+    valid: boolean;
+    anchorType: string;
+    immutableWormBacked: boolean;
+    digestValid: boolean;
+    macValid: boolean;
+    headHashMatches: boolean;
+    reason?: string;
+  };
+  keyProviderStatus: InfrastructureKeyProviderStatus;
+  auditAnchorStatus: AuditAnchorStatusSnapshot;
+  trustBoundaries: string[];
 }
 
 export interface IngestSimulationPayload {
@@ -220,6 +336,9 @@ export interface ExecutionEvidenceBundle {
   capabilityVerifiedAtMs?: number | null;
   capabilityConsumptionResult?: string;
   capabilityConsumedAtMs?: number | null;
+  capabilityRevoked?: boolean;
+  capabilityRevokedAtMs?: number | null;
+  capabilityRevokedReason?: string | null;
   resourceExecutionOutcome?: string;
   replayProtectionStore?: {
     backend: string;
@@ -227,6 +346,9 @@ export interface ExecutionEvidenceBundle {
     failClosedOnStorageError: boolean;
     claimRootPath?: string;
   };
+  keyProviderStatus?: InfrastructureKeyProviderStatus;
+  auditAnchorStatus?: AuditAnchorStatusSnapshot;
+  anchorReceipt?: AuditAnchorReceiptSnapshot | null;
   state: ExecutionLifecycleState;
   pipelineTrace: ExecutionPipelineStageEntry[];
   auditTrail?: AuditLogRecord[];
@@ -506,6 +628,20 @@ interface SentinelContextValue {
   }) => Promise<PolicySimulationResult>;
   verifyAuditIntegrity: () => Promise<ChainVerificationResult>;
   fetchExecutionEvidence: (executionId: string) => Promise<ExecutionEvidenceBundle>;
+  verifyExecutionEvidence: (
+    executionId: string,
+    evidence?: ExecutionEvidenceBundle | null
+  ) => Promise<EvidenceVerificationResult>;
+  refreshInfrastructureStatus: () => Promise<InfrastructureStatusSnapshot | null>;
+  refreshRevocations: () => Promise<RevokedCapabilityEntry[]>;
+  revokeCapabilityToken: (
+    jti: string,
+    reason?: string
+  ) => Promise<{ revoked: boolean; alreadyRevoked: boolean }>;
+  cancelExecution: (
+    executionId: string,
+    reason?: string
+  ) => Promise<{ cancelled: boolean; capabilityRevoked: boolean }>;
   exportOrganizationBundle: () => string;
   decideApproval: (
     approvalId: string,
@@ -2792,6 +2928,127 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     [workspace, getAuthHeaders]
   );
 
+  const verifyExecutionEvidence = useCallback(
+    async (
+      executionId: string,
+      evidence?: ExecutionEvidenceBundle | null
+    ): Promise<EvidenceVerificationResult> => {
+      if (!workspace) throw new Error('Workspace not initialized');
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/v1/audit/evidence/verify', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          orgId: workspace.organization.id,
+          executionId,
+          ...(evidence ? { evidence } : {}),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as Partial<EvidenceVerificationResult> & {
+        error?: string;
+      };
+      if (!res.ok || typeof data.valid !== 'boolean') {
+        throw new Error(data.error || `Evidence verification failed (${res.status}).`);
+      }
+      return data as EvidenceVerificationResult;
+    },
+    [workspace, getAuthHeaders]
+  );
+
+  const refreshInfrastructureStatus = useCallback(async (): Promise<InfrastructureStatusSnapshot | null> => {
+    if (!workspace) return null;
+    const headers = await getAuthHeaders();
+    const res = await fetch(
+      `/api/v1/infrastructure/status?orgId=${encodeURIComponent(workspace.organization.id)}`,
+      { headers }
+    );
+    const data = (await res.json().catch(() => ({}))) as Partial<InfrastructureStatusSnapshot> & {
+      error?: string;
+    };
+    if (!res.ok || !data.readiness) {
+      throw new Error(data.error || `Failed to load infrastructure readiness (${res.status}).`);
+    }
+    return data as InfrastructureStatusSnapshot;
+  }, [workspace, getAuthHeaders]);
+
+  const refreshRevocations = useCallback(async (): Promise<RevokedCapabilityEntry[]> => {
+    if (!workspace) return [];
+    const headers = await getAuthHeaders();
+    const res = await fetch(
+      `/api/v1/gateway/revocations?orgId=${encodeURIComponent(workspace.organization.id)}`,
+      { headers }
+    );
+    const data = (await res.json().catch(() => ({}))) as {
+      revocations?: RevokedCapabilityEntry[];
+      error?: string;
+    };
+    if (!res.ok) {
+      throw new Error(data.error || `Failed to load capability revocations (${res.status}).`);
+    }
+    return Array.isArray(data.revocations) ? data.revocations : [];
+  }, [workspace, getAuthHeaders]);
+
+  const revokeCapabilityToken = useCallback(
+    async (
+      jti: string,
+      reason = 'operator_console_revocation'
+    ): Promise<{ revoked: boolean; alreadyRevoked: boolean }> => {
+      if (!workspace) throw new Error('Workspace not initialized');
+      const headers = await getAuthHeaders();
+      const res = await fetch(`/api/v1/gateway/capabilities/${encodeURIComponent(jti)}/revoke`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ orgId: workspace.organization.id, reason }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        revoked?: boolean;
+        alreadyRevoked?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !data.revoked) {
+        throw new Error(data.error || `Capability JTI revocation failed (${res.status}).`);
+      }
+      await Promise.all([refreshGatewayExecutions(), refreshIntelligence(), refreshSystemHealth()]);
+      return {
+        revoked: Boolean(data.revoked),
+        alreadyRevoked: Boolean(data.alreadyRevoked),
+      };
+    },
+    [workspace, getAuthHeaders, refreshGatewayExecutions, refreshIntelligence, refreshSystemHealth]
+  );
+
+  const cancelExecution = useCallback(
+    async (
+      executionId: string,
+      reason = 'Operator cancelled execution and invalidated active capability.'
+    ): Promise<{ cancelled: boolean; capabilityRevoked: boolean }> => {
+      if (!workspace) throw new Error('Workspace not initialized');
+      const headers = await getAuthHeaders();
+      const res = await fetch(
+        `/api/v1/gateway/executions/${encodeURIComponent(executionId)}/cancel`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ orgId: workspace.organization.id, reason }),
+        }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        cancelled?: boolean;
+        capabilityRevoked?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !data.cancelled) {
+        throw new Error(data.error || `Execution cancellation failed (${res.status}).`);
+      }
+      await Promise.all([refreshGatewayExecutions(), refreshIntelligence(), refreshSystemHealth()]);
+      return {
+        cancelled: Boolean(data.cancelled),
+        capabilityRevoked: Boolean(data.capabilityRevoked),
+      };
+    },
+    [workspace, getAuthHeaders, refreshGatewayExecutions, refreshIntelligence, refreshSystemHealth]
+  );
+
   const exportOrganizationBundle = useCallback((): string => {
     if (!workspace) return '{}';
     const retentionMs = (workspace.organization.retentionDays ?? 90) * 86_400_000;
@@ -3881,6 +4138,11 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     simulatePolicy,
     verifyAuditIntegrity,
     fetchExecutionEvidence,
+    verifyExecutionEvidence,
+    refreshInfrastructureStatus,
+    refreshRevocations,
+    revokeCapabilityToken,
+    cancelExecution,
     exportOrganizationBundle,
     decideApproval,
     executeApprovedAction,

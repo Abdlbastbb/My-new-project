@@ -37,6 +37,54 @@ export type CapabilityClaimResult =
       consumedAtMs?: number;
     };
 
+export interface RevokedCapabilityRecord {
+  jti: string;
+  orgId: string;
+  execId?: string;
+  agentId?: string;
+  reason: string;
+  revokedBy: string;
+  revokedAtMs: number;
+  expiresAtMs?: number;
+}
+
+export interface RevokeCapabilityRequest {
+  jti: string;
+  orgId: string;
+  execId?: string;
+  agentId?: string;
+  reason: string;
+  revokedBy: string;
+  expiresAtMs?: number;
+  nowMs?: number;
+}
+
+export type RevokeCapabilityResult =
+  | {
+      ok: true;
+      alreadyRevoked: boolean;
+      record: RevokedCapabilityRecord;
+    }
+  | {
+      ok: false;
+      status: 503;
+      code: 'CAPABILITY_STORAGE_UNAVAILABLE';
+      error: string;
+    };
+
+export type RevocationLookupResult =
+  | {
+      ok: true;
+      revoked: boolean;
+      record: RevokedCapabilityRecord | null;
+    }
+  | {
+      ok: false;
+      status: 503;
+      code: 'CAPABILITY_STORAGE_UNAVAILABLE';
+      error: string;
+    };
+
 export interface CapabilityStoreMetadata {
   backend: 'atomic_local_fs' | 'fail_closed_fault';
   distributedSafeAcrossNodes: boolean;
@@ -45,7 +93,7 @@ export interface CapabilityStoreMetadata {
 }
 
 /**
- * Storage abstraction for atomic single-use capability consumption.
+ * Storage abstraction for atomic single-use capability consumption & individual JTI revocation.
  *
  * Production horizontal scaling across multiple stateless nodes MUST supply a
  * distributed transactional implementation (PostgreSQL UNIQUE INSERT / Redis SET NX PX /
@@ -56,6 +104,9 @@ export interface CapabilityConsumptionStore {
   readonly metadata: CapabilityStoreMetadata;
   claimSingleUse(req: CapabilityClaimRequest): Promise<CapabilityClaimResult>;
   getClaim(orgId: string, jti: string): Promise<ConsumedCapabilityRecord | null>;
+  revokeCapability(req: RevokeCapabilityRequest): Promise<RevokeCapabilityResult>;
+  isCapabilityRevoked(orgId: string, jti: string): Promise<RevocationLookupResult>;
+  listRevokedCapabilities(orgId: string): Promise<RevokedCapabilityRecord[]>;
   resetForSandbox(): Promise<void>;
   healthCheck(): Promise<{ ok: boolean; detail: string }>;
 }
@@ -84,7 +135,7 @@ export class AtomicFileCapabilityConsumptionStore implements CapabilityConsumpti
       distributedSafeAcrossNodes: false,
       claimDirectory: this.claimDir,
       limitationNote:
-        'Uses POSIX O_CREAT|O_EXCL atomic claim files on local disk. Guarantees single-use atomicity under concurrency and restarts on one host/shared volume; multi-region/stateless multi-node deployments require replacing this adapter with a shared transactional DB (Postgres/Redis/Firestore).',
+        'Uses POSIX O_CREAT|O_EXCL atomic claim & revocation files on local disk. Guarantees single-use atomicity and JTI revocation under concurrency and restarts on one host/shared volume; multi-region/stateless multi-node deployments require replacing this adapter with a shared transactional DB (Postgres/Redis/Firestore).',
     };
     fs.mkdirSync(this.claimDir, { recursive: true, mode: 0o700 });
   }
@@ -94,6 +145,15 @@ export class AtomicFileCapabilityConsumptionStore implements CapabilityConsumpti
     const resolved = path.resolve(this.claimDir, `${digest}.claim.json`);
     if (!resolved.startsWith(this.claimDir + path.sep)) {
       throw new Error('Resolved claim path escaped claim directory boundary.');
+    }
+    return resolved;
+  }
+
+  private resolveRevokePath(orgId: string, jti: string): string {
+    const digest = claimFileKey(orgId, jti);
+    const resolved = path.resolve(this.claimDir, `${digest}.revoked.json`);
+    if (!resolved.startsWith(this.claimDir + path.sep)) {
+      throw new Error('Resolved revocation path escaped claim directory boundary.');
     }
     return resolved;
   }
@@ -160,7 +220,6 @@ export class AtomicFileCapabilityConsumptionStore implements CapabilityConsumpti
 
       let fd: number | null = null;
       try {
-        // Ensure directory still exists and is writable
         if (!fs.existsSync(this.claimDir)) {
           fs.mkdirSync(this.claimDir, { recursive: true, mode: 0o700 });
         }
@@ -222,10 +281,136 @@ export class AtomicFileCapabilityConsumptionStore implements CapabilityConsumpti
     }
   }
 
+  async revokeCapability(req: RevokeCapabilityRequest): Promise<RevokeCapabilityResult> {
+    const nowMs = req.nowMs ?? Date.now();
+    if (!req.jti || !req.orgId) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'CAPABILITY_STORAGE_UNAVAILABLE',
+        error: 'Incomplete capability revocation metadata; failing closed.',
+      };
+    }
+
+    const lockKey = `revoke:${req.orgId}:${req.jti}`;
+    return this.enqueue(lockKey, async () => {
+      let revokePath: string;
+      try {
+        revokePath = this.resolveRevokePath(req.orgId, req.jti);
+      } catch (err) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'CAPABILITY_STORAGE_UNAVAILABLE',
+          error: err instanceof Error ? err.message : 'Invalid revocation path.',
+        };
+      }
+
+      const record: RevokedCapabilityRecord = {
+        jti: req.jti,
+        orgId: req.orgId,
+        ...(req.execId ? { execId: req.execId } : {}),
+        ...(req.agentId ? { agentId: req.agentId } : {}),
+        reason: req.reason || 'operator_revoked',
+        revokedBy: req.revokedBy || 'system',
+        revokedAtMs: nowMs,
+        ...(req.expiresAtMs ? { expiresAtMs: req.expiresAtMs } : {}),
+      };
+
+      let fd: number | null = null;
+      try {
+        if (!fs.existsSync(this.claimDir)) {
+          fs.mkdirSync(this.claimDir, { recursive: true, mode: 0o700 });
+        }
+        fd = fs.openSync(
+          revokePath,
+          fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
+          0o600
+        );
+        fs.writeFileSync(fd, JSON.stringify(record), 'utf8');
+        fs.fsyncSync(fd);
+        fs.closeSync(fd);
+        fd = null;
+        return { ok: true, alreadyRevoked: false, record };
+      } catch (err) {
+        if (fd !== null) {
+          try {
+            fs.closeSync(fd);
+          } catch {
+            // ignore close cleanup
+          }
+        }
+        const nodeErr = err as NodeJS.ErrnoException;
+        if (nodeErr?.code === 'EEXIST') {
+          try {
+            const existing = JSON.parse(
+              fs.readFileSync(revokePath, 'utf8')
+            ) as RevokedCapabilityRecord;
+            return { ok: true, alreadyRevoked: true, record: existing };
+          } catch {
+            return { ok: true, alreadyRevoked: true, record };
+          }
+        }
+        return {
+          ok: false,
+          status: 503,
+          code: 'CAPABILITY_STORAGE_UNAVAILABLE',
+          error: `Capability revocation storage failure (${nodeErr?.code || 'IO_ERROR'}): failing closed.`,
+        };
+      }
+    });
+  }
+
+  async isCapabilityRevoked(orgId: string, jti: string): Promise<RevocationLookupResult> {
+    if (!orgId || !jti) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'CAPABILITY_STORAGE_UNAVAILABLE',
+        error: 'Cannot evaluate capability revocation without orgId and jti.',
+      };
+    }
+    try {
+      const revokePath = this.resolveRevokePath(orgId, jti);
+      if (!fs.existsSync(revokePath)) {
+        return { ok: true, revoked: false, record: null };
+      }
+      const parsed = JSON.parse(fs.readFileSync(revokePath, 'utf8')) as RevokedCapabilityRecord;
+      return { ok: true, revoked: true, record: parsed };
+    } catch (err) {
+      const nodeErr = err as NodeJS.ErrnoException;
+      return {
+        ok: false,
+        status: 503,
+        code: 'CAPABILITY_STORAGE_UNAVAILABLE',
+        error: `Capability revocation lookup failed (${nodeErr?.code || 'IO_ERROR'}): failing closed.`,
+      };
+    }
+  }
+
+  async listRevokedCapabilities(orgId: string): Promise<RevokedCapabilityRecord[]> {
+    if (!fs.existsSync(this.claimDir)) return [];
+    const results: RevokedCapabilityRecord[] = [];
+    for (const entry of fs.readdirSync(this.claimDir)) {
+      if (!entry.endsWith('.revoked.json')) continue;
+      const fullPath = path.resolve(this.claimDir, entry);
+      if (!fullPath.startsWith(this.claimDir + path.sep)) continue;
+      try {
+        const rec = JSON.parse(fs.readFileSync(fullPath, 'utf8')) as RevokedCapabilityRecord;
+        if (rec && rec.orgId === orgId) {
+          results.push(rec);
+        }
+      } catch {
+        // Ignore corrupt/partial unrelated entry during listing
+      }
+    }
+    return results.sort((a, b) => b.revokedAtMs - a.revokedAtMs);
+  }
+
   async resetForSandbox(): Promise<void> {
     if (!fs.existsSync(this.claimDir)) return;
     for (const entry of fs.readdirSync(this.claimDir)) {
-      if (entry.endsWith('.claim.json')) {
+      if (entry.endsWith('.claim.json') || entry.endsWith('.revoked.json')) {
         fs.rmSync(path.join(this.claimDir, entry), { force: true });
       }
     }
@@ -241,7 +426,7 @@ export class AtomicFileCapabilityConsumptionStore implements CapabilityConsumpti
       );
       fs.closeSync(fd);
       fs.rmSync(probePath, { force: true });
-      return { ok: true, detail: `Atomic local FS claim store writable at ${this.claimDir}` };
+      return { ok: true, detail: `Atomic local FS claim & revocation store writable at ${this.claimDir}` };
     } catch (err) {
       const nodeErr = err as NodeJS.ErrnoException;
       return {
@@ -269,7 +454,7 @@ export class FailClosedCapabilityConsumptionStore implements CapabilityConsumpti
     this.reason = reason;
   }
 
-  async claimSingleUse(): Promise<CapabilityClaimResult> {
+  async claimSingleUse(_req?: CapabilityClaimRequest): Promise<CapabilityClaimResult> {
     return {
       ok: false,
       status: 503,
@@ -278,11 +463,33 @@ export class FailClosedCapabilityConsumptionStore implements CapabilityConsumpti
     };
   }
 
-  async getClaim(): Promise<null> {
+  async getClaim(_orgId?: string, _jti?: string): Promise<null> {
     return null;
   }
 
-  async resetForSandbox(): Promise<void> {
+  async revokeCapability(_req?: RevokeCapabilityRequest): Promise<RevokeCapabilityResult> {
+    return {
+      ok: false,
+      status: 503,
+      code: 'CAPABILITY_STORAGE_UNAVAILABLE',
+      error: `${this.reason} Capability revocation denied (fail-closed).`,
+    };
+  }
+
+  async isCapabilityRevoked(_orgId?: string, _jti?: string): Promise<RevocationLookupResult> {
+    return {
+      ok: false,
+      status: 503,
+      code: 'CAPABILITY_STORAGE_UNAVAILABLE',
+      error: `${this.reason} Capability revocation check denied (fail-closed).`,
+    };
+  }
+
+  async listRevokedCapabilities(_orgId?: string): Promise<RevokedCapabilityRecord[]> {
+    return [];
+  }
+
+  async resetForSandbox(_orgId?: string): Promise<void> {
     // no-op
   }
 

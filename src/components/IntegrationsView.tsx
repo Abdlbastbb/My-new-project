@@ -13,8 +13,14 @@ import {
 import type { NavSectionId } from '../lib/navigation';
 import { useSentinel } from '../lib/sentinelStore';
 import {
+  ConfirmActionDialog,
+  CopyableCode,
   FilterButtonGroup,
   PageHeader,
+  SNT_BTN_GHOST,
+  SNT_BTN_PRIMARY,
+  SNT_BTN_SECONDARY,
+  SNT_INPUT_CLASS,
   SegmentedTabs,
   SurfacePanel,
 } from './SentinelPrimitives';
@@ -112,6 +118,10 @@ export function IntegrationsView({
   );
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [rotatingId, setRotatingId] = useState<string | null>(null);
+  const [pendingRotateAgent, setPendingRotateAgent] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
   const [editingHosts, setEditingHosts] = useState<Record<string, string>>({});
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; message: string }>>(
@@ -132,10 +142,12 @@ export function IntegrationsView({
     setTimeout(() => setCopiedId(null), 2000);
   };
 
-  const handleRotate = async (agentId: string) => {
-    setRotatingId(agentId);
+  const confirmRotate = async () => {
+    if (!pendingRotateAgent) return;
+    setRotatingId(pendingRotateAgent.id);
     try {
-      await rotateAgentKey(agentId);
+      await rotateAgentKey(pendingRotateAgent.id);
+      setPendingRotateAgent(null);
     } finally {
       setRotatingId(null);
     }
@@ -292,7 +304,7 @@ const result = await client.executeProtectedAction(
             <button
               type="button"
               onClick={() => onNavigate('api-credentials', 'credentials')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white rounded-md"
+              className={SNT_BTN_PRIMARY}
             >
               <KeyRound className="w-3.5 h-3.5" />
               <span>Manage API Credentials</span>
@@ -314,30 +326,38 @@ const result = await client.executeProtectedAction(
                     key={s.step}
                     type="button"
                     onClick={() => setActiveGuideStep(s.step)}
-                    className={`p-3 rounded-md border text-left transition-colors ${
+                    className={`p-3 rounded-md border text-left transition-colors cursor-pointer ${
                       selected
-                        ? 'bg-blue-600/15 border-blue-500/50 text-slate-100'
-                        : 'bg-[#070B14] border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                        ? 'bg-[var(--snt-bg-elevated)] border-[var(--snt-text-primary)] text-[var(--snt-text-primary)]'
+                        : 'bg-[var(--snt-bg-inset)] border-[var(--snt-border)] text-[var(--snt-text-secondary)] hover:text-[var(--snt-text-primary)] hover:border-[var(--snt-border-strong)]'
                     }`}
                   >
-                    <p className="font-mono text-[10px] text-blue-400">STEP 0{s.step}</p>
+                    <p
+                      className={`font-mono text-[10px] ${
+                        selected ? 'text-[var(--snt-text-primary)] font-semibold' : 'text-[var(--snt-text-muted)]'
+                      }`}
+                    >
+                      STEP 0{s.step}
+                    </p>
                     <p className="text-xs font-medium mt-1 leading-snug">{s.title}</p>
                   </button>
                 );
               })}
             </div>
 
-            <div className="p-4 rounded-md bg-[#070B14] border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="p-4 rounded-md bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="space-y-1">
-                <p className="text-xs font-semibold text-slate-100">
+                <p className="text-xs font-semibold text-[var(--snt-text-primary)]">
                   Step {selectedGuide.step}: {selectedGuide.title}
                 </p>
-                <p className="text-xs text-slate-400 leading-relaxed">{selectedGuide.summary}</p>
+                <p className="text-xs text-[var(--snt-text-secondary)] leading-relaxed">
+                  {selectedGuide.summary}
+                </p>
               </div>
               <button
                 type="button"
                 onClick={selectedGuide.onClick}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 rounded-md shrink-0"
+                className={`${SNT_BTN_SECONDARY} shrink-0`}
               >
                 <span>{selectedGuide.ctaLabel}</span>
                 <ArrowRight className="w-3.5 h-3.5" />
@@ -353,10 +373,10 @@ const result = await client.executeProtectedAction(
               <button
                 type="button"
                 onClick={() => handleCopy('sdk-doc', sdkSnippet)}
-                className="inline-flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300"
+                className={SNT_BTN_GHOST}
               >
                 {copiedId === 'sdk-doc' ? (
-                  <Check className="w-3.5 h-3.5" />
+                  <Check className="w-3.5 h-3.5 text-[var(--snt-ok-text)]" />
                 ) : (
                   <Copy className="w-3.5 h-3.5" />
                 )}
@@ -365,60 +385,153 @@ const result = await client.executeProtectedAction(
             }
           >
             <div className="space-y-3">
-              <div className="flex items-center gap-2 text-xs text-slate-400">
-                <Terminal className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+              <div className="flex items-center gap-2 text-xs text-[var(--snt-text-secondary)]">
+                <Terminal className="w-3.5 h-3.5 text-[var(--snt-text-muted)] shrink-0" />
                 <span>Fail-closed execution wrapper with automatic approval polling</span>
               </div>
-              <pre className="bg-[#070B14] border border-slate-800 rounded-md p-4 text-[11px] font-mono text-cyan-200 overflow-x-auto leading-relaxed">
+              <pre className="bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-md p-4 text-[11px] font-mono text-[var(--snt-text-primary)] overflow-x-auto leading-relaxed">
                 {sdkSnippet}
               </pre>
-              <div className="text-[11px] text-slate-400 space-y-1">
-                <p className="font-semibold text-slate-300">
+              <div className="text-[11px] text-[var(--snt-text-secondary)] space-y-1">
+                <p className="font-semibold text-[var(--snt-text-primary)]">
                   Runnable Repository Examples (/examples/README.md):
                 </p>
-                <p className="font-mono text-slate-400">
+                <p className="font-mono text-[var(--snt-text-muted)]">
                   /examples/nodejs-pep-resource-agent.ts · /examples/custom-http-agent.ts
                 </p>
-                <p className="font-mono text-slate-400">
-                  /examples/langchain-tool-guard.ts · /examples/langgraph-node-guard.ts · /examples/n8n-workflow.json
+                <p className="font-mono text-[var(--snt-text-muted)]">
+                  /examples/langchain-tool-guard.ts · /examples/langgraph-node-guard.ts ·
+                  /examples/n8n-workflow.json
                 </p>
-                <p className="text-slate-400 pt-1">
-                  Exports <code className="font-mono text-cyan-300">createProtectedResourcePep</code>,{' '}
-                  <code className="font-mono text-cyan-300">createFinancialTransactionGuard</code>,{' '}
-                  <code className="font-mono text-cyan-300">createDatabaseOperationGuard</code>,{' '}
-                  <code className="font-mono text-cyan-300">createRestApiPepGuard</code>,{' '}
-                  <code className="font-mono text-cyan-300">createFileExportGuard</code>, and{' '}
-                  <code className="font-mono text-cyan-300">getExecutionEvidence</code>.
+                <p className="text-[var(--snt-text-secondary)] pt-1">
+                  Exports{' '}
+                  <code className="font-mono text-[var(--snt-text-primary)]">
+                    createProtectedResourcePep
+                  </code>
+                  ,{' '}
+                  <code className="font-mono text-[var(--snt-text-primary)]">
+                    createFinancialTransactionGuard
+                  </code>
+                  ,{' '}
+                  <code className="font-mono text-[var(--snt-text-primary)]">
+                    createDatabaseOperationGuard
+                  </code>
+                  ,{' '}
+                  <code className="font-mono text-[var(--snt-text-primary)]">
+                    createRestApiPepGuard
+                  </code>
+                  ,{' '}
+                  <code className="font-mono text-[var(--snt-text-primary)]">
+                    createFileExportGuard
+                  </code>
+                  , and{' '}
+                  <code className="font-mono text-[var(--snt-text-primary)]">
+                    getExecutionEvidence
+                  </code>
+                  .
                 </p>
               </div>
             </div>
           </SurfacePanel>
 
           <SurfacePanel
-            title="SOEP-1.0 Gateway &amp; Ed25519 Signing Contracts"
-            headerRight={<BookOpen className="w-4 h-4 text-cyan-400" />}
+            title="SOEP-1.0 Gateway & Ed25519 Signing Contracts"
+            headerRight={
+              <BookOpen className="w-4 h-4 text-[var(--snt-text-muted)]" aria-hidden="true" />
+            }
           >
-            <div className="divide-y divide-slate-800/70 text-xs text-slate-300">
+            <div className="divide-y divide-[var(--snt-border)] text-xs text-[var(--snt-text-secondary)]">
               <div className="py-2.5">
-                <span className="font-mono text-cyan-300">GET /.well-known/sentinel-enforcement-protocol.json &amp; /.well-known/sentinel-jwks.json</span> — Public SOEP-1.0 protocol discovery manifest and Ed25519 public JWKS verification key ring.
+                <span className="font-mono font-semibold text-[var(--snt-text-primary)]">
+                  GET /.well-known/sentinel-enforcement-protocol.json &amp;
+                  /.well-known/sentinel-jwks.json
+                </span>{' '}
+                — Public SOEP-1.0 protocol discovery manifest and Ed25519 public JWKS verification
+                key ring.
               </div>
               <div className="py-2.5">
-                <span className="font-mono text-emerald-400">POST /api/v1/gateway/executions</span> — Creates tracked execution (<code className="font-mono text-slate-200">APPROVED</code>, <code className="font-mono text-slate-200">APPROVAL_REQUIRED</code> 202, or <code className="font-mono text-slate-200">REJECTED</code> 403) with idempotency keys, argument binding, and monotonic <code className="font-mono text-slate-200">delegation</code> narrowing.
+                <span className="font-mono font-semibold text-[var(--snt-text-primary)]">
+                  POST /api/v1/gateway/executions
+                </span>{' '}
+                — Creates tracked execution (
+                <code className="font-mono text-[var(--snt-text-primary)]">APPROVED</code>,{' '}
+                <code className="font-mono text-[var(--snt-text-primary)]">APPROVAL_REQUIRED</code>{' '}
+                202, or <code className="font-mono text-[var(--snt-text-primary)]">REJECTED</code>{' '}
+                403) with idempotency keys, argument binding, and monotonic{' '}
+                <code className="font-mono text-[var(--snt-text-primary)]">delegation</code>{' '}
+                narrowing.
               </div>
               <div className="py-2.5">
-                <span className="font-mono text-amber-300">POST /api/v1/gateway/executions/:id/start</span> — Acquires concurrency lock, checks credential expiry, post-approval <code className="font-mono text-slate-200">requestDigest</code> binding &amp; policy drift, issues <code className="font-mono text-slate-200">rcp_*</code> receipt + Ed25519 <code className="font-mono text-slate-200">sentinel-cap+jwt</code> capability token (<code className="font-mono text-slate-200">kid</code>, <code className="font-mono text-slate-200">operationParamsDigest</code>).
+                <span className="font-mono font-semibold text-[var(--snt-text-primary)]">
+                  POST /api/v1/gateway/executions/:id/start
+                </span>{' '}
+                — Acquires concurrency lock, checks credential expiry, post-approval{' '}
+                <code className="font-mono text-[var(--snt-text-primary)]">requestDigest</code>{' '}
+                binding &amp; policy drift, issues{' '}
+                <code className="font-mono text-[var(--snt-text-primary)]">rcp_*</code> receipt +
+                Ed25519{' '}
+                <code className="font-mono text-[var(--snt-text-primary)]">sentinel-cap+jwt</code>{' '}
+                capability token (<code className="font-mono text-[var(--snt-text-primary)]">kid</code>
+                ,{' '}
+                <code className="font-mono text-[var(--snt-text-primary)]">
+                  operationParamsDigest
+                </code>
+                ).
               </div>
               <div className="py-2.5">
-                <span className="font-mono text-purple-300">POST /api/v1/gateway/verify-capability</span> — Accepts <code className="font-mono text-slate-200">x-sentinel-service-key</code> (<code className="font-mono text-slate-200">snt_srv_*</code>) or agent auth; verifies Ed25519 signature, revoked <code className="font-mono text-slate-200">kid</code>, service audience, <code className="font-mono text-slate-200">operationParamsDigest</code>, and atomic single-use <code className="font-mono text-slate-200">jti</code> consumption.
+                <span className="font-mono font-semibold text-[var(--snt-text-primary)]">
+                  POST /api/v1/gateway/verify-capability
+                </span>{' '}
+                — Accepts{' '}
+                <code className="font-mono text-[var(--snt-text-primary)]">
+                  x-sentinel-service-key
+                </code>{' '}
+                (<code className="font-mono text-[var(--snt-text-primary)]">snt_srv_*</code>) or
+                agent auth; verifies Ed25519 signature, revoked{' '}
+                <code className="font-mono text-[var(--snt-text-primary)]">kid</code>, service
+                audience,{' '}
+                <code className="font-mono text-[var(--snt-text-primary)]">
+                  operationParamsDigest
+                </code>
+                , and atomic single-use{' '}
+                <code className="font-mono text-[var(--snt-text-primary)]">jti</code> consumption.
               </div>
               <div className="py-2.5">
-                <span className="font-mono text-cyan-300">POST /api/v1/gateway/executions/:id/complete &amp; GET /api/v1/gateway/executions</span> — Finalizes state (<code className="font-mono text-slate-200">COMPLETED</code>/<code className="font-mono text-slate-200">FAILED</code>) with <code className="font-mono text-slate-200">AUDIT_COMMIT</code>; lists token-redacted execution &amp; capability status.
+                <span className="font-mono font-semibold text-[var(--snt-text-primary)]">
+                  POST /api/v1/gateway/executions/:id/complete &amp; GET /api/v1/gateway/executions
+                </span>{' '}
+                — Finalizes state (
+                <code className="font-mono text-[var(--snt-text-primary)]">COMPLETED</code>/
+                <code className="font-mono text-[var(--snt-text-primary)]">FAILED</code>) with{' '}
+                <code className="font-mono text-[var(--snt-text-primary)]">AUDIT_COMMIT</code>;
+                lists token-redacted execution &amp; capability status.
               </div>
               <div className="py-2.5">
-                <span className="font-mono text-slate-200">GET /api/v1/audit/evidence/:id &amp; /api/v1/service-identities</span> — Exports SOEP-1.0 verifiable evidence bundles and manages audience-bound downstream PEP service identities.
+                <span className="font-mono font-semibold text-[var(--snt-text-primary)]">
+                  GET /api/v1/audit/evidence/:id &amp; /api/v1/service-identities
+                </span>{' '}
+                — Exports SOEP-1.0 verifiable evidence bundles and manages audience-bound downstream
+                PEP service identities.
               </div>
               <div className="py-2.5">
-                <span className="font-mono text-slate-200">Optional Request Signing Headers</span> — <code className="font-mono text-slate-200">x-sentinel-timestamp</code> (ms, ±5m skew), <code className="font-mono text-slate-200">x-sentinel-nonce</code> (10m persistent replay window), <code className="font-mono text-slate-200">x-sentinel-signature</code> (<code className="font-mono text-slate-200">HMAC-SHA256(METHOD|PATH|TS|NONCE|RAWBODY)</code>).
+                <span className="font-mono font-semibold text-[var(--snt-text-primary)]">
+                  Optional Request Signing Headers
+                </span>{' '}
+                —{' '}
+                <code className="font-mono text-[var(--snt-text-primary)]">
+                  x-sentinel-timestamp
+                </code>{' '}
+                (ms, ±5m skew),{' '}
+                <code className="font-mono text-[var(--snt-text-primary)]">x-sentinel-nonce</code>{' '}
+                (10m persistent replay window),{' '}
+                <code className="font-mono text-[var(--snt-text-primary)]">
+                  x-sentinel-signature
+                </code>{' '}
+                (
+                <code className="font-mono text-[var(--snt-text-primary)]">
+                  HMAC-SHA256(METHOD|PATH|TS|NONCE|RAWBODY)
+                </code>
+                ).
               </div>
             </div>
           </SurfacePanel>
@@ -429,23 +542,29 @@ const result = await client.executeProtectedAction(
           description="SENTINEL enforces pre-execution gates at the gateway and downstream PEP verifiers — it cannot intercept out-of-band OS syscalls executed by unmanaged processes."
           padded={false}
         >
-          <div className="md:hidden divide-y divide-slate-800/70">
+          <div className="md:hidden divide-y divide-[var(--snt-border)]">
             {BOUNDARY_MATRIX_ROWS.map((row) => (
               <div key={row.integration} className="p-4 space-y-2 text-xs">
-                <p className="font-semibold text-slate-100">{row.integration}</p>
-                <p className="font-mono text-[11px] text-cyan-300">{row.enforcementPoint}</p>
-                <div className="space-y-1 text-[11px] text-slate-300">
+                <p className="font-semibold text-[var(--snt-text-primary)]">{row.integration}</p>
+                <p className="font-mono text-[11px] text-[var(--snt-text-primary)]">
+                  {row.enforcementPoint}
+                </p>
+                <div className="space-y-1 text-[11px] text-[var(--snt-text-secondary)]">
                   <p>
-                    <span className="text-slate-500">Intercepted:</span> {row.intercepted}
+                    <span className="text-[var(--snt-text-muted)]">Intercepted:</span>{' '}
+                    {row.intercepted}
                   </p>
                   <p>
-                    <span className="text-slate-500">Not Intercepted:</span> {row.notIntercepted}
+                    <span className="text-[var(--snt-text-muted)]">Not Intercepted:</span>{' '}
+                    {row.notIntercepted}
                   </p>
                   <p>
-                    <span className="text-slate-500">Authorization:</span> {row.authorizationCheck}
+                    <span className="text-[var(--snt-text-muted)]">Authorization:</span>{' '}
+                    {row.authorizationCheck}
                   </p>
-                  <p className="text-amber-300">
-                    <span className="text-slate-500">Failure Mode:</span> {row.failureMode}
+                  <p className="text-[var(--snt-warn-text)]">
+                    <span className="text-[var(--snt-text-muted)]">Failure Mode:</span>{' '}
+                    {row.failureMode}
                   </p>
                 </div>
               </div>
@@ -453,9 +572,9 @@ const result = await client.executeProtectedAction(
           </div>
 
           <div className="hidden md:block overflow-x-auto">
-            <table className="w-full text-left text-[11px]">
+            <table className="w-full text-left text-[11px] border-collapse">
               <thead>
-                <tr className="border-b border-slate-800 bg-[#0A0F1D] text-slate-400">
+                <tr className="border-b border-[var(--snt-border)] bg-[var(--snt-bg-table-head)] text-[var(--snt-text-muted)]">
                   <th className="py-2.5 px-3 font-medium">Integration</th>
                   <th className="py-2.5 px-3 font-medium">Intercepted</th>
                   <th className="py-2.5 px-3 font-medium">Not Intercepted</th>
@@ -466,18 +585,27 @@ const result = await client.executeProtectedAction(
                   <th className="py-2.5 px-3 font-medium">Credential Handling</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/70 text-slate-300">
+              <tbody className="divide-y divide-[var(--snt-border)] text-[var(--snt-text-secondary)]">
                 {BOUNDARY_MATRIX_ROWS.map((row) => (
-                  <tr key={row.integration} className="hover:bg-slate-800/20 align-top">
-                    <td className="py-2.5 px-3 font-medium text-slate-100 whitespace-nowrap">
+                  <tr
+                    key={row.integration}
+                    className="hover:bg-[var(--snt-bg-hover)] align-top transition-colors"
+                  >
+                    <td className="py-2.5 px-3 font-medium text-[var(--snt-text-primary)] whitespace-nowrap">
                       {row.integration}
                     </td>
                     <td className="py-2.5 px-3">{row.intercepted}</td>
-                    <td className="py-2.5 px-3 text-slate-400">{row.notIntercepted}</td>
-                    <td className="py-2.5 px-3 font-mono text-cyan-300">{row.enforcementPoint}</td>
+                    <td className="py-2.5 px-3 text-[var(--snt-text-muted)]">
+                      {row.notIntercepted}
+                    </td>
+                    <td className="py-2.5 px-3 font-mono text-[var(--snt-text-primary)]">
+                      {row.enforcementPoint}
+                    </td>
                     <td className="py-2.5 px-3">{row.identityBinding}</td>
                     <td className="py-2.5 px-3">{row.authorizationCheck}</td>
-                    <td className="py-2.5 px-3 text-amber-300">{row.failureMode}</td>
+                    <td className="py-2.5 px-3 text-[var(--snt-warn-text)]">
+                      {row.failureMode}
+                    </td>
                     <td className="py-2.5 px-3">{row.credentialHandling}</td>
                   </tr>
                 ))}
@@ -488,18 +616,37 @@ const result = await client.executeProtectedAction(
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 text-xs">
           <SurfacePanel title="Security Architecture">
-            <p className="text-slate-400 leading-relaxed">
-              Agent keys are stored only as SHA-256 hashes and verified with timing-safe comparison. Server-side RBAC enforces <code className="font-mono text-slate-300">viewer</code>, <code className="font-mono text-slate-300">operator</code>, and <code className="font-mono text-slate-300">admin</code> privileges across containment, policy simulation, gateway sync, and approval decisions. Payloads are scrubbed for secrets and regulated patterns before persistence.
+            <p className="text-[var(--snt-text-secondary)] leading-relaxed">
+              Agent keys are stored only as SHA-256 hashes and verified with timing-safe comparison.
+              Server-side RBAC enforces{' '}
+              <code className="font-mono text-[var(--snt-text-primary)]">viewer</code>,{' '}
+              <code className="font-mono text-[var(--snt-text-primary)]">operator</code>, and{' '}
+              <code className="font-mono text-[var(--snt-text-primary)]">admin</code> privileges
+              across containment, policy simulation, gateway sync, and approval decisions. Payloads
+              are scrubbed for secrets and regulated patterns before persistence.
             </p>
           </SurfacePanel>
           <SurfacePanel title="Deployment, Backup & Recovery">
-            <p className="text-slate-400 leading-relaxed">
-              Tenant records reside in Cloud Firestore (<code className="font-mono text-slate-300">firestore.rules</code>). Active gateway executions, replay nonces, dedupe caches, hash-chained + HMAC-signed audit logs, and webhook DLQ snapshots flush atomically to <code className="font-mono text-slate-300">.sentinel-runtime/gateway-state.json</code>. Use Organization &amp; Privacy → Export Archive for portable JSON backups.
+            <p className="text-[var(--snt-text-secondary)] leading-relaxed">
+              Tenant records reside in Cloud Firestore (
+              <code className="font-mono text-[var(--snt-text-primary)]">firestore.rules</code>).
+              Active gateway executions, replay nonces, dedupe caches, hash-chained + HMAC-signed
+              audit logs, and webhook DLQ snapshots flush atomically to{' '}
+              <code className="font-mono text-[var(--snt-text-primary)]">
+                .sentinel-runtime/gateway-state.json
+              </code>
+              . Use Organization &amp; Privacy → Export Archive for portable JSON backups.
             </p>
           </SurfacePanel>
           <SurfacePanel title="Troubleshooting & Known Boundaries">
-            <p className="text-slate-400 leading-relaxed">
-              HTTP 409 indicates duplicate event/nonce replay, capability replay, payload conflict on an idempotency key, policy drift, expired approvals, or concurrent <code className="font-mono text-slate-300">/start</code> lock contention; 429 includes <code className="font-mono text-slate-300">Retry-After</code>. Current gateway state persistence targets a single Node instance; external WORM object-lock storage and Stripe payment collection are not enabled.
+            <p className="text-[var(--snt-text-secondary)] leading-relaxed">
+              HTTP 409 indicates duplicate event/nonce replay, capability replay, payload conflict
+              on an idempotency key, policy drift, expired approvals, or concurrent{' '}
+              <code className="font-mono text-[var(--snt-text-primary)]">/start</code> lock
+              contention; 429 includes{' '}
+              <code className="font-mono text-[var(--snt-text-primary)]">Retry-After</code>.
+              Current gateway state persistence targets a single Node instance; external WORM
+              object-lock storage and Stripe payment collection are not enabled.
             </p>
           </SurfacePanel>
         </div>
@@ -538,19 +685,19 @@ const result = await client.executeProtectedAction(
             description="Plaintext tokens are shown only during initial issuance or rotation in the active session."
             padded={false}
           >
-            <div className="md:hidden divide-y divide-slate-800/70">
+            <div className="md:hidden divide-y divide-[var(--snt-border)]">
               {workspace.agents.map((ag) => {
                 const sessionKey = agentPlaintextKeys[ag.id];
                 return (
                   <div key={ag.id} className="p-4 space-y-2.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <div>
-                        <p className="font-medium text-slate-100">{ag.name}</p>
-                        <p className="font-mono text-[11px] text-slate-500">{ag.id}</p>
+                        <p className="font-medium text-[var(--snt-text-primary)]">{ag.name}</p>
+                        <CopyableCode value={ag.id} label={`Copy agent ID ${ag.id}`} />
                       </div>
                       <AgentStatusLabel status={ag.status} />
                     </div>
-                    <p className="font-mono text-[11px] text-cyan-300">
+                    <p className="font-mono text-[11px] text-[var(--snt-text-secondary)]">
                       Prefix: {ag.apiKeyPrefix}
                     </p>
                     <div className="flex items-center justify-between gap-2 pt-1">
@@ -558,7 +705,7 @@ const result = await client.executeProtectedAction(
                         <button
                           type="button"
                           onClick={() => handleCopy(ag.id, sessionKey)}
-                          className="inline-flex items-center gap-1.5 text-xs font-mono text-emerald-300 hover:text-emerald-200"
+                          className="inline-flex items-center gap-1.5 text-xs font-mono text-[var(--snt-ok-text)] cursor-pointer"
                         >
                           {copiedId === ag.id ? (
                             <>
@@ -573,15 +720,15 @@ const result = await client.executeProtectedAction(
                           )}
                         </button>
                       ) : (
-                        <span className="text-[11px] font-mono text-slate-500">
+                        <span className="text-[11px] font-mono text-[var(--snt-text-muted)]">
                           {ag.keyRevoked ? 'Revoked' : 'Hash stored only'}
                         </span>
                       )}
                       <button
                         type="button"
                         disabled={rotatingId === ag.id}
-                        onClick={() => handleRotate(ag.id)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 rounded-md"
+                        onClick={() => setPendingRotateAgent({ id: ag.id, name: ag.name })}
+                        className={`${SNT_BTN_SECONDARY} !py-1.5`}
                       >
                         <RefreshCw className="w-3 h-3" />
                         <span>{rotatingId === ag.id ? 'Rotating...' : 'Rotate Key'}</span>
@@ -593,9 +740,9 @@ const result = await client.executeProtectedAction(
             </div>
 
             <div className="hidden md:block overflow-x-auto">
-              <table className="w-full text-left text-xs">
+              <table className="w-full text-left text-xs border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-800 text-slate-400 bg-[#0A0F1D]">
+                  <tr className="border-b border-[var(--snt-border)] text-[11px] text-[var(--snt-text-muted)] bg-[var(--snt-bg-table-head)]">
                     <th className="py-3 px-4 font-medium">Agent</th>
                     <th className="py-3 px-4 font-medium">Status</th>
                     <th className="py-3 px-4 font-medium">Key Prefix</th>
@@ -603,25 +750,27 @@ const result = await client.executeProtectedAction(
                     <th className="py-3 px-4 font-medium text-right">Action</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/70">
+                <tbody className="divide-y divide-[var(--snt-border)]">
                   {workspace.agents.map((ag) => {
                     const sessionKey = agentPlaintextKeys[ag.id];
                     return (
-                      <tr key={ag.id} className="hover:bg-slate-800/20">
+                      <tr key={ag.id} className="hover:bg-[var(--snt-bg-hover)] transition-colors">
                         <td className="py-3 px-4">
-                          <p className="font-medium text-slate-100">{ag.name}</p>
-                          <p className="font-mono text-[11px] text-slate-500">{ag.id}</p>
+                          <p className="font-medium text-[var(--snt-text-primary)]">{ag.name}</p>
+                          <CopyableCode value={ag.id} label={`Copy agent ID ${ag.id}`} />
                         </td>
                         <td className="py-3 px-4">
                           <AgentStatusLabel status={ag.status} />
                         </td>
-                        <td className="py-3 px-4 font-mono text-cyan-300">{ag.apiKeyPrefix}</td>
+                        <td className="py-3 px-4 font-mono text-[var(--snt-text-primary)]">
+                          {ag.apiKeyPrefix}
+                        </td>
                         <td className="py-3 px-4">
                           {sessionKey && !ag.keyRevoked ? (
                             <button
                               type="button"
                               onClick={() => handleCopy(ag.id, sessionKey)}
-                              className="inline-flex items-center gap-1.5 text-xs font-mono text-emerald-300 hover:text-emerald-200"
+                              className="inline-flex items-center gap-1.5 text-xs font-mono text-[var(--snt-ok-text)] hover:underline cursor-pointer"
                             >
                               {copiedId === ag.id ? (
                                 <>
@@ -636,7 +785,7 @@ const result = await client.executeProtectedAction(
                               )}
                             </button>
                           ) : (
-                            <span className="text-[11px] font-mono text-slate-500">
+                            <span className="text-[11px] font-mono text-[var(--snt-text-muted)]">
                               {ag.keyRevoked ? 'Revoked' : 'Hash stored only'}
                             </span>
                           )}
@@ -645,8 +794,8 @@ const result = await client.executeProtectedAction(
                           <button
                             type="button"
                             disabled={rotatingId === ag.id}
-                            onClick={() => handleRotate(ag.id)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 rounded-md"
+                            onClick={() => setPendingRotateAgent({ id: ag.id, name: ag.name })}
+                            className={`${SNT_BTN_SECONDARY} !py-1.5`}
                           >
                             <RefreshCw className="w-3 h-3" />
                             <span>{rotatingId === ag.id ? 'Rotating...' : 'Rotate Key'}</span>
@@ -666,10 +815,10 @@ const result = await client.executeProtectedAction(
               <button
                 type="button"
                 onClick={() => handleCopy('curl', curlSnippet)}
-                className="inline-flex items-center gap-1.5 text-xs text-blue-400 hover:text-blue-300"
+                className={SNT_BTN_GHOST}
               >
                 {copiedId === 'curl' ? (
-                  <Check className="w-3.5 h-3.5" />
+                  <Check className="w-3.5 h-3.5 text-[var(--snt-ok-text)]" />
                 ) : (
                   <Copy className="w-3.5 h-3.5" />
                 )}
@@ -677,7 +826,7 @@ const result = await client.executeProtectedAction(
               </button>
             }
           >
-            <pre className="bg-[#070B14] border border-slate-800 rounded-md p-4 text-[11px] font-mono text-cyan-200 overflow-x-auto leading-relaxed">
+            <pre className="bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-md p-4 text-[11px] font-mono text-[var(--snt-text-primary)] overflow-x-auto leading-relaxed">
               {curlSnippet}
             </pre>
           </SurfacePanel>
@@ -697,10 +846,10 @@ const result = await client.executeProtectedAction(
                   <span
                     className={`text-xs font-mono ${
                       intg.configured && intg.enabled
-                        ? 'text-emerald-400'
+                        ? 'text-[var(--snt-ok-text)]'
                         : intg.configured
-                          ? 'text-amber-300'
-                          : 'text-slate-500'
+                          ? 'text-[var(--snt-warn-text)]'
+                          : 'text-[var(--snt-text-muted)]'
                     }`}
                   >
                     {intg.configured
@@ -713,7 +862,7 @@ const result = await client.executeProtectedAction(
               >
                 <div className="space-y-3">
                   <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">
+                    <label className="block text-[11px] text-[var(--snt-text-secondary)] mb-1">
                       Destination URL or Hostname (SSRF-filtered: public HTTPS only)
                     </label>
                     <input
@@ -723,19 +872,23 @@ const result = await client.executeProtectedAction(
                         setEditingHosts((prev) => ({ ...prev, [intg.id]: e.target.value }))
                       }
                       placeholder="https://hooks.example.com/sentinel"
-                      className="w-full px-3 py-2 text-xs font-mono bg-[#070B14] border border-slate-800 rounded-md text-slate-100 focus:outline-none focus:border-blue-500"
+                      className={`${SNT_INPUT_CLASS} font-mono`}
                     />
                   </div>
 
                   {feedback && (
-                    <p className={`text-xs ${feedback.ok ? 'text-emerald-400' : 'text-red-400'}`}>
+                    <p
+                      className={`text-xs ${
+                        feedback.ok ? 'text-[var(--snt-ok-text)]' : 'text-[var(--snt-crit-text)]'
+                      }`}
+                    >
                       {feedback.message}
                     </p>
                   )}
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                    <span className="text-[11px] font-mono text-slate-500 flex items-center gap-1.5">
-                      <Webhook className="w-3.5 h-3.5 text-blue-400" />
+                    <span className="text-[11px] font-mono text-[var(--snt-text-muted)] flex items-center gap-1.5">
+                      <Webhook className="w-3.5 h-3.5 text-[var(--snt-text-muted)]" />
                       <span>
                         {intg.lastTestedAtMs > 0
                           ? `Tested ${formatRelativeTime(intg.lastTestedAtMs)}`
@@ -747,7 +900,7 @@ const result = await client.executeProtectedAction(
                         type="button"
                         disabled={testingId === intg.id}
                         onClick={() => handleTestEndpoint(intg.id, intg.endpointHost)}
-                        className="px-3 py-1.5 text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-md"
+                        className={`${SNT_BTN_PRIMARY} !py-1.5`}
                       >
                         {testingId === intg.id ? 'Validating...' : 'Validate & Test'}
                       </button>
@@ -761,7 +914,7 @@ const result = await client.executeProtectedAction(
                               enabled: !intg.enabled,
                             })
                           }
-                          className="px-3 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md"
+                          className={`${SNT_BTN_SECONDARY} !py-1.5`}
                         >
                           {intg.enabled ? 'Disable' : 'Enable'}
                         </button>
@@ -778,8 +931,9 @@ const result = await client.executeProtectedAction(
       {activeTab === 'catalog' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-xs text-slate-400">
-              Connectors explicitly show whether real endpoint credentials have been configured and validated — no simulated connection statuses.
+            <p className="text-xs text-[var(--snt-text-secondary)]">
+              Connectors explicitly show whether real endpoint credentials have been configured and
+              validated — no simulated connection statuses.
             </p>
             <FilterButtonGroup
               options={[
@@ -801,16 +955,20 @@ const result = await client.executeProtectedAction(
               return (
                 <div
                   key={intg.id}
-                  className="bg-[#0D1322] border border-slate-800/80 rounded-lg p-5 flex flex-col justify-between gap-4"
+                  className="bg-[var(--snt-bg-surface)] border border-[var(--snt-border)] rounded-md p-5 flex flex-col justify-between gap-4"
                 >
                   <div className="space-y-2">
                     <div className="flex items-center gap-2">
-                      <Plug className="w-4 h-4 text-blue-400 shrink-0" />
-                      <h3 className="text-sm font-semibold text-white">{intg.name}</h3>
+                      <Plug className="w-4 h-4 text-[var(--snt-text-muted)] shrink-0" />
+                      <h3 className="text-sm font-semibold text-[var(--snt-text-primary)]">
+                        {intg.name}
+                      </h3>
                     </div>
                     <p
                       className={`text-[11px] font-mono ${
-                        intg.configured ? 'text-emerald-400' : 'text-amber-300'
+                        intg.configured
+                          ? 'text-[var(--snt-ok-text)]'
+                          : 'text-[var(--snt-warn-text)]'
                       }`}
                     >
                       {intg.configured
@@ -819,8 +977,11 @@ const result = await client.executeProtectedAction(
                           : 'Configured (Disabled)'
                         : 'Unconfigured — Requires Endpoint/Credentials'}
                     </p>
-                    <p className="text-[11px] text-slate-400">
-                      Category: <span className="font-mono text-slate-300">{intg.category}</span>
+                    <p className="text-[11px] text-[var(--snt-text-muted)]">
+                      Category:{' '}
+                      <span className="font-mono text-[var(--snt-text-secondary)]">
+                        {intg.category}
+                      </span>
                     </p>
                   </div>
 
@@ -833,10 +994,14 @@ const result = await client.executeProtectedAction(
                       }
                       placeholder="https://connector-endpoint.example.com"
                       aria-label={`Endpoint for ${intg.name}`}
-                      className="w-full px-3 py-1.5 text-xs font-mono bg-[#070B14] border border-slate-800 rounded-md text-slate-100 placeholder-slate-500 focus:outline-none focus:border-blue-500"
+                      className={`${SNT_INPUT_CLASS} !py-1.5 font-mono`}
                     />
                     {fb && (
-                      <p className={`text-[11px] ${fb.ok ? 'text-emerald-400' : 'text-red-400'}`}>
+                      <p
+                        className={`text-[11px] ${
+                          fb.ok ? 'text-[var(--snt-ok-text)]' : 'text-[var(--snt-crit-text)]'
+                        }`}
+                      >
                         {fb.message}
                       </p>
                     )}
@@ -844,7 +1009,7 @@ const result = await client.executeProtectedAction(
                       type="button"
                       disabled={testingId === intg.id}
                       onClick={() => handleTestEndpoint(intg.id, intg.endpointHost)}
-                      className="w-full px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 rounded-md"
+                      className={`${SNT_BTN_SECONDARY} w-full !py-1.5`}
                     >
                       {testingId === intg.id ? 'Validating...' : 'Save & Validate Endpoint'}
                     </button>
@@ -855,6 +1020,25 @@ const result = await client.executeProtectedAction(
           </div>
         </div>
       )}
+
+      <ConfirmActionDialog
+        open={Boolean(pendingRotateAgent)}
+        title="Rotate Agent API Key"
+        description="Generates a new SHA-256 agent credential and immediately invalidates the prior key."
+        targetLabel={
+          pendingRotateAgent
+            ? `${pendingRotateAgent.name} (${pendingRotateAgent.id})`
+            : undefined
+        }
+        consequence="Any running agent instances configured with the previous API key will receive HTTP 401 until updated."
+        severity="warning"
+        confirmLabel="Rotate Credential"
+        busy={Boolean(rotatingId)}
+        onConfirm={confirmRotate}
+        onCancel={() => {
+          if (!rotatingId) setPendingRotateAgent(null);
+        }}
+      />
     </div>
   );
 }

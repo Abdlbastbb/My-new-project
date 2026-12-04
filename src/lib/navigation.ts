@@ -77,25 +77,17 @@ export const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    group: 'AGENT MANAGEMENT',
+    group: 'AGENT SECURITY',
     items: [
-      { id: 'agent-registry', label: 'Agent Fleet', group: 'AGENT MANAGEMENT' },
-      { id: 'agent-details', label: 'Agent Profile', group: 'AGENT MANAGEMENT' },
+      { id: 'agent-registry', label: 'Agent Fleet', group: 'AGENT SECURITY' },
+      { id: 'agent-details', label: 'Agent Profile', group: 'AGENT SECURITY' },
     ],
   },
   {
-    group: 'SECURITY OPERATIONS',
+    group: 'AUTHORIZATION & POLICY',
     items: [
-      { id: 'security-alerts', label: 'Security Alerts', group: 'SECURITY OPERATIONS' },
-      { id: 'risk-intelligence', label: 'Risk Intelligence', group: 'SECURITY OPERATIONS' },
-      { id: 'emergency-controls', label: 'Emergency Controls', group: 'SECURITY OPERATIONS' },
-    ],
-  },
-  {
-    group: 'POLICIES & GOVERNANCE',
-    items: [
-      { id: 'permission-policies', label: 'Policies & Simulator', group: 'POLICIES & GOVERNANCE' },
-      { id: 'approval-queue', label: 'Approval Workflows', group: 'POLICIES & GOVERNANCE' },
+      { id: 'permission-policies', label: 'Policies & Simulator', group: 'AUTHORIZATION & POLICY' },
+      { id: 'approval-queue', label: 'Approval Workflows', group: 'AUTHORIZATION & POLICY' },
     ],
   },
   {
@@ -107,10 +99,18 @@ export const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    group: 'AUDIT & INTELLIGENCE',
+    group: 'SECURITY OPERATIONS',
     items: [
-      { id: 'audit-explorer', label: 'Audit & Compliance', group: 'AUDIT & INTELLIGENCE' },
-      { id: 'usage-analytics', label: 'Usage & Cost Analytics', group: 'AUDIT & INTELLIGENCE' },
+      { id: 'security-alerts', label: 'Security Alerts', group: 'SECURITY OPERATIONS' },
+      { id: 'risk-intelligence', label: 'Risk Intelligence', group: 'SECURITY OPERATIONS' },
+      { id: 'emergency-controls', label: 'Emergency Controls', group: 'SECURITY OPERATIONS' },
+    ],
+  },
+  {
+    group: 'AUDIT & ANALYTICS',
+    items: [
+      { id: 'audit-explorer', label: 'Audit & Compliance', group: 'AUDIT & ANALYTICS' },
+      { id: 'usage-analytics', label: 'Usage & Cost Analytics', group: 'AUDIT & ANALYTICS' },
     ],
   },
   {
@@ -121,17 +121,12 @@ export const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    group: 'BILLING & SUBSCRIPTION',
+    group: 'ORGANIZATION & BILLING',
     items: [
-      { id: 'billing-overview', label: 'Subscription & Plans', group: 'BILLING & SUBSCRIPTION' },
-      { id: 'billing-invoices', label: 'Invoices & Payment Methods', group: 'BILLING & SUBSCRIPTION' },
-    ],
-  },
-  {
-    group: 'ORGANIZATION SETTINGS',
-    items: [
-      { id: 'organization-settings', label: 'Organization & Privacy', group: 'ORGANIZATION SETTINGS' },
-      { id: 'team-members', label: 'Team & RBAC', group: 'ORGANIZATION SETTINGS' },
+      { id: 'billing-overview', label: 'Subscription & Plans', group: 'ORGANIZATION & BILLING' },
+      { id: 'billing-invoices', label: 'Invoices & Payment', group: 'ORGANIZATION & BILLING' },
+      { id: 'organization-settings', label: 'Organization & Privacy', group: 'ORGANIZATION & BILLING' },
+      { id: 'team-members', label: 'Team & RBAC', group: 'ORGANIZATION & BILLING' },
     ],
   },
 ];

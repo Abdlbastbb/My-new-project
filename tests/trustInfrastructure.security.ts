@@ -205,7 +205,7 @@ async function run() {
     };
     assert.equal(manifest.version, 'SOEP-1.0');
     assert.equal(manifest.cryptography.signingAlgorithm, 'EdDSA');
-    assert.equal(manifest.enforcementAdapters.length, 5);
+    assert.equal(manifest.enforcementAdapters.length, 6);
     assert.equal(manifest.replayProtection.distributedSafeAcrossNodes, false);
     console.log('[PASS] 1. SOEP-1.0 manifest discovery & explicit distribution boundary verified.');
 

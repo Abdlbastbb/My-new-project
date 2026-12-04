@@ -3,26 +3,43 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>SENTINEL — The Control Plane for Autonomous AI</title>
+    <title>SENTINEL — Autonomous Systems Trust & Execution Control</title>
     <meta
       name="description"
-      content="See Everything. Control Every Action. Trust Your AI. Enterprise AI Agent Governance, Monitoring, and Security Control Plane."
+      content="No valid authority. No execution. Cryptographic authorization, policy enforcement, and tamper-evident audit infrastructure for autonomous AI systems."
     />
-    <meta property="og:title" content="SENTINEL — The Control Plane for Autonomous AI" />
+    <meta property="og:title" content="SENTINEL — Autonomous Systems Trust & Execution Control" />
     <meta
       property="og:description"
-      content="See Everything. Control Every Action. Trust Your AI. Enterprise AI Agent Governance, Monitoring, and Security Control Plane."
+      content="No valid authority. No execution. Cryptographic authorization, policy enforcement, and tamper-evident audit infrastructure for autonomous AI systems."
     />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='3' fill='%2309090B'/%3E%3Crect x='4' y='4' width='3' height='16' fill='%23FAFAFA'/%3E%3Crect x='17' y='4' width='3' height='16' fill='%23FAFAFA'/%3E%3Crect x='9' y='4' width='6' height='4' fill='%23FAFAFA'/%3E%3Crect x='9' y='16' width='6' height='4' fill='%23FAFAFA'/%3E%3Crect x='9' y='10.5' width='6' height='3' fill='%23A1A1AA'/%3E%3C/svg%3E"
+    />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
       rel="stylesheet"
     />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('sentinel-theme');
+          if (saved === 'light') {
+            document.documentElement.classList.remove('dark');
+          } else {
+            document.documentElement.classList.add('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body class="bg-[#070B14] text-slate-100 antialiased selection:bg-blue-600/30 selection:text-blue-100">
+  <body class="bg-[var(--snt-bg-canvas)] text-[var(--snt-text-primary)] antialiased selection:bg-[var(--snt-accent-bg)] selection:text-[var(--snt-accent-fg)]">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

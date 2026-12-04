@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
-  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   Eye,
@@ -18,32 +17,41 @@ import { analyzeAttackPaths } from '../lib/attackPath';
 import type { NavSectionId } from '../lib/navigation';
 import type {
   DynamicRiskAssessment,
-  IncidentStatus,
   ResponseActionType,
   ResponseMode,
   SecurityRecommendation,
 } from '../lib/securityIntelligence';
-import type { RiskLevel } from '../lib/sentinelEngine';
+import type { AgentStatus, RiskLevel } from '../lib/sentinelEngine';
 import { useSentinel } from '../lib/sentinelStore';
 import { SecurityIncidentDrawer } from './SecurityIncidentDrawer';
 import {
+  ConfirmActionDialog,
   EmptyState,
   FilterButtonGroup,
+  InlineNotice,
   MetricTile,
   PageHeader,
+  PermissionDeniedNotice,
   SegmentedTabs,
+  SNT_BTN_CRITICAL,
+  SNT_BTN_NOMINAL,
+  SNT_BTN_PRIMARY,
+  SNT_BTN_SECONDARY,
+  SNT_BTN_WARNING,
+  SNT_INPUT_CLASS,
+  SNT_SELECT_CLASS,
   SurfacePanel,
 } from './SentinelPrimitives';
 import { AgentStatusLabel, RiskLevelLabel, formatRelativeTime } from './StatusText';
 
 const POSTURE_TONE: Record<
   'nominal' | 'guarded' | 'elevated' | 'critical',
-  'emerald' | 'cyan' | 'amber' | 'red'
+  'nominal' | 'default' | 'warning' | 'critical'
 > = {
-  nominal: 'emerald',
-  guarded: 'cyan',
-  elevated: 'amber',
-  critical: 'red',
+  nominal: 'nominal',
+  guarded: 'default',
+  elevated: 'warning',
+  critical: 'critical',
 };
 
 const RESPONSE_ACTION_META: Array<{ id: ResponseActionType; label: string; adminOnly: boolean }> = [
@@ -114,7 +122,12 @@ export function SecurityCenterView({
   const [bulkReason, setBulkReason] = useState('Emergency containment sweep');
   const [rollbackReasonById, setRollbackReasonById] = useState<Record<string, string>>({});
 
-  // Response Policy Draft State (synced from server overview)
+  const [emergencyConfirm, setEmergencyConfirm] = useState<
+    | { kind: 'bulk'; status: AgentStatus; label: string }
+    | { kind: 'revoke-one'; agentId: string; agentName: string }
+    | null
+  >(null);
+
   const serverPolicy = intelligenceOverview?.responsePolicy;
   const [draftMode, setDraftMode] = useState<ResponseMode>(serverPolicy?.mode ?? 'recommend');
   const [draftSeverity, setDraftSeverity] = useState<'HIGH' | 'CRITICAL'>(
@@ -330,7 +343,7 @@ export function SecurityCenterView({
   };
 
   // ============================================================================
-  // SECTION: RISK INTELLIGENCE (Explainable Dynamic Risk + Baselines + Topology)
+  // SECTION: RISK INTELLIGENCE
   // ============================================================================
   if (section === 'risk-intelligence') {
     const highRiskEvents = workspace.events.filter(
@@ -356,7 +369,7 @@ export function SecurityCenterView({
               type="button"
               disabled={intelligenceLoading}
               onClick={() => refreshIntelligence()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md"
+              className={SNT_BTN_SECONDARY}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${intelligenceLoading ? 'animate-spin' : ''}`} />
               <span>Refresh Analysis</span>
@@ -371,33 +384,32 @@ export function SecurityCenterView({
             hint={orgRisk ? `${orgRisk.level} · 7-factor model` : 'Awaiting telemetry'}
             tone={
               orgRisk?.level === 'CRITICAL'
-                ? 'red'
+                ? 'critical'
                 : orgRisk?.level === 'HIGH'
-                  ? 'amber'
-                  : 'emerald'
+                  ? 'warning'
+                  : 'nominal'
             }
           />
           <MetricTile
             label="Behavioral Anomalies"
             value={anomalousCount}
             hint={`Across ${workspace.agents.length} registered agents`}
-            tone={anomalousCount > 0 ? 'amber' : 'default'}
+            tone={anomalousCount > 0 ? 'warning' : 'default'}
           />
           <MetricTile
             label="High / Critical Events"
             value={highRiskEvents.length}
             hint={`Failed auths: ${systemHealth?.recentFailedAuthsTotal ?? 0}`}
-            tone="red"
+            tone={highRiskEvents.length > 0 ? 'critical' : 'default'}
           />
           <MetricTile
             label="Auto-Block Threshold"
-            value={`≥ ${workspace.organization.autoBlockThreshold ?? 95}/100`}
+            value={`>= ${workspace.organization.autoBlockThreshold ?? 95}/100`}
             hint="Server-enforced limit"
-            tone="emerald"
+            tone="nominal"
           />
         </section>
 
-        {/* Explainable Risk Breakdown */}
         {selectedRisk && (
           <SurfacePanel
             title="Dynamic Risk Attribution & Explainability"
@@ -407,7 +419,7 @@ export function SecurityCenterView({
                 aria-label="Select risk evaluation subject"
                 value={selectedRiskSubjectId}
                 onChange={(e) => setSelectedRiskSubjectId(e.target.value)}
-                className="px-2.5 py-1.5 text-xs bg-[#070B14] border border-slate-700 rounded text-slate-200"
+                className={SNT_SELECT_CLASS}
               >
                 <option value="org">Organization Posture ({workspace.organization.name})</option>
                 {agentRisks.map((ar) => (
@@ -419,29 +431,29 @@ export function SecurityCenterView({
             }
           >
             <div className="space-y-5 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--snt-border)] pb-3">
                 <div className="flex items-center gap-2.5 flex-wrap">
                   <RiskLevelLabel level={selectedRisk.level} />
-                  <span className="text-slate-600" aria-hidden="true">·</span>
-                  <span className="font-mono text-slate-100 font-semibold tabular-nums">
+                  <span className="text-[var(--snt-text-muted)]" aria-hidden="true">·</span>
+                  <span className="font-mono text-[var(--snt-text-primary)] font-semibold tabular-nums">
                     Score {selectedRisk.score}/100
                   </span>
-                  <span className="text-slate-600" aria-hidden="true">·</span>
-                  <span className="font-mono text-slate-400">
+                  <span className="text-[var(--snt-text-muted)]" aria-hidden="true">·</span>
+                  <span className="font-mono text-[var(--snt-text-secondary)]">
                     {selectedRisk.inferredRiskAssessment.methodologyNote}
                   </span>
                 </div>
-                <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                <span className="font-mono text-[11px] text-[var(--snt-text-muted)] tabular-nums">
                   Evaluated {formatRelativeTime(selectedRisk.evaluatedAtMs)}
                 </span>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
-                  <p className="font-mono text-[11px] uppercase tracking-wider text-blue-300">
+                  <p className="font-mono text-[11px] uppercase tracking-wider text-[var(--snt-text-primary)]">
                     1. Observed Facts (Raw Telemetry)
                   </p>
-                  <ul className="space-y-1 text-slate-300 font-mono text-[11px]">
+                  <ul className="space-y-1 text-[var(--snt-text-secondary)] font-mono text-[11px]">
                     {selectedRisk.observedFacts.map((fact, idx) => (
                       <li key={`fact-${idx}`}>• {fact}</li>
                     ))}
@@ -449,13 +461,15 @@ export function SecurityCenterView({
                 </div>
 
                 <div className="space-y-1.5">
-                  <p className="font-mono text-[11px] uppercase tracking-wider text-amber-300">
+                  <p className="font-mono text-[11px] uppercase tracking-wider text-[var(--snt-warn-text)]">
                     2. Deterministic Rule Detections
                   </p>
                   {selectedRisk.deterministicDetections.length === 0 ? (
-                    <p className="text-slate-500">No deterministic violation rules triggered.</p>
+                    <p className="text-[var(--snt-text-muted)]">
+                      No deterministic violation rules triggered.
+                    </p>
                   ) : (
-                    <ul className="space-y-1 text-slate-300 font-mono text-[11px]">
+                    <ul className="space-y-1 text-[var(--snt-text-secondary)] font-mono text-[11px]">
                       {selectedRisk.deterministicDetections.map((det, idx) => (
                         <li key={`det-${idx}`}>• {det}</li>
                       ))}
@@ -464,13 +478,15 @@ export function SecurityCenterView({
                 </div>
 
                 <div className="space-y-1.5">
-                  <p className="font-mono text-[11px] uppercase tracking-wider text-cyan-300">
+                  <p className="font-mono text-[11px] uppercase tracking-wider text-[var(--snt-text-primary)]">
                     3. Statistical Baseline Indicators
                   </p>
                   {selectedRisk.statisticalIndicators.length === 0 ? (
-                    <p className="text-slate-500">Within expected statistical envelope.</p>
+                    <p className="text-[var(--snt-text-muted)]">
+                      Within expected statistical envelope.
+                    </p>
                   ) : (
-                    <ul className="space-y-1 text-slate-300 font-mono text-[11px]">
+                    <ul className="space-y-1 text-[var(--snt-text-secondary)] font-mono text-[11px]">
                       {selectedRisk.statisticalIndicators.map((stat, idx) => (
                         <li key={`stat-${idx}`}>• {stat}</li>
                       ))}
@@ -479,33 +495,34 @@ export function SecurityCenterView({
                 </div>
 
                 <div className="space-y-1.5">
-                  <p className="font-mono text-[11px] uppercase tracking-wider text-emerald-300">
+                  <p className="font-mono text-[11px] uppercase tracking-wider text-[var(--snt-ok-text)]">
                     4. Inferred Risk Assessment
                   </p>
-                  <p className="text-slate-200 leading-relaxed">
+                  <p className="text-[var(--snt-text-primary)] leading-relaxed">
                     {selectedRisk.inferredRiskAssessment.rationale}
                   </p>
                 </div>
               </div>
 
-              {/* 7-Factor Breakdown */}
-              <div className="border-t border-slate-800/80 pt-4">
-                <p className="font-mono text-[11px] uppercase tracking-wider text-slate-400 mb-2">
+              <div className="border-t border-[var(--snt-border)] pt-4">
+                <p className="font-mono text-[11px] uppercase tracking-wider text-[var(--snt-text-muted)] mb-2">
                   Weighted Factor Breakdown
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   {selectedRisk.factors.map((f) => (
                     <div
                       key={f.dimension}
-                      className="border border-slate-800/80 bg-[#0A0F1D] rounded-md p-3 space-y-0.5"
+                      className="border border-[var(--snt-border)] bg-[var(--snt-bg-inset)] rounded-md p-3 space-y-0.5"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-slate-200 font-medium">{f.label}</span>
-                        <span className="font-mono text-cyan-300 tabular-nums">
+                        <span className="text-[var(--snt-text-primary)] font-medium">{f.label}</span>
+                        <span className="font-mono text-[var(--snt-text-primary)] tabular-nums">
                           {f.score}/{f.maxWeight}
                         </span>
                       </div>
-                      <p className="text-[11px] text-slate-400 tabular-nums">{f.summary}</p>
+                      <p className="text-[11px] text-[var(--snt-text-secondary)] tabular-nums">
+                        {f.summary}
+                      </p>
                     </div>
                   ))}
                 </div>
@@ -514,11 +531,10 @@ export function SecurityCenterView({
           </SurfacePanel>
         )}
 
-        {/* Per-Agent Behavioral Baselines & Deviations */}
         <SurfacePanel
           title="Agent Behavioral Baselines & Anomaly Detection"
           description="Per-agent statistical baseline tracking compared against recent telemetry windows."
-          headerRight={<Activity className="w-4 h-4 text-cyan-300" />}
+          headerRight={<Activity className="w-4 h-4 text-[var(--snt-text-secondary)]" />}
           padded={false}
         >
           {behaviors.length === 0 ? (
@@ -527,7 +543,7 @@ export function SecurityCenterView({
               description="Ingest events or execute protected agent actions to establish baseline distributions."
             />
           ) : (
-            <div className="divide-y divide-slate-800/70 text-xs">
+            <div className="divide-y divide-[var(--snt-border)] text-xs">
               {behaviors.map((b) => (
                 <div key={b.agentId} className="p-4 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -535,14 +551,14 @@ export function SecurityCenterView({
                       <button
                         type="button"
                         onClick={() => onNavigate('agent-details', 'security', b.agentId)}
-                        className="font-medium text-slate-100 hover:text-blue-300"
+                        className="font-medium text-[var(--snt-text-primary)] hover:underline cursor-pointer"
                       >
                         {b.agentName}
                       </button>
-                      <span className="text-slate-600" aria-hidden="true">·</span>
+                      <span className="text-[var(--snt-text-muted)]" aria-hidden="true">·</span>
                       <AgentStatusLabel status={b.status} />
-                      <span className="text-slate-600" aria-hidden="true">·</span>
-                      <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                      <span className="text-[var(--snt-text-muted)]" aria-hidden="true">·</span>
+                      <span className="font-mono text-[11px] text-[var(--snt-text-secondary)] tabular-nums">
                         Samples: {b.baseline.sampleCount} (
                         {b.baseline.warmupComplete ? 'Warmup complete' : 'Warmup incomplete'})
                       </span>
@@ -551,25 +567,25 @@ export function SecurityCenterView({
                       <span
                         className={
                           b.anomalyScore >= 60
-                            ? 'text-red-400'
+                            ? 'text-[var(--snt-crit-text)]'
                             : b.anomalyScore >= 30
-                              ? 'text-amber-300'
-                              : 'text-emerald-400'
+                              ? 'text-[var(--snt-warn-text)]'
+                              : 'text-[var(--snt-ok-text)]'
                         }
                       >
                         Anomaly {b.anomalyScore}/100 ({b.classification})
                       </span>
-                      <span className="text-slate-400">
+                      <span className="text-[var(--snt-text-secondary)]">
                         Denied {b.baseline.denialRatePct}%
                       </span>
-                      <span className="text-slate-400">
+                      <span className="text-[var(--snt-text-secondary)]">
                         Avg ${b.baseline.avgCostUsd.toFixed(4)}
                       </span>
                     </div>
                   </div>
 
                   {b.findings.length === 0 ? (
-                    <p className="text-[11px] text-slate-500">
+                    <p className="text-[11px] text-[var(--snt-text-muted)]">
                       {b.baseline.warmupComplete
                         ? 'Nominal behavior within historical capability, volume, and cost baselines.'
                         : 'Warmup incomplete (<4 samples); statistical drift checks held conservative.'}
@@ -579,16 +595,18 @@ export function SecurityCenterView({
                       {b.findings.map((an) => (
                         <div
                           key={an.id}
-                          className="border border-amber-500/25 bg-[#0A0F1D] rounded-md px-3 py-2 space-y-0.5 text-[11px]"
+                          className="border border-[var(--snt-warn-border)] bg-[var(--snt-bg-inset)] rounded-md px-3 py-2 space-y-0.5 text-[11px]"
                         >
                           <div className="flex items-center gap-2 flex-wrap">
                             <RiskLevelLabel level={an.severity} />
-                            <span className="font-medium text-slate-200">{an.title}</span>
-                            <span className="font-mono text-slate-500">
+                            <span className="font-medium text-[var(--snt-text-primary)]">
+                              {an.title}
+                            </span>
+                            <span className="font-mono text-[var(--snt-text-muted)]">
                               ({an.category} · {an.confidenceLabel})
                             </span>
                           </div>
-                          <p className="text-slate-400">{an.detectionReason}</p>
+                          <p className="text-[var(--snt-text-secondary)]">{an.detectionReason}</p>
                         </div>
                       ))}
                     </div>
@@ -602,10 +620,10 @@ export function SecurityCenterView({
         <SurfacePanel
           title="Deterministic & Behavioral Heuristic Matrix"
           description="Non-ML server evaluation rules + per-agent statistical baselines."
-          headerRight={<ShieldCheck className="w-4 h-4 text-blue-400" />}
+          headerRight={<ShieldCheck className="w-4 h-4 text-[var(--snt-text-secondary)]" />}
           padded={false}
         >
-          <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-800/70 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-[var(--snt-border)] text-xs">
             {[
               ['PII & Regulated Datasets (+32)', 'Matches pii, ssn, passport, tax_id, customer_records, user_emails'],
               ['Credential & Vault Access (+40)', 'Matches secret, vault, kms, private_key, api_key, token, oauth, .env'],
@@ -616,9 +634,9 @@ export function SecurityCenterView({
               ['Anomaly & Auth Telemetry (+20 to +25)', 'Flags burst calls >=80% of org limit, >=3 failed auths/5m, or >$1.50/call spikes'],
               ['5-Part Risk Explainability Output', 'Outputs: (1) What happened, (2) Why risky, (3) Policy matched, (4) Recommended action, (5) Enforced state'],
             ].map(([rule, desc]) => (
-              <div key={rule} className="p-4 border-b border-slate-800/70 space-y-1">
-                <p className="font-mono text-blue-300 font-medium">{rule}</p>
-                <p className="text-slate-400">{desc}</p>
+              <div key={rule} className="p-4 border-b border-[var(--snt-border)] space-y-1">
+                <p className="font-mono text-[var(--snt-text-primary)] font-medium">{rule}</p>
+                <p className="text-[var(--snt-text-secondary)]">{desc}</p>
               </div>
             ))}
           </div>
@@ -629,65 +647,81 @@ export function SecurityCenterView({
             title="Cross-Agent Attack-Path & Blast-Radius Analysis"
             description="Directed capability-to-resource graph across active agent credentials and policies."
             headerRight={
-              <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+              <span className="font-mono text-[11px] text-[var(--snt-text-muted)] tabular-nums">
                 {attackPathReport.nodeCount} nodes · {attackPathReport.edgeCount} edges
               </span>
             }
           >
             <div className="space-y-5">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 border-b border-slate-800/80 pb-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 border-b border-[var(--snt-border)] pb-4 text-xs">
                 <div>
-                  <span className="text-slate-400 block">Organization Blast Radius</span>
-                  <span className="font-mono text-xl font-semibold text-amber-300 tabular-nums">
+                  <span className="text-[var(--snt-text-secondary)] block">
+                    Organization Blast Radius
+                  </span>
+                  <span className="font-mono text-xl font-semibold text-[var(--snt-warn-text)] tabular-nums">
                     {attackPathReport.orgBlastRadiusScore}/100
                   </span>
                 </div>
                 <div>
-                  <span className="text-slate-400 block">Graph Topology</span>
-                  <span className="font-mono text-xl font-semibold text-slate-100 tabular-nums">
+                  <span className="text-[var(--snt-text-secondary)] block">Graph Topology</span>
+                  <span className="font-mono text-xl font-semibold text-[var(--snt-text-primary)] tabular-nums">
                     {attackPathReport.nodeCount} nodes · {attackPathReport.edgeCount} edges
                   </span>
                 </div>
                 <div>
-                  <span className="text-slate-400 block">Detected Escalation Paths</span>
-                  <span className="font-mono text-xl font-semibold text-red-400 tabular-nums">
+                  <span className="text-[var(--snt-text-secondary)] block">
+                    Detected Escalation Paths
+                  </span>
+                  <span
+                    className={`font-mono text-xl font-semibold tabular-nums ${
+                      attackPathReport.findings.length > 0
+                        ? 'text-[var(--snt-crit-text)]'
+                        : 'text-[var(--snt-text-primary)]'
+                    }`}
+                  >
                     {attackPathReport.findings.length}
                   </span>
                 </div>
               </div>
 
               {attackPathReport.findings.length === 0 ? (
-                <p className="text-xs text-emerald-400 py-2">
+                <p className="text-xs text-[var(--snt-ok-text)] py-2">
                   No unguarded cross-agent escalation or exfiltration chains detected across active policies.
                 </p>
               ) : (
-                <div className="divide-y divide-slate-800/70">
+                <div className="divide-y divide-[var(--snt-border)]">
                   {attackPathReport.findings.map((finding) => (
                     <div key={finding.id} className="py-3.5 first:pt-0 last:pb-0 space-y-2 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2 flex-wrap">
                           <RiskLevelLabel level={finding.severity} />
-                          <span className="font-mono text-[11px] text-slate-400">{finding.kind}</span>
-                          <span className="font-medium text-slate-100">{finding.title}</span>
+                          <span className="font-mono text-[11px] text-[var(--snt-text-muted)]">
+                            {finding.kind}
+                          </span>
+                          <span className="font-medium text-[var(--snt-text-primary)]">
+                            {finding.title}
+                          </span>
                         </div>
-                        <span className="font-mono text-[11px] text-amber-300 tabular-nums">
+                        <span className="font-mono text-[11px] text-[var(--snt-warn-text)] tabular-nums">
                           Blast {finding.blastRadiusScore}/100
                         </span>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-cyan-300">
+                      <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-[var(--snt-text-primary)]">
                         {finding.pathNodes.map((node, idx) => (
                           <span key={`${finding.id}-${node}-${idx}`} className="inline-flex items-center gap-1.5">
-                            <span className="text-slate-200">{node}</span>
+                            <span>{node}</span>
                             {idx < finding.pathNodes.length - 1 && (
-                              <ArrowRight className="w-3 h-3 text-slate-500" />
+                              <ArrowRight className="w-3 h-3 text-[var(--snt-text-muted)]" />
                             )}
                           </span>
                         ))}
                       </div>
 
-                      <p className="text-slate-300 leading-relaxed">{finding.explanation}</p>
-                      <p className="text-emerald-300/90 text-[11px]">
+                      <p className="text-[var(--snt-text-secondary)] leading-relaxed">
+                        {finding.explanation}
+                      </p>
+                      <p className="text-[var(--snt-ok-text)] text-[11px]">
                         Mitigation: {finding.recommendedMitigation}
                       </p>
                     </div>
@@ -695,23 +729,23 @@ export function SecurityCenterView({
                 </div>
               )}
 
-              <div className="border-t border-slate-800/80 pt-4">
-                <div className="md:hidden divide-y divide-slate-800/70">
+              <div className="border-t border-[var(--snt-border)] pt-4">
+                <div className="md:hidden divide-y divide-[var(--snt-border)]">
                   {attackPathReport.agentExposure.map((item) => (
                     <div key={item.agentId} className="py-3 space-y-1 text-xs">
                       <div className="flex items-center justify-between gap-2">
                         <button
                           type="button"
                           onClick={() => onNavigate('agent-details', 'permissions', item.agentId)}
-                          className="font-medium text-slate-100 hover:text-blue-300"
+                          className="font-medium text-[var(--snt-text-primary)] hover:underline cursor-pointer"
                         >
                           {item.agentName}
                         </button>
-                        <span className="font-mono text-amber-300 tabular-nums">
+                        <span className="font-mono text-[var(--snt-warn-text)] tabular-nums">
                           {item.blastRadiusScore}/100
                         </span>
                       </div>
-                      <p className="font-mono text-[11px] text-slate-400">
+                      <p className="font-mono text-[11px] text-[var(--snt-text-secondary)]">
                         Tiers: {item.reachableTiers.join(', ') || 'Isolated'}
                       </p>
                     </div>
@@ -721,7 +755,7 @@ export function SecurityCenterView({
                 <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead>
-                      <tr className="border-b border-slate-800 bg-[#0A0F1D] text-slate-400">
+                      <tr className="border-b border-[var(--snt-border)] bg-[var(--snt-bg-table-head)] text-[var(--snt-text-muted)]">
                         <th className="py-2.5 px-3 font-medium">Agent</th>
                         <th className="py-2.5 px-3 font-medium">Env</th>
                         <th className="py-2.5 px-3 font-medium">Blast Score</th>
@@ -729,28 +763,28 @@ export function SecurityCenterView({
                         <th className="py-2.5 px-3 font-medium">Unguarded Scopes</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800/70">
+                    <tbody className="divide-y divide-[var(--snt-border)]">
                       {attackPathReport.agentExposure.map((item) => (
-                        <tr key={item.agentId} className="hover:bg-slate-800/20">
-                          <td className="py-2.5 px-3 font-medium text-slate-100">
+                        <tr key={item.agentId} className="hover:bg-[var(--snt-bg-hover)]">
+                          <td className="py-2.5 px-3 font-medium text-[var(--snt-text-primary)]">
                             <button
                               type="button"
                               onClick={() => onNavigate('agent-details', 'permissions', item.agentId)}
-                              className="hover:text-blue-300"
+                              className="hover:underline cursor-pointer"
                             >
                               {item.agentName}
                             </button>
                           </td>
-                          <td className="py-2.5 px-3 font-mono text-[11px] text-slate-400">
+                          <td className="py-2.5 px-3 font-mono text-[11px] text-[var(--snt-text-muted)]">
                             {item.environment}
                           </td>
-                          <td className="py-2.5 px-3 font-mono tabular-nums text-amber-300">
+                          <td className="py-2.5 px-3 font-mono tabular-nums text-[var(--snt-warn-text)]">
                             {item.blastRadiusScore}/100
                           </td>
-                          <td className="py-2.5 px-3 font-mono text-[11px] text-slate-300">
+                          <td className="py-2.5 px-3 font-mono text-[11px] text-[var(--snt-text-secondary)]">
                             {item.reachableTiers.length > 0 ? item.reachableTiers.join(', ') : 'Isolated'}
                           </td>
-                          <td className="py-2.5 px-3 font-mono text-[11px] text-slate-400">
+                          <td className="py-2.5 px-3 font-mono text-[11px] text-[var(--snt-text-muted)]">
                             {item.unguardedCategories.length > 0
                               ? item.unguardedCategories.join(', ')
                               : 'Scoped'}
@@ -778,48 +812,43 @@ export function SecurityCenterView({
           eyebrow="Security Operations"
           title="Emergency Controls & Autonomous Response Policy"
           description="Configure bounded security automation guardrails and execute immediate fleet containment across agents and credentials."
-          actions={<ShieldAlert className="w-5 h-5 text-red-400" />}
+          actions={<ShieldAlert className="w-5 h-5 text-[var(--snt-crit-text)]" />}
         />
 
         {intelFeedback && (
-          <div
-            className={`rounded-md border p-3 text-xs ${
-              intelFeedback.tone === 'err'
-                ? 'bg-red-950/30 border-red-800/60 text-red-200'
-                : 'bg-emerald-950/30 border-emerald-800/60 text-emerald-200'
-            }`}
-          >
+          <InlineNotice tone={intelFeedback.tone === 'err' ? 'error' : 'success'}>
             {intelFeedback.text}
-          </div>
+          </InlineNotice>
         )}
 
-        {/* Controlled Autonomous Response Policy */}
         <SurfacePanel
           title="Autonomous Response Policy Configuration"
           description="Controls whether detections stay advisory, queue for administrator approval, or execute bounded auto-containment."
           headerRight={
-            <span className="font-mono text-[11px] text-cyan-300 flex items-center gap-1.5">
-              <Sliders className="w-3.5 h-3.5" />
+            <span className="font-mono text-[11px] text-[var(--snt-text-primary)] flex items-center gap-1.5">
+              <Sliders className="w-3.5 h-3.5 text-[var(--snt-text-secondary)]" />
               <span>{MODE_LABELS[draftMode]}</span>
             </span>
           }
         >
           <form onSubmit={handleSaveResponsePolicy} className="space-y-4 text-xs">
             {!isAdmin && (
-              <div className="bg-amber-950/30 border border-amber-700/50 rounded p-2.5 text-amber-200">
-                Read-only view: administrator role is required to modify autonomous response policy.
-              </div>
+              <PermissionDeniedNotice
+                requiredRole="admin"
+                currentRole={userRole}
+                context="autonomous response policy"
+              />
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <label className="space-y-1 block">
-                <span className="text-slate-400 block">Response Enforcement Mode</span>
+                <span className="text-[var(--snt-text-secondary)] block">Response Enforcement Mode</span>
                 <select
                   aria-label="Response enforcement mode"
                   disabled={!isAdmin}
                   value={draftMode}
                   onChange={(e) => setDraftMode(e.target.value as ResponseMode)}
-                  className="w-full px-3 py-2 bg-[#070B14] border border-slate-700 rounded text-slate-200"
+                  className={`${SNT_SELECT_CLASS} w-full`}
                 >
                   <option value="monitor_only">monitor_only (Observe only)</option>
                   <option value="recommend">recommend (Advisory queue)</option>
@@ -829,21 +858,23 @@ export function SecurityCenterView({
               </label>
 
               <label className="space-y-1 block">
-                <span className="text-slate-400 block">Auto-Contain Severity Threshold</span>
+                <span className="text-[var(--snt-text-secondary)] block">
+                  Auto-Contain Severity Threshold
+                </span>
                 <select
                   aria-label="Auto-contain severity threshold"
                   disabled={!isAdmin}
                   value={draftSeverity}
                   onChange={(e) => setDraftSeverity(e.target.value as 'HIGH' | 'CRITICAL')}
-                  className="w-full px-3 py-2 bg-[#070B14] border border-slate-700 rounded text-slate-200"
+                  className={`${SNT_SELECT_CLASS} w-full`}
                 >
                   <option value="CRITICAL">CRITICAL only</option>
-                  <option value="HIGH">HIGH & CRITICAL</option>
+                  <option value="HIGH">HIGH &amp; CRITICAL</option>
                 </select>
               </label>
 
               <label className="space-y-1 block">
-                <span className="text-slate-400 block">Max Auto-Actions / Hour</span>
+                <span className="text-[var(--snt-text-secondary)] block">Max Auto-Actions / Hour</span>
                 <input
                   type="number"
                   min={0}
@@ -852,25 +883,25 @@ export function SecurityCenterView({
                   aria-label="Max auto actions per hour"
                   value={draftRateCap}
                   onChange={(e) => setDraftRateCap(Math.max(0, Math.min(100, Number(e.target.value))))}
-                  className="w-full px-3 py-2 bg-[#070B14] border border-slate-700 rounded text-slate-200 tabular-nums"
+                  className={`${SNT_INPUT_CLASS} tabular-nums font-mono`}
                 />
               </label>
             </div>
 
-            <div className="space-y-2 border-t border-slate-800/70 pt-3">
-              <p className="text-slate-400">Permitted Automated Actions</p>
+            <div className="space-y-2 border-t border-[var(--snt-border)] pt-3">
+              <p className="text-[var(--snt-text-secondary)]">Permitted Automated Actions</p>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                 {RESPONSE_ACTION_META.map((act) => (
                   <label
                     key={act.id}
-                    className="flex items-center gap-2 text-slate-200 cursor-pointer py-1"
+                    className="flex items-center gap-2 text-[var(--snt-text-primary)] cursor-pointer py-1"
                   >
                     <input
                       type="checkbox"
                       disabled={!isAdmin}
                       checked={draftEnabledActions.includes(act.id)}
                       onChange={() => toggleDraftAction(act.id)}
-                      className="rounded border-slate-700 bg-[#070B14] text-blue-600"
+                      className="rounded border-[var(--snt-border-strong)] bg-[var(--snt-bg-inset)]"
                     />
                     <span>{act.label}</span>
                   </label>
@@ -878,14 +909,14 @@ export function SecurityCenterView({
               </div>
             </div>
 
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-slate-800/70 pt-3">
-              <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-[var(--snt-border)] pt-3">
+              <label className="flex items-center gap-2 text-[var(--snt-text-secondary)] cursor-pointer">
                 <input
                   type="checkbox"
                   disabled={!isAdmin}
                   checked={draftRequireKeyApproval}
                   onChange={(e) => setDraftRequireKeyApproval(e.target.checked)}
-                  className="rounded border-slate-700 bg-[#070B14] text-blue-600"
+                  className="rounded border-[var(--snt-border-strong)] bg-[var(--snt-bg-inset)]"
                 />
                 <span>Always require explicit admin approval before revoking critical API keys</span>
               </label>
@@ -893,7 +924,7 @@ export function SecurityCenterView({
               <button
                 type="submit"
                 disabled={!isAdmin || policySaving}
-                className="px-4 py-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white font-medium rounded-md whitespace-nowrap"
+                className={SNT_BTN_PRIMARY}
               >
                 {policySaving ? 'Saving Policy...' : 'Save Response Policy'}
               </button>
@@ -901,24 +932,19 @@ export function SecurityCenterView({
           </form>
         </SurfacePanel>
 
-        <div className="bg-red-950/25 border border-red-800/50 rounded-lg p-3.5 text-xs text-red-200">
+        <InlineNotice tone="error">
           Containment operations immediately abort subsequent gateway authorizations and capability verifications. Restoring a REVOKED agent automatically rotates its API credential before re-activation.
-        </div>
+        </InlineNotice>
 
-        <SurfacePanel
-          title="Multi-Agent Emergency Kill Switch"
-          padded={false}
-        >
-          <div className="px-5 py-3.5 border-b border-slate-800/80 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
+        <SurfacePanel title="Multi-Agent Emergency Kill Switch" padded={false}>
+          <div className="px-5 py-3.5 border-b border-[var(--snt-border)] flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={selectAll}
-                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded font-medium"
-              >
+              <button type="button" onClick={selectAll} className={SNT_BTN_SECONDARY}>
                 {selectedIds.length === workspace.agents.length ? 'Clear Selection' : 'Select All Agents'}
               </button>
-              <span className="font-mono text-slate-400">{selectedIds.length} selected</span>
+              <span className="font-mono text-[var(--snt-text-muted)]">
+                {selectedIds.length} selected
+              </span>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -927,36 +953,42 @@ export function SecurityCenterView({
                 value={bulkReason}
                 onChange={(e) => setBulkReason(e.target.value)}
                 aria-label="Bulk emergency action reason"
-                className="px-3 py-1.5 bg-[#070B14] border border-slate-700 rounded text-slate-200 w-full sm:w-56"
+                className={`${SNT_INPUT_CLASS} w-full sm:w-56`}
               />
               <button
                 type="button"
                 disabled={selectedIds.length === 0}
-                onClick={() => bulkSetAgentStatus(selectedIds, 'PAUSED', bulkReason)}
-                className="px-3 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 rounded font-medium disabled:opacity-40"
+                onClick={() =>
+                  setEmergencyConfirm({ kind: 'bulk', status: 'PAUSED', label: 'Bulk Pause' })
+                }
+                className={SNT_BTN_WARNING}
               >
                 Bulk Pause
               </button>
               <button
                 type="button"
                 disabled={selectedIds.length === 0}
-                onClick={() => bulkSetAgentStatus(selectedIds, 'BLOCKED', bulkReason)}
-                className="px-3 py-1.5 bg-red-600/20 hover:bg-red-600/35 text-red-200 border border-red-500/40 rounded font-medium disabled:opacity-40"
+                onClick={() =>
+                  setEmergencyConfirm({ kind: 'bulk', status: 'BLOCKED', label: 'Bulk Block' })
+                }
+                className={SNT_BTN_CRITICAL}
               >
                 Bulk Block
               </button>
               <button
                 type="button"
                 disabled={selectedIds.length === 0}
-                onClick={() => bulkSetAgentStatus(selectedIds, 'REVOKED', bulkReason)}
-                className="px-3 py-1.5 bg-red-700/30 hover:bg-red-700/45 text-red-100 border border-red-500/50 rounded font-medium disabled:opacity-40"
+                onClick={() =>
+                  setEmergencyConfirm({ kind: 'bulk', status: 'REVOKED', label: 'Revoke Keys' })
+                }
+                className={SNT_BTN_CRITICAL}
               >
                 Revoke Keys
               </button>
             </div>
           </div>
 
-          <div className="divide-y divide-slate-800/70">
+          <div className="divide-y divide-[var(--snt-border)]">
             {workspace.agents.map((agent) => {
               const checked = selectedIds.includes(agent.id);
               return (
@@ -969,15 +1001,15 @@ export function SecurityCenterView({
                       type="checkbox"
                       checked={checked}
                       onChange={() => toggleSelect(agent.id)}
-                      className="rounded border-slate-700 bg-[#070B14] text-blue-600"
+                      className="rounded border-[var(--snt-border-strong)] bg-[var(--snt-bg-inset)]"
                     />
-                    <span className="text-xs font-medium text-slate-100 truncate">
+                    <span className="text-xs font-medium text-[var(--snt-text-primary)] truncate">
                       {agent.name}
                     </span>
-                    <span className="text-slate-600" aria-hidden="true">·</span>
+                    <span className="text-[var(--snt-text-muted)]" aria-hidden="true">·</span>
                     <AgentStatusLabel status={agent.status} />
-                    <span className="text-slate-600" aria-hidden="true">·</span>
-                    <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                    <span className="text-[var(--snt-text-muted)]" aria-hidden="true">·</span>
+                    <span className="font-mono text-[11px] text-[var(--snt-text-secondary)] tabular-nums">
                       Risk {agent.riskScore}/100
                     </span>
                   </label>
@@ -990,7 +1022,7 @@ export function SecurityCenterView({
                           setAgentStatus(agent.id, 'PAUSED', 'Emergency pause from Security Operations')
                         }
                         aria-label={`Emergency pause ${agent.name}`}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 rounded whitespace-nowrap"
+                        className={`${SNT_BTN_WARNING} !px-2.5 !py-1.5 text-[11px]`}
                       >
                         <PauseCircle className="w-3 h-3" />
                         <span>Pause</span>
@@ -1000,13 +1032,14 @@ export function SecurityCenterView({
                       <button
                         type="button"
                         onClick={() =>
-                          revokeAndBlockAgent(
-                            agent.id,
-                            'Emergency credential revocation from Security Operations'
-                          )
+                          setEmergencyConfirm({
+                            kind: 'revoke-one',
+                            agentId: agent.id,
+                            agentName: agent.name,
+                          })
                         }
                         aria-label={`Emergency revoke ${agent.name}`}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium bg-red-600/20 hover:bg-red-600/35 text-red-300 border border-red-500/30 rounded whitespace-nowrap"
+                        className={`${SNT_BTN_CRITICAL} !px-2.5 !py-1.5 text-[11px]`}
                       >
                         <KeyRound className="w-3 h-3" />
                         <span>Revoke Key</span>
@@ -1019,7 +1052,7 @@ export function SecurityCenterView({
                           authorizedRestoreAgent(agent.id, 'Authorized recovery via Emergency Controls')
                         }
                         aria-label={`Restore ${agent.name}`}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 border border-emerald-500/30 rounded whitespace-nowrap"
+                        className={`${SNT_BTN_NOMINAL} !px-2.5 !py-1.5 text-[11px]`}
                       >
                         <CheckCircle2 className="w-3 h-3" />
                         <span>Authorized Restore</span>
@@ -1028,7 +1061,7 @@ export function SecurityCenterView({
                     <button
                       type="button"
                       onClick={() => onNavigate('agent-details', 'security', agent.id)}
-                      className="px-2.5 py-1.5 text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded"
+                      className={`${SNT_BTN_SECONDARY} !px-2.5 !py-1.5 text-[11px]`}
                     >
                       Inspect
                     </button>
@@ -1038,6 +1071,50 @@ export function SecurityCenterView({
             })}
           </div>
         </SurfacePanel>
+
+        <ConfirmActionDialog
+          open={Boolean(emergencyConfirm)}
+          title={
+            emergencyConfirm?.kind === 'bulk'
+              ? `Confirm ${emergencyConfirm.label}`
+              : `Revoke Credential for ${emergencyConfirm?.agentName ?? ''}`
+          }
+          description={
+            emergencyConfirm?.kind === 'bulk'
+              ? `Apply ${emergencyConfirm.status} synchronously across ${selectedIds.length} selected agent(s).`
+              : `Immediately revoke active API credentials and block ${emergencyConfirm?.agentName ?? ''}.`
+          }
+          targetLabel={
+            emergencyConfirm?.kind === 'bulk'
+              ? `${selectedIds.length} agent(s) · Reason: ${bulkReason}`
+              : emergencyConfirm?.agentId
+          }
+          consequence={
+            emergencyConfirm?.kind === 'bulk' && emergencyConfirm.status === 'PAUSED'
+              ? 'Paused agents fail closed on new execution requests until resumed.'
+              : 'Revoked credentials and blocked agents fail closed across all gateway and PEP checks.'
+          }
+          severity={
+            emergencyConfirm?.kind === 'bulk' && emergencyConfirm.status === 'PAUSED'
+              ? 'warning'
+              : 'critical'
+          }
+          confirmLabel={emergencyConfirm?.kind === 'bulk' ? emergencyConfirm.label : 'Revoke Key'}
+          onCancel={() => setEmergencyConfirm(null)}
+          onConfirm={async () => {
+            if (!emergencyConfirm) return;
+            const action = emergencyConfirm;
+            setEmergencyConfirm(null);
+            if (action.kind === 'bulk') {
+              await bulkSetAgentStatus(selectedIds, action.status, bulkReason);
+            } else {
+              await revokeAndBlockAgent(
+                action.agentId,
+                'Emergency credential revocation from Security Operations'
+              );
+            }
+          }}
+        />
       </div>
     );
   }
@@ -1066,7 +1143,7 @@ export function SecurityCenterView({
                 type="button"
                 disabled={busyId === 'correlate'}
                 onClick={handleRunCorrelation}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white rounded-md"
+                className={SNT_BTN_PRIMARY}
               >
                 <Activity className="w-3.5 h-3.5" />
                 <span>{busyId === 'correlate' ? 'Correlating...' : 'Run Correlation'}</span>
@@ -1075,7 +1152,7 @@ export function SecurityCenterView({
             <button
               type="button"
               onClick={() => onNavigate('emergency-controls')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md"
+              className={SNT_BTN_SECONDARY}
             >
               <Sliders className="w-3.5 h-3.5" />
               <span>Response Policy</span>
@@ -1100,17 +1177,17 @@ export function SecurityCenterView({
       />
 
       {intelFeedback && (
-        <div
-          className={`rounded-md border p-3 text-xs ${
+        <InlineNotice
+          tone={
             intelFeedback.tone === 'err'
-              ? 'bg-red-950/30 border-red-800/60 text-red-200'
+              ? 'error'
               : intelFeedback.tone === 'pending'
-                ? 'bg-amber-950/30 border-amber-700/60 text-amber-200'
-                : 'bg-emerald-950/30 border-emerald-800/60 text-emerald-200'
-          }`}
+                ? 'warning'
+                : 'success'
+          }
         >
           {intelFeedback.text}
-        </div>
+        </InlineNotice>
       )}
 
       {alertsTab === 'intelligence' && (
@@ -1130,13 +1207,13 @@ export function SecurityCenterView({
               label="Active Incidents"
               value={activeIncidentCount}
               hint={`${criticalIncidentCount} critical · ${intelligenceIncidents.length} total`}
-              tone={activeIncidentCount > 0 ? 'red' : 'emerald'}
+              tone={activeIncidentCount > 0 ? 'critical' : 'nominal'}
             />
             <MetricTile
               label="Anomalous Agents"
               value={anomalousFleetCount}
               hint={`Pending recommendations: ${intelligenceRecommendations.length}`}
-              tone={anomalousFleetCount > 0 ? 'amber' : 'default'}
+              tone={anomalousFleetCount > 0 ? 'warning' : 'default'}
             />
             <MetricTile
               label="Response Policy Mode"
@@ -1146,11 +1223,9 @@ export function SecurityCenterView({
                   ? `${pendingResponseCount} pending admin approval`
                   : `Auto threshold: ${serverPolicy?.autoContainSeverity ?? 'CRITICAL'}`
               }
-              tone="cyan"
             />
           </section>
 
-          {/* Correlated Incidents Queue */}
           <SurfacePanel
             title={`Correlated Security Incidents (${filteredIncidents.length})`}
             description="Deduplicated multi-signal detections across policy denials, auth failures, capability misuse, and anomalous spikes."
@@ -1187,27 +1262,33 @@ export function SecurityCenterView({
                 description="All observed signals are within nominal baselines or filtered out. Click Run Correlation to re-evaluate recent telemetry."
               />
             ) : (
-              <div className="divide-y divide-slate-800/70">
+              <div className="divide-y divide-[var(--snt-border)]">
                 {filteredIncidents.map((inc) => (
                   <div
                     key={inc.id}
-                    className="p-4 lg:px-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs hover:bg-slate-800/15"
+                    className="p-4 lg:px-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs hover:bg-[var(--snt-bg-hover)]"
                   >
                     <div className="space-y-1.5 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <RiskLevelLabel level={inc.severity} />
-                        <span className="text-slate-600" aria-hidden="true">·</span>
-                        <span className="font-mono uppercase text-cyan-300">{inc.status}</span>
-                        <span className="text-slate-600" aria-hidden="true">·</span>
-                        <span className="font-mono text-[11px] text-slate-400">{inc.pattern}</span>
-                        <span className="text-slate-600" aria-hidden="true">·</span>
-                        <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                        <span className="text-[var(--snt-text-muted)]" aria-hidden="true">·</span>
+                        <span className="font-mono uppercase text-[var(--snt-text-primary)]">
+                          {inc.status}
+                        </span>
+                        <span className="text-[var(--snt-text-muted)]" aria-hidden="true">·</span>
+                        <span className="font-mono text-[11px] text-[var(--snt-text-secondary)]">
+                          {inc.pattern}
+                        </span>
+                        <span className="text-[var(--snt-text-muted)]" aria-hidden="true">·</span>
+                        <span className="font-mono text-[11px] text-[var(--snt-text-muted)] tabular-nums">
                           {formatRelativeTime(inc.updatedAtMs)}
                         </span>
                       </div>
-                      <h4 className="text-sm font-medium text-slate-100">{inc.title}</h4>
-                      <p className="text-slate-300 leading-relaxed">{inc.detectionReason}</p>
-                      <p className="font-mono text-[11px] text-slate-400 tabular-nums">
+                      <h4 className="text-sm font-medium text-[var(--snt-text-primary)]">{inc.title}</h4>
+                      <p className="text-[var(--snt-text-secondary)] leading-relaxed">
+                        {inc.detectionReason}
+                      </p>
+                      <p className="font-mono text-[11px] text-[var(--snt-text-muted)] tabular-nums">
                         Agents: {inc.agentNames.join(', ') || 'Organization'} · Provenance:{' '}
                         {inc.correlatedEventIds.length} evt · {inc.correlatedExecutionIds.length} exe ·{' '}
                         {inc.correlatedAuthFailureIds.length} auth
@@ -1218,7 +1299,7 @@ export function SecurityCenterView({
                       <button
                         type="button"
                         onClick={() => setInspectIncidentId(inc.id)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-medium rounded-md"
+                        className={SNT_BTN_PRIMARY}
                       >
                         <FileSearch className="w-3.5 h-3.5" />
                         <span>Investigate</span>
@@ -1230,7 +1311,6 @@ export function SecurityCenterView({
             )}
           </SurfacePanel>
 
-          {/* Recommendations Queue + Real Hourly Telemetry Trend */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             <SurfacePanel
               title={`Advisory Recommendations (${intelligenceRecommendations.length})`}
@@ -1243,7 +1323,7 @@ export function SecurityCenterView({
                   description="No high-signal risks currently require mitigation."
                 />
               ) : (
-                <div className="divide-y divide-slate-800/70 text-xs">
+                <div className="divide-y divide-[var(--snt-border)] text-xs">
                   {intelligenceRecommendations.map((rec) => {
                     const needsAdmin = rec.requiredRole === 'admin' && !isAdmin;
                     return (
@@ -1252,16 +1332,16 @@ export function SecurityCenterView({
                           <div className="space-y-1 min-w-0">
                             <div className="flex items-center gap-2 flex-wrap">
                               <RiskLevelLabel level={rec.riskLevel} />
-                              <span className="font-mono text-[11px] text-slate-400">
+                              <span className="font-mono text-[11px] text-[var(--snt-text-secondary)]">
                                 {rec.actionType}
                               </span>
-                              <span className="text-slate-600" aria-hidden="true">·</span>
-                              <span className="font-mono text-[11px] text-slate-500">
+                              <span className="text-[var(--snt-text-muted)]" aria-hidden="true">·</span>
+                              <span className="font-mono text-[11px] text-[var(--snt-text-muted)]">
                                 Requires {rec.requiredRole}
                               </span>
                             </div>
-                            <p className="font-medium text-slate-100">{rec.title}</p>
-                            <p className="text-slate-300 leading-relaxed">
+                            <p className="font-medium text-[var(--snt-text-primary)]">{rec.title}</p>
+                            <p className="text-[var(--snt-text-secondary)] leading-relaxed">
                               {rec.expectedSecurityBenefit}
                             </p>
                           </div>
@@ -1276,7 +1356,7 @@ export function SecurityCenterView({
                                   ? 'Requires operator or admin privileges'
                                   : rec.operationalImpact
                             }
-                            className="shrink-0 px-3 py-1.5 bg-slate-800 hover:bg-blue-600 text-slate-100 disabled:opacity-40 rounded text-[11px] font-medium whitespace-nowrap"
+                            className={`${SNT_BTN_SECONDARY} shrink-0 !text-[11px]`}
                           >
                             {busyId === rec.id
                               ? 'Applying...'
@@ -1285,7 +1365,7 @@ export function SecurityCenterView({
                                 : 'Apply Action'}
                           </button>
                         </div>
-                        <p className="font-mono text-[11px] text-slate-500">
+                        <p className="font-mono text-[11px] text-[var(--snt-text-muted)]">
                           Impact: {rec.operationalImpact} · {rec.rollbackGuidance}
                         </p>
                       </div>
@@ -1299,7 +1379,7 @@ export function SecurityCenterView({
               title="Telemetry Activity & Block Rate Trend"
               description="Observed hourly gateway event counts and denied/blocked operations."
               headerRight={
-                <span className="font-mono text-[11px] text-slate-400">
+                <span className="font-mono text-[11px] text-[var(--snt-text-muted)]">
                   {intelligenceOverview?.availability.historicalTrendStatus === 'available'
                     ? `${trendBuckets.length} hourly buckets`
                     : 'Trend unavailable'}
@@ -1308,10 +1388,10 @@ export function SecurityCenterView({
             >
               {intelligenceOverview?.availability.historicalTrendStatus !== 'available' ? (
                 <div className="py-8 text-center space-y-2 text-xs">
-                  <p className="text-slate-300 font-medium">
+                  <p className="text-[var(--snt-text-primary)] font-medium">
                     Historical Trend Unavailable
                   </p>
-                  <p className="text-slate-500 max-w-sm mx-auto">
+                  <p className="text-[var(--snt-text-muted)] max-w-sm mx-auto">
                     {intelligenceOverview?.availability.historicalTrendNote ||
                       'At least 2 distinct hourly telemetry buckets are required to display a trend chart without fabricating baseline history.'}
                   </p>
@@ -1325,15 +1405,15 @@ export function SecurityCenterView({
                     return (
                       <div key={b.bucketStartMs} className="space-y-1">
                         <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
-                          <span className="text-slate-400">{b.label}</span>
-                          <span className="text-slate-300">
+                          <span className="text-[var(--snt-text-muted)]">{b.label}</span>
+                          <span className="text-[var(--snt-text-secondary)]">
                             {b.totalEvents} events · {b.blockedOrDenied} blocked ({blockedPct}%) ·{' '}
                             {b.highRiskEvents} high-risk
                           </span>
                         </div>
-                        <div className="h-2 bg-[#070B14] rounded overflow-hidden flex">
+                        <div className="h-2 bg-[var(--snt-chart-track)] rounded-xs overflow-hidden flex">
                           <div
-                            className="bg-blue-500/70 h-full"
+                            className="bg-[var(--snt-chart-primary)] h-full"
                             style={{ width: `${widthPct}%` }}
                           />
                         </div>
@@ -1387,40 +1467,44 @@ export function SecurityCenterView({
                 return (
                   <article
                     key={alert.id}
-                    className="bg-[#0D1322] border border-slate-800/80 rounded-lg p-5 space-y-3"
+                    className="bg-[var(--snt-bg-surface)] border border-[var(--snt-border)] rounded-md p-5 space-y-3"
                   >
                     <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
                       <div className="space-y-1.5 min-w-0">
                         <div className="flex items-center gap-2.5 flex-wrap">
                           <RiskLevelLabel level={alert.severity} />
-                          <span className="text-slate-600" aria-hidden="true">·</span>
+                          <span className="text-[var(--snt-text-muted)]" aria-hidden="true">·</span>
                           <button
                             type="button"
                             onClick={() => onNavigate('agent-details', 'security', alert.agentId)}
-                            className="text-xs font-medium text-slate-100 hover:text-blue-300"
+                            className="text-xs font-medium text-[var(--snt-text-primary)] hover:underline cursor-pointer"
                           >
                             {alert.agentName}
                           </button>
                           {targetAgent && (
                             <>
-                              <span className="text-slate-600" aria-hidden="true">·</span>
+                              <span className="text-[var(--snt-text-muted)]" aria-hidden="true">·</span>
                               <AgentStatusLabel status={targetAgent.status} />
                             </>
                           )}
-                          <span className="text-slate-600" aria-hidden="true">·</span>
-                          <span className="font-mono text-[11px] text-slate-500">
+                          <span className="text-[var(--snt-text-muted)]" aria-hidden="true">·</span>
+                          <span className="font-mono text-[11px] text-[var(--snt-text-muted)]">
                             {alert.status} · {formatRelativeTime(alert.createdAtMs)}
                           </span>
                         </div>
-                        <h3 className="text-sm font-medium text-slate-100">{alert.title}</h3>
-                        <p className="text-xs text-slate-300 leading-relaxed">{alert.explanation}</p>
+                        <h3 className="text-sm font-medium text-[var(--snt-text-primary)]">
+                          {alert.title}
+                        </h3>
+                        <p className="text-xs text-[var(--snt-text-secondary)] leading-relaxed">
+                          {alert.explanation}
+                        </p>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
                         <button
                           type="button"
                           onClick={() => onNavigate('agent-details', 'security', alert.agentId)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md"
+                          className={SNT_BTN_SECONDARY}
                         >
                           <FileSearch className="w-3.5 h-3.5" />
                           <span>Inspect Agent</span>
@@ -1435,7 +1519,7 @@ export function SecurityCenterView({
                                 `Contained from alert ${alert.id}`
                               )
                             }
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 rounded-md"
+                            className={SNT_BTN_WARNING}
                           >
                             <PauseCircle className="w-3.5 h-3.5" />
                             <span>Contain Agent</span>
@@ -1446,7 +1530,7 @@ export function SecurityCenterView({
                             type="button"
                             disabled={busyId === alert.id}
                             onClick={() => handleAlertUpdate(alert.id, 'acknowledged')}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md"
+                            className={SNT_BTN_SECONDARY}
                           >
                             <Eye className="w-3.5 h-3.5" />
                             <span>Acknowledge</span>
@@ -1457,7 +1541,7 @@ export function SecurityCenterView({
                             type="button"
                             disabled={busyId === alert.id}
                             onClick={() => handleAlertUpdate(alert.id, 'resolved')}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 border border-emerald-500/30 rounded-md"
+                            className={SNT_BTN_NOMINAL}
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             <span>Resolve</span>
@@ -1466,16 +1550,20 @@ export function SecurityCenterView({
                       </div>
                     </div>
 
-                    <div className="border-t border-slate-800/70 pt-3 grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]">
+                    <div className="border-t border-[var(--snt-border)] pt-3 grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]">
                       <div>
-                        <span className="text-slate-500 block mb-0.5">Forensic Evidence</span>
-                        <p className="font-mono text-slate-300 break-words">
+                        <span className="text-[var(--snt-text-muted)] block mb-0.5">
+                          Forensic Evidence
+                        </span>
+                        <p className="font-mono text-[var(--snt-text-secondary)] break-words">
                           {alert.evidence || alert.eventId}
                         </p>
                       </div>
                       <div>
-                        <span className="text-slate-500 block mb-0.5">Recommended Response</span>
-                        <p className="text-cyan-300/90">{alert.recommendedResponse}</p>
+                        <span className="text-[var(--snt-text-muted)] block mb-0.5">
+                          Recommended Response
+                        </span>
+                        <p className="text-[var(--snt-text-primary)]">{alert.recommendedResponse}</p>
                       </div>
                     </div>
                   </article>
@@ -1498,39 +1586,39 @@ export function SecurityCenterView({
               description="Responses executed manually from recommendations, incident triage, or controlled auto-containment appear here with full rollback controls."
             />
           ) : (
-            <div className="divide-y divide-slate-800/70 text-xs">
+            <div className="divide-y divide-[var(--snt-border)] text-xs">
               {intelligenceResponses.map((rsp) => (
                 <div key={rsp.id} className="p-4 lg:px-5 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-mono font-semibold text-slate-100">
+                      <span className="font-mono font-semibold text-[var(--snt-text-primary)]">
                         {rsp.actionType}
                       </span>
-                      <span className="text-slate-600" aria-hidden="true">·</span>
-                      <span className="text-slate-200">{rsp.targetName}</span>
-                      <span className="text-slate-600" aria-hidden="true">·</span>
+                      <span className="text-[var(--snt-text-muted)]" aria-hidden="true">·</span>
+                      <span className="text-[var(--snt-text-primary)]">{rsp.targetName}</span>
+                      <span className="text-[var(--snt-text-muted)]" aria-hidden="true">·</span>
                       <span
                         className={`font-mono uppercase ${
                           rsp.status === 'executed'
-                            ? 'text-emerald-300'
+                            ? 'text-[var(--snt-ok-text)]'
                             : rsp.status === 'pending_approval'
-                              ? 'text-amber-300'
+                              ? 'text-[var(--snt-warn-text)]'
                               : rsp.status === 'rolled_back'
-                                ? 'text-cyan-300'
-                                : 'text-red-300'
+                                ? 'text-[var(--snt-text-secondary)]'
+                                : 'text-[var(--snt-crit-text)]'
                         }`}
                       >
                         {rsp.status}
                       </span>
                     </div>
-                    <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                    <span className="font-mono text-[11px] text-[var(--snt-text-muted)] tabular-nums">
                       {rsp.triggerSource} ({rsp.policyModeAtRequest}) ·{' '}
                       {formatRelativeTime(rsp.updatedAtMs)}
                     </span>
                   </div>
 
-                  <p className="text-slate-300">{rsp.outcomeDetail}</p>
-                  <p className="font-mono text-[11px] text-slate-500">
+                  <p className="text-[var(--snt-text-secondary)]">{rsp.outcomeDetail}</p>
+                  <p className="font-mono text-[11px] text-[var(--snt-text-muted)]">
                     Actor: {rsp.requestedByEmail} · Reason: {rsp.reason} · {rsp.rollbackGuidance}
                   </p>
 
@@ -1541,16 +1629,16 @@ export function SecurityCenterView({
                           type="button"
                           disabled={!isAdmin || busyId === rsp.id}
                           onClick={() => handleApproveQueuedResponse(rsp.id, 'approved')}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-200 border border-emerald-500/40 rounded disabled:opacity-40"
+                          className={SNT_BTN_NOMINAL}
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Approve & Execute</span>
+                          <span>Approve &amp; Execute</span>
                         </button>
                         <button
                           type="button"
                           disabled={!isAdmin || busyId === rsp.id}
                           onClick={() => handleApproveQueuedResponse(rsp.id, 'rejected')}
-                          className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded disabled:opacity-40"
+                          className={SNT_BTN_SECONDARY}
                         >
                           Reject
                         </button>
@@ -1566,13 +1654,13 @@ export function SecurityCenterView({
                             setRollbackReasonById((prev) => ({ ...prev, [rsp.id]: e.target.value }))
                           }
                           placeholder="Rollback reason..."
-                          className="px-2.5 py-1 bg-[#070B14] border border-slate-700 rounded text-slate-200 w-48"
+                          className={`${SNT_INPUT_CLASS} !w-48`}
                         />
                         <button
                           type="button"
                           disabled={!canOperate || busyId === rsp.id}
                           onClick={() => handleRollback(rsp.id)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 rounded disabled:opacity-40"
+                          className={SNT_BTN_WARNING}
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
                           <span>Rollback Action</span>
@@ -1584,7 +1672,7 @@ export function SecurityCenterView({
                       <button
                         type="button"
                         onClick={() => setInspectIncidentId(rsp.incidentId!)}
-                        className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded"
+                        className={SNT_BTN_SECONDARY}
                       >
                         Inspect Incident
                       </button>

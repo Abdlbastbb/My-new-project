@@ -94,22 +94,49 @@ Every compliant PEP MUST fail closed in the following order **before** performin
    - Verify `actionCategory`, `toolName`, and `targetResource` match the actual resource operation about to run (`403 CAPABILITY_SCOPE_MISMATCH`).
    - Recompute `SHA-256(canonicalJson({ orgId: claims.orgId, agentId: claims.agentId, audience: claims.aud, actionCategory, toolName, targetResource, operationParams }))` from the **actual parsed request payload at the resource**, not from caller claims. Require constant-time equality with `claims.operationParamsDigest` (`403 CAPABILITY_PARAMS_MISMATCH`).
    - Enforce any resource-local invariants (for example, confined POSIX path checks on file exports -> `403 PATH_TRAVERSAL_BLOCKED`).
-5. **Single-Use Atomic Consumption (`consume: true`)**:
+5. **Revocation & Single-Use Atomic Consumption (`consume: true`)**:
    - Call `POST /api/v1/gateway/verify-capability` (using `x-sentinel-service-key` or agent/operator auth) with `{ capabilityToken, expectedAudience, expectedActionCategory, expectedToolName, expectedTargetResource, expectedOperationParams, consume: true }`.
+   - Gateway checks individual `jti` revocation (`POST /api/v1/gateway/capabilities/:jti/revoke` or cancelled `EXECUTING` run -> `401 CAPABILITY_REVOKED`) **before** checking or claiming single-use consumption.
    - Gateway confirms execution is `EXECUTING`, agent is still `ACTIVE`, and claims `jti` atomically inside `CapabilityConsumptionStore`.
    - Second presentation of the same `jti` fails with `409 CAPABILITY_REPLAY_DETECTED` and generates an immediate security intelligence correlation alert.
-   - Unavailable claim store fails closed with `503 CAPABILITY_STORAGE_UNAVAILABLE`.
-6. **Execute Resource Operation & Complete Gateway Record**: Perform side effect only after step 5 returns HTTP `200`, then notify `/api/v1/gateway/executions/:executionId/complete` to compute `resultDigest` and commit canonical `v2` audit evidence.
+   - Unavailable claim or revocation store fails closed with `503 CAPABILITY_STORAGE_UNAVAILABLE`.
+6. **Execute Resource Operation & Complete Gateway Record**: Perform side effect only after step 5 returns HTTP `200`, then notify `/api/v1/gateway/executions/:executionId/complete` to compute `resultDigest` and commit canonical `v2` audit evidence and `AuditAnchorProvider` receipts.
 
 ---
 
-## 6. Reference Error Catalog
+## 6. Lifecycle Control, Revocation & Evidence Verification APIs
+
+| Endpoint | Method | Role / Auth | Purpose |
+| :--- | :--- | :--- | :--- |
+| `/api/v1/gateway/capabilities/:jti/revoke` | `POST` | Operator/Admin or Issuing Agent | Revokes an individual capability `jti` immediately (`AtomicFileCapabilityConsumptionStore` + execution record sync). |
+| `/api/v1/gateway/revocations` | `GET` | Viewer+, Service Identity, or Agent (self-scoped) | Lists active capability `jti` revocations for auditability and local PEP verification awareness. |
+| `/api/v1/gateway/executions/:executionId/cancel` | `POST` | Operator/Admin or Owning Agent | Cancels `REQUESTED`, `APPROVAL_REQUIRED`, `APPROVED`, or `EXECUTING` executions; cancelling `EXECUTING` atomically revokes `capabilityJti` before committing state. |
+| `/api/v1/audit/evidence/:executionId` | `GET` | Viewer+, Service Identity, or Agent (self-scoped) | Exports verifiable evidence bundle (`requestDigest`, `operationParamsDigest`, `resultDigest`, signing `kid`, revocation status, audit chain digests, `anchorReceipt`). |
+| `/api/v1/audit/evidence/verify` | `POST` | Viewer+ | Cryptographically verifies an exported evidence bundle or `executionId` (digests, JWKS signing key status, audit chain/HMAC, and `AuditAnchorProvider` receipt). |
+| `/api/v1/infrastructure/status` | `GET` | Viewer+ | Reports `CryptographicKeyProvider` hardware/attestation readiness and distributed deployment boundaries across subsystems. |
+
+---
+
+## 7. Express Middleware & Reference Protected Resource Services
+
+SENTINEL provides a production-structured Express middleware (`createExpressPepMiddleware` in `src/sdk/enforcementAdapters.ts`) plus composable resource guards:
+- **REST API Enforcement**: `createExpressPepMiddleware` validates `x-sentinel-capability`, verifies Ed25519 JWKS signatures + canonical argument digests derived from the live HTTP request (`extractOperation`), and enforces single-use consumption via `snt_srv_*` before calling `next()`.
+- **Database Operations**: `createDatabaseOperationGuard` enforces query type allowlists (`SELECT` / `UPDATE` / `DELETE`), row limits, table/DB bindings, and transactional rollback on failure.
+- **Confined File Exports**: `createFileExportGuard` enforces POSIX `fs.realpathSync` + `path.resolve` jail containment so `..` traversal or symlink escapes fail with `403 PATH_TRAVERSAL_BLOCKED` and zero disk writes on denial.
+- **Financial / Administrative Transactions**: `createFinancialTransactionGuard` enforces amount ceilings, account bindings, and atomic rollback on error.
+
+See `server/pep/referencePepService.ts` for a runnable reference Express application binding all four adapters behind SOEP-1.0.
+
+---
+
+## 8. Reference Error Catalog
 
 | Code | HTTP | Meaning |
 | :--- | :--- | :--- |
 | `MISSING_CAPABILITY_TOKEN` | `401` | No `x-sentinel-capability` header supplied. |
 | `INVALID_CAPABILITY_SIGNATURE` | `401` | Ed25519 signature failed or token malformed. |
 | `CAPABILITY_KEY_REVOKED` | `401` | Signing key `kid` has been revoked. |
+| `CAPABILITY_REVOKED` | `401` | Individual capability `jti` was explicitly revoked or its `EXECUTING` run was cancelled. |
 | `CAPABILITY_EXPIRED` | `401` | Capability token expired before verification. |
 | `CAPABILITY_AUDIENCE_MISMATCH` | `403` | Token `aud` does not match target protected service. |
 | `CAPABILITY_SCOPE_MISMATCH` | `403` | `actionCategory`, `toolName`, or `targetResource` mismatch. |
@@ -118,12 +145,15 @@ Every compliant PEP MUST fail closed in the following order **before** performin
 | `SERVICE_IDENTITY_REVOKED` | `401` | Downstream PEP service credential paused or revoked. |
 | `SERVICE_AUDIENCE_DENIED` | `403` | Service credential lacks permission for the token audience. |
 | `CAPABILITY_REPLAY_DETECTED` | `409` | Single-use `jti` already consumed. |
-| `CAPABILITY_STORAGE_UNAVAILABLE` | `503` | Atomic claim store unavailable; rejected fail-closed. |
+| `CAPABILITY_STORAGE_UNAVAILABLE` | `503` | Atomic claim or revocation store unavailable; rejected fail-closed. |
+| `KMS_NOT_CONFIGURED` / `HSM_NOT_CONFIGURED` | `503` | External KMS/HSM provider mode selected without live provider credentials; fails closed with no software fallback. |
 
 ---
 
-## 7. Security Guarantees & Honest Boundaries
+## 9. Security Guarantees & Honest Architectural Boundaries
 
-- **Enforced Guarantee**: Downstream services running an SOEP-1.0 PEP verify Ed25519 signatures, exact operation parameter digests, audience isolation, monotonic delegation bounds, and single-use JTI replay protection fail-closed before executing side effects.
-- **Direct-Access Boundary**: If a target database, ledger, or bucket accepts unauthenticated or direct static credentials without passing through an SOEP-1.0 PEP, SENTINEL cannot intercept out-of-band syscalls or sockets. Production deployments must restrict target resources (via VPC firewall rules, mTLS, or short-lived IAM roles) so only the PEP can access the underlying store.
-- **Single-Host Replay Store Notice**: The default `AtomicFileCapabilityConsumptionStore` guarantees atomic single-use JTI locking across concurrent requests and restarts on a single host or shared POSIX filesystem (`O_CREAT | O_EXCL` + `fsyncSync`). Multi-region/multi-node horizontal replicas MUST plug a shared distributed backend (PostgreSQL `UNIQUE` constraint or Redis `SET NX PX`) into `CapabilityConsumptionStore`.
+- **Enforced Guarantee**: Downstream services running an SOEP-1.0 PEP verify Ed25519 signatures, exact operation parameter digests, audience isolation, individual `jti` revocation, monotonic delegation bounds, and single-use replay protection fail-closed before executing side effects.
+- **Direct-Access Bypass Threat & Mandatory Network Controls**: SENTINEL is an application-layer and protocol-layer enforcement control plane. If a target database, filesystem directory, or payment API remains directly reachable to an agent with static credentials or permissive VPC security groups, that agent could bypass the PEP out of band. Production deployments MUST place the protected store inside a private network boundary where only the PEP workload identity (via VPC firewall rules, mTLS, or short-lived IAM role assumption) holds downstream credentials.
+- **Key Provider Readiness**: `LocalEd25519KeyProvider` runs software Ed25519 in host memory (`hardwareBacked: false`). Selecting `SENTINEL_KEY_PROVIDER_MODE=cloud_kms` or `hsm` without configuring an external adapter fails closed (`503 KMS_NOT_CONFIGURED` / `HSM_NOT_CONFIGURED`) rather than silently downgrading to local software keys.
+- **Single-Host vs Distributed Scope**: `AtomicFileCapabilityConsumptionStore`, `LocalSingleNodeCoordinator`, and `LocalAuditAnchorProvider` provide atomic single-host durability (`O_CREAT | O_EXCL` + `fsyncSync`, HMAC-SHA256 hash chain receipts) with `distributedSafeAcrossNodes: false` and `immutableWormBacked: false`. Multi-node horizontal scale and external legal WORM retention require plugging distributed `CapabilityConsumptionStore`, `DistributedCoordinator`, and WORM `AuditAnchorProvider` implementations.
+

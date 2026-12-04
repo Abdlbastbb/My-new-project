@@ -12,7 +12,18 @@ import {
 import type { NavSectionId } from '../lib/navigation';
 import type { MemberRole } from '../lib/sentinelEngine';
 import { useSentinel } from '../lib/sentinelStore';
-import { PageHeader, SegmentedTabs, SurfacePanel } from './SentinelPrimitives';
+import {
+  CopyableCode,
+  InlineNotice,
+  PageHeader,
+  SNT_BTN_CRITICAL,
+  SNT_BTN_PRIMARY,
+  SNT_BTN_SECONDARY,
+  SNT_INPUT_CLASS,
+  SNT_SELECT_CLASS,
+  SegmentedTabs,
+  SurfacePanel,
+} from './SentinelPrimitives';
 
 type OrgTab = 'org' | 'session';
 type TeamTab = 'directory' | 'rbac';
@@ -192,44 +203,46 @@ export function SettingsView({
                 className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end"
               >
                 <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">Full Name</label>
+                  <label className="block text-[11px] text-[var(--snt-text-secondary)] mb-1">
+                    Full Name
+                  </label>
                   <input
                     type="text"
                     required
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
                     placeholder="e.g. Jordan Taylor"
-                    className="w-full px-3 py-2 text-xs bg-[#070B14] border border-slate-800 rounded-md text-slate-100"
+                    className={SNT_INPUT_CLASS}
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">Work Email</label>
+                  <label className="block text-[11px] text-[var(--snt-text-secondary)] mb-1">
+                    Work Email
+                  </label>
                   <input
                     type="email"
                     required
                     value={newEmail}
                     onChange={(e) => setNewEmail(e.target.value)}
                     placeholder="jordan@company.io"
-                    className="w-full px-3 py-2 text-xs bg-[#070B14] border border-slate-800 rounded-md text-slate-100"
+                    className={SNT_INPUT_CLASS}
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">Assigned Role</label>
+                  <label className="block text-[11px] text-[var(--snt-text-secondary)] mb-1">
+                    Assigned Role
+                  </label>
                   <select
                     value={newRole}
                     onChange={(e) => setNewRole(e.target.value as MemberRole)}
-                    className="w-full px-3 py-2 text-xs bg-[#070B14] border border-slate-800 rounded-md text-slate-100"
+                    className={`${SNT_SELECT_CLASS} w-full`}
                   >
                     <option value="admin">admin</option>
                     <option value="operator">operator</option>
                     <option value="viewer">viewer</option>
                   </select>
                 </div>
-                <button
-                  type="submit"
-                  disabled={addingMember}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-md"
-                >
+                <button type="submit" disabled={addingMember} className={SNT_BTN_PRIMARY}>
                   <UserPlus className="w-3.5 h-3.5" />
                   <span>{addingMember ? 'Adding...' : 'Add Member'}</span>
                 </button>
@@ -241,18 +254,22 @@ export function SettingsView({
               description="Role changes take effect immediately and are recorded in the hash-chained audit trail."
               padded={false}
             >
-              <div className="md:hidden divide-y divide-slate-800/70">
+              <div className="md:hidden divide-y divide-[var(--snt-border)]">
                 {workspace.members.map((m) => (
                   <div key={m.uid} className="p-4 space-y-2.5 text-xs">
                     <div>
-                      <p className="font-medium text-slate-100">{m.displayName}</p>
-                      <p className="font-mono text-[11px] text-slate-400">{m.email}</p>
+                      <p className="font-medium text-[var(--snt-text-primary)]">
+                        {m.displayName}
+                      </p>
+                      <p className="font-mono text-[11px] text-[var(--snt-text-muted)]">
+                        {m.email}
+                      </p>
                     </div>
                     <select
                       value={m.role}
                       onChange={(e) => updateOrgMemberRole(m.uid, e.target.value as MemberRole)}
                       aria-label={`Change role for ${m.displayName}`}
-                      className="w-full px-2.5 py-1.5 text-xs bg-[#070B14] border border-slate-800 rounded-md text-slate-200"
+                      className={`${SNT_SELECT_CLASS} w-full`}
                     >
                       <option value="admin">admin — Full control plane + credentials</option>
                       <option value="operator">operator — Approvals &amp; kill switch</option>
@@ -263,25 +280,31 @@ export function SettingsView({
               </div>
 
               <div className="hidden md:block overflow-x-auto">
-                <table className="w-full text-left text-xs">
+                <table className="w-full text-left text-xs border-collapse">
                   <thead>
-                    <tr className="border-b border-slate-800 text-slate-400 bg-[#0A0F1D]">
+                    <tr className="border-b border-[var(--snt-border)] text-[11px] text-[var(--snt-text-muted)] bg-[var(--snt-bg-table-head)]">
                       <th className="py-3 px-4 font-medium">Name</th>
                       <th className="py-3 px-4 font-medium">Email</th>
                       <th className="py-3 px-4 font-medium">Assigned Role</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800/70">
+                  <tbody className="divide-y divide-[var(--snt-border)]">
                     {workspace.members.map((m) => (
-                      <tr key={m.uid}>
-                        <td className="py-3 px-4 font-medium text-slate-100">{m.displayName}</td>
-                        <td className="py-3 px-4 font-mono text-slate-300">{m.email}</td>
+                      <tr key={m.uid} className="hover:bg-[var(--snt-bg-hover)]">
+                        <td className="py-3 px-4 font-medium text-[var(--snt-text-primary)]">
+                          {m.displayName}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-[var(--snt-text-secondary)]">
+                          {m.email}
+                        </td>
                         <td className="py-3 px-4">
                           <select
                             value={m.role}
-                            onChange={(e) => updateOrgMemberRole(m.uid, e.target.value as MemberRole)}
+                            onChange={(e) =>
+                              updateOrgMemberRole(m.uid, e.target.value as MemberRole)
+                            }
                             aria-label={`Change role for ${m.displayName}`}
-                            className="px-2.5 py-1.5 text-xs bg-[#070B14] border border-slate-800 rounded-md text-slate-200"
+                            className={SNT_SELECT_CLASS}
                           >
                             <option value="admin">admin — Full control plane + credentials</option>
                             <option value="operator">operator — Approvals &amp; kill switch</option>
@@ -303,24 +326,36 @@ export function SettingsView({
             description="Authorization checks are verified server-side per tenant membership before state mutations or key issuance."
             padded={false}
           >
-            <div className="md:hidden divide-y divide-slate-800/70">
+            <div className="md:hidden divide-y divide-[var(--snt-border)]">
               {RBAC_MATRIX.map((row) => (
                 <div key={row.capability} className="p-4 space-y-2 text-xs">
-                  <p className="font-medium text-slate-100">{row.capability}</p>
+                  <p className="font-medium text-[var(--snt-text-primary)]">{row.capability}</p>
                   <div className="grid grid-cols-3 gap-2 text-[11px] font-mono">
                     <div>
-                      <span className="text-slate-500 block">admin</span>
-                      <span className="text-emerald-400">{row.admin}</span>
+                      <span className="text-[var(--snt-text-muted)] block">admin</span>
+                      <span className="text-[var(--snt-ok-text)]">{row.admin}</span>
                     </div>
                     <div>
-                      <span className="text-slate-500 block">operator</span>
-                      <span className={row.operator.startsWith('Allowed') ? 'text-emerald-400' : 'text-red-400'}>
+                      <span className="text-[var(--snt-text-muted)] block">operator</span>
+                      <span
+                        className={
+                          row.operator.startsWith('Allowed')
+                            ? 'text-[var(--snt-ok-text)]'
+                            : 'text-[var(--snt-crit-text)]'
+                        }
+                      >
                         {row.operator}
                       </span>
                     </div>
                     <div>
-                      <span className="text-slate-500 block">viewer</span>
-                      <span className={row.viewer.startsWith('Allowed') ? 'text-cyan-300' : 'text-red-400'}>
+                      <span className="text-[var(--snt-text-muted)] block">viewer</span>
+                      <span
+                        className={
+                          row.viewer.startsWith('Allowed')
+                            ? 'text-[var(--snt-text-primary)]'
+                            : 'text-[var(--snt-crit-text)]'
+                        }
+                      >
                         {row.viewer}
                       </span>
                     </div>
@@ -330,30 +365,36 @@ export function SettingsView({
             </div>
 
             <div className="hidden md:block overflow-x-auto">
-              <table className="w-full text-left text-xs">
+              <table className="w-full text-left text-xs border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-800 text-slate-400 bg-[#0A0F1D]">
+                  <tr className="border-b border-[var(--snt-border)] text-[11px] text-[var(--snt-text-muted)] bg-[var(--snt-bg-table-head)]">
                     <th className="py-3 px-4 font-medium">Control Plane Capability</th>
                     <th className="py-3 px-4 font-medium">admin</th>
                     <th className="py-3 px-4 font-medium">operator</th>
                     <th className="py-3 px-4 font-medium">viewer</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/70">
+                <tbody className="divide-y divide-[var(--snt-border)]">
                   {RBAC_MATRIX.map((row) => (
-                    <tr key={row.capability}>
-                      <td className="py-3 px-4 text-slate-200">{row.capability}</td>
-                      <td className="py-3 px-4 font-mono text-emerald-400">{row.admin}</td>
+                    <tr key={row.capability} className="hover:bg-[var(--snt-bg-hover)]">
+                      <td className="py-3 px-4 text-[var(--snt-text-primary)]">
+                        {row.capability}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-[var(--snt-ok-text)]">{row.admin}</td>
                       <td
                         className={`py-3 px-4 font-mono ${
-                          row.operator.startsWith('Allowed') ? 'text-emerald-400' : 'text-red-400'
+                          row.operator.startsWith('Allowed')
+                            ? 'text-[var(--snt-ok-text)]'
+                            : 'text-[var(--snt-crit-text)]'
                         }`}
                       >
                         {row.operator}
                       </td>
                       <td
                         className={`py-3 px-4 font-mono ${
-                          row.viewer.startsWith('Allowed') ? 'text-cyan-300' : 'text-red-400'
+                          row.viewer.startsWith('Allowed')
+                            ? 'text-[var(--snt-text-primary)]'
+                            : 'text-[var(--snt-crit-text)]'
                         }`}
                       >
                         {row.viewer}
@@ -391,41 +432,46 @@ export function SettingsView({
         <div className="max-w-2xl">
           <SurfacePanel
             title="Authenticated Principal & Tenant Isolation Context"
-            headerRight={<UserCheck className="w-4 h-4 text-blue-400" />}
+            headerRight={
+              <UserCheck className="w-4 h-4 text-[var(--snt-text-muted)]" aria-hidden="true" />
+            }
           >
             <div className="space-y-4">
               <div>
-                <p className="text-sm font-semibold text-white">
+                <p className="text-sm font-semibold text-[var(--snt-text-primary)]">
                   {mode === 'demo' ? 'Demo Security Admin' : user?.displayName || 'Administrator'}
                 </p>
-                <p className="text-xs font-mono text-slate-400 mt-0.5">
-                  {mode === 'demo' ? 'secops@northstar-demo.io' : user?.email || 'Authenticated User'}
+                <p className="text-xs font-mono text-[var(--snt-text-muted)] mt-0.5">
+                  {mode === 'demo'
+                    ? 'secops@northstar-demo.io'
+                    : user?.email || 'Authenticated User'}
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-slate-800/80 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-[var(--snt-border)] text-xs">
                 <div>
-                  <span className="text-slate-500">Auth Mode</span>
-                  <p className="font-mono text-slate-200 mt-0.5 uppercase">{mode}</p>
-                </div>
-                <div>
-                  <span className="text-slate-500">Organization Role</span>
-                  <p className="font-mono text-cyan-300 mt-0.5 uppercase">{userRole}</p>
-                </div>
-                <div className="sm:col-span-2">
-                  <span className="text-slate-500">Principal / User ID</span>
-                  <p className="font-mono text-slate-300 mt-0.5 break-all">
-                    {mode === 'demo' ? 'demo_admin_uid' : user?.uid || 'unknown'}
+                  <span className="text-[var(--snt-text-muted)]">Auth Mode</span>
+                  <p className="font-mono text-[var(--snt-text-primary)] mt-0.5 uppercase">
+                    {mode}
                   </p>
+                </div>
+                <div>
+                  <span className="text-[var(--snt-text-muted)]">Organization Role</span>
+                  <p className="font-mono text-[var(--snt-text-primary)] mt-0.5 uppercase">
+                    {userRole}
+                  </p>
+                </div>
+                <div className="sm:col-span-2 space-y-1">
+                  <span className="text-[var(--snt-text-muted)] block">Principal / User ID</span>
+                  <CopyableCode
+                    value={mode === 'demo' ? 'demo_admin_uid' : user?.uid || 'unknown'}
+                    label="Copy principal user ID"
+                  />
                 </div>
               </div>
 
               <div className="pt-2">
-                <button
-                  type="button"
-                  onClick={logout}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-red-600/20 hover:bg-red-600/30 border border-red-500/40 text-red-300 rounded-md"
-                >
+                <button type="button" onClick={logout} className={SNT_BTN_CRITICAL}>
                   <LogOut className="w-3.5 h-3.5" />
                   <span>{mode === 'demo' ? 'Exit Demo Mode' : 'Sign Out'}</span>
                 </button>
@@ -439,36 +485,35 @@ export function SettingsView({
         <div className="space-y-6 max-w-4xl">
           <SurfacePanel
             title="Organization Governance Configuration"
-            headerRight={<Building2 className="w-4 h-4 text-blue-400" />}
+            headerRight={
+              <Building2 className="w-4 h-4 text-[var(--snt-text-muted)]" aria-hidden="true" />
+            }
           >
             <form onSubmit={handleSaveOrg} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  <label className="block text-xs font-medium text-[var(--snt-text-secondary)] mb-1.5">
                     Organization Name
                   </label>
                   <input
                     type="text"
                     value={orgName}
                     onChange={(e) => setOrgName(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-[#070B14] border border-slate-800 rounded-md text-slate-100 focus:outline-none focus:border-blue-500"
+                    className={SNT_INPUT_CLASS}
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  <label className="block text-xs font-medium text-[var(--snt-text-secondary)] mb-1.5">
                     Tenant Identifier
                   </label>
-                  <input
-                    type="text"
-                    readOnly
-                    value={workspace.organization.id}
-                    className="w-full px-3 py-2 text-xs font-mono bg-[#070B14] border border-slate-800 rounded-md text-slate-400"
-                  />
+                  <div className="px-3 py-2 text-xs font-mono bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-md flex items-center justify-between">
+                    <CopyableCode value={workspace.organization.id} label="Copy tenant identifier" />
+                  </div>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  <label className="block text-xs font-medium text-[var(--snt-text-secondary)] mb-1.5">
                     Monthly Estimated Spend Cap (USD)
                   </label>
                   <input
@@ -476,12 +521,12 @@ export function SettingsView({
                     min="50"
                     value={monthlyBudgetUsd}
                     onChange={(e) => setMonthlyBudgetUsd(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-[#070B14] border border-slate-800 rounded-md text-slate-100 focus:outline-none focus:border-blue-500"
+                    className={SNT_INPUT_CLASS}
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  <label className="block text-xs font-medium text-[var(--snt-text-secondary)] mb-1.5">
                     Ingestion Rate Limit (Events / Min / Agent)
                   </label>
                   <input
@@ -490,12 +535,12 @@ export function SettingsView({
                     max="5000"
                     value={rateLimitPerMinute}
                     onChange={(e) => setRateLimitPerMinute(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-[#070B14] border border-slate-800 rounded-md text-slate-100 focus:outline-none focus:border-blue-500"
+                    className={SNT_INPUT_CLASS}
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  <label className="block text-xs font-medium text-[var(--snt-text-secondary)] mb-1.5">
                     Default Approval TTL (Minutes)
                   </label>
                   <input
@@ -504,12 +549,12 @@ export function SettingsView({
                     max="1440"
                     value={approvalTtlMinutes}
                     onChange={(e) => setApprovalTtlMinutes(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-[#070B14] border border-slate-800 rounded-md text-slate-100 focus:outline-none focus:border-blue-500"
+                    className={SNT_INPUT_CLASS}
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  <label className="block text-xs font-medium text-[var(--snt-text-secondary)] mb-1.5">
                     Data Retention Window (Days, 1–3650)
                   </label>
                   <input
@@ -518,24 +563,24 @@ export function SettingsView({
                     max="3650"
                     value={retentionDays}
                     onChange={(e) => setRetentionDays(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-[#070B14] border border-slate-800 rounded-md text-slate-100 focus:outline-none focus:border-blue-500"
+                    className={SNT_INPUT_CLASS}
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  <label className="block text-xs font-medium text-[var(--snt-text-secondary)] mb-1.5">
                     Active SaaS Plan Tier
                   </label>
-                  <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs font-mono bg-[#070B14] border border-slate-800 rounded-md text-cyan-300">
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs font-mono bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-md text-[var(--snt-text-primary)]">
                     <span className="inline-flex items-center gap-2">
-                      <CreditCard className="w-3.5 h-3.5" />
+                      <CreditCard className="w-3.5 h-3.5 text-[var(--snt-text-muted)]" />
                       <span>{workspace.organization.plan}</span>
                     </span>
                     {onNavigate && (
                       <button
                         type="button"
                         onClick={() => onNavigate('billing-overview')}
-                        className="font-sans text-blue-400 hover:text-blue-300 font-medium"
+                        className="font-sans text-[var(--snt-text-primary)] underline underline-offset-2 font-medium cursor-pointer"
                       >
                         Manage Billing
                       </button>
@@ -544,14 +589,14 @@ export function SettingsView({
                 </div>
               </div>
 
-              {savedMsg && <p className="text-xs text-emerald-400">{savedMsg}</p>}
+              {savedMsg && (
+                <InlineNotice tone="success" onDismiss={() => setSavedMsg(null)}>
+                  {savedMsg}
+                </InlineNotice>
+              )}
 
               <div className="pt-2">
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="px-4 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-md transition-colors"
-                >
+                <button type="submit" disabled={saving} className={SNT_BTN_PRIMARY}>
                   {saving ? 'Saving Settings...' : 'Save Settings'}
                 </button>
               </div>
@@ -564,29 +609,32 @@ export function SettingsView({
               <button
                 type="button"
                 onClick={handleDownloadOrgArchive}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 rounded-md"
+                className={SNT_BTN_SECONDARY}
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Export Organization Archive (JSON)</span>
               </button>
             }
           >
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs text-slate-300">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs text-[var(--snt-text-secondary)]">
               <div className="space-y-1.5">
-                <p className="font-mono text-cyan-300 font-medium flex items-center gap-1.5">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                <p className="font-mono text-[var(--snt-text-primary)] font-medium flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[var(--snt-ok-text)]" />
                   <span>Collected &amp; Redacted Telemetry</span>
                 </p>
-                <p className="text-slate-400 leading-relaxed">
-                  Tool names, target resource identifiers, token counts, cost estimates, and redacted summaries (API keys, private keys, tokens, SSNs, and card PANs are automatically stripped server-side).
+                <p className="leading-relaxed">
+                  Tool names, target resource identifiers, token counts, cost estimates, and redacted
+                  summaries (API keys, private keys, tokens, SSNs, and card PANs are automatically
+                  stripped server-side).
                 </p>
               </div>
               <div className="space-y-1.5">
-                <p className="font-mono text-cyan-300 font-medium">
+                <p className="font-mono text-[var(--snt-text-primary)] font-medium">
                   Excluded Data &amp; Retention Export
                 </p>
-                <p className="text-slate-400 leading-relaxed">
-                  Full LLM prompt/completion bodies are not collected by the SDK. Organization JSON exports omit agent key hashes and honor the configured {retentionDays}-day window.
+                <p className="leading-relaxed">
+                  Full LLM prompt/completion bodies are not collected by the SDK. Organization JSON
+                  exports omit agent key hashes and honor the configured {retentionDays}-day window.
                 </p>
               </div>
             </div>
@@ -595,14 +643,11 @@ export function SettingsView({
           {mode === 'demo' && (
             <SurfacePanel title="Reset Demo Sandbox State">
               <div className="flex flex-wrap items-center justify-between gap-4">
-                <p className="text-xs text-slate-400">
-                  Restores seed agents, policies, alerts, and approval workflows inside the sandbox workspace.
+                <p className="text-xs text-[var(--snt-text-secondary)]">
+                  Restores seed agents, policies, alerts, and approval workflows inside the sandbox
+                  workspace.
                 </p>
-                <button
-                  type="button"
-                  onClick={resetDemoMode}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md"
-                >
+                <button type="button" onClick={resetDemoMode} className={SNT_BTN_SECONDARY}>
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>Reset Sandbox</span>
                 </button>

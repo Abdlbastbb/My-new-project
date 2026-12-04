@@ -1,30 +1,38 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
-  AlertTriangle,
-  Check,
-  CheckCircle2,
-  Copy,
+  Ban,
+  Cpu,
   KeyRound,
+  Layers,
   Lock,
   Play,
   RefreshCw,
   RotateCw,
   Server,
-  ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
 import type { NavSectionId } from '../lib/navigation';
 import {
   useSentinel,
   type CapabilityJwksSnapshot,
+  type InfrastructureStatusSnapshot,
   type LiveEnforcementVerificationReport,
+  type RevokedCapabilityEntry,
   type SanitizedServiceIdentity,
   type SoepManifestSnapshot,
 } from '../lib/sentinelStore';
 import {
+  ConfirmActionDialog,
+  CopyableCode,
   EmptyState,
+  InlineNotice,
   MetricTile,
   PageHeader,
+  SNT_BTN_CRITICAL,
+  SNT_BTN_PRIMARY,
+  SNT_BTN_SECONDARY,
+  SNT_INPUT_CLASS,
+  SNT_SELECT_CLASS,
   SurfacePanel,
 } from './SentinelPrimitives';
 
@@ -46,18 +54,30 @@ export function ResourceEnforcementView({
     rotateServiceIdentityKey,
     revokeServiceIdentity,
     runLiveEnforcementVerification,
+    refreshInfrastructureStatus,
+    refreshRevocations,
+    revokeCapabilityToken,
   } = useSentinel();
 
   const [manifest, setManifest] = useState<SoepManifestSnapshot | null>(null);
   const [jwks, setJwks] = useState<CapabilityJwksSnapshot | null>(null);
   const [services, setServices] = useState<SanitizedServiceIdentity[]>([]);
+  const [infraStatus, setInfraStatus] = useState<InfrastructureStatusSnapshot | null>(null);
+  const [revocations, setRevocations] = useState<RevokedCapabilityEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const [rotatingKey, setRotatingKey] = useState(false);
-  const [confirmRevokeKid, setConfirmRevokeKid] = useState<string | null>(null);
+  const [pendingRevokeKid, setPendingRevokeKid] = useState<string | null>(null);
   const [revokingKid, setRevokingKid] = useState<string | null>(null);
+
+  const [revokeJtiInput, setRevokeJtiInput] = useState('');
+  const [revokeJtiReason, setRevokeJtiReason] = useState('operator_capability_revoked');
+  const [pendingRevokeJti, setPendingRevokeJti] = useState<{ jti: string; reason: string } | null>(
+    null
+  );
+  const [revokingJti, setRevokingJti] = useState(false);
 
   // Create Service Identity Form
   const [svcName, setSvcName] = useState('');
@@ -70,12 +90,16 @@ export function ResourceEnforcementView({
     plaintextKey: string;
     audiences: string[];
   } | null>(null);
-  const [copiedSecret, setCopiedSecret] = useState(false);
   const [busyServiceId, setBusyServiceId] = useState<string | null>(null);
+  const [pendingRevokeService, setPendingRevokeService] = useState<SanitizedServiceIdentity | null>(
+    null
+  );
 
   // Live End-to-End Protected Resource Enforcement Verifier
   const eligibleAgents =
-    workspace?.agents.filter((a) => a.status === 'ACTIVE' && !a.keyRevoked && Boolean(agentPlaintextKeys[a.id])) ?? [];
+    workspace?.agents.filter(
+      (a) => a.status === 'ACTIVE' && !a.keyRevoked && Boolean(agentPlaintextKeys[a.id])
+    ) ?? [];
   const defaultAgentId =
     eligibleAgents.find((a) => a.id === 'agt_support_triage')?.id ||
     eligibleAgents[0]?.id ||
@@ -92,31 +116,80 @@ export function ResourceEnforcementView({
 
   const effectiveAgentId = probeAgentId || defaultAgentId;
   const isAdmin = userRole === 'admin';
+  const canOperate = userRole === 'admin' || userRole === 'operator';
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     setErrorBanner(null);
     try {
-      const [m, j, s] = await Promise.all([
+      const [m, j, s, infra, revs] = await Promise.all([
         fetchSoepManifest(),
         fetchCapabilityJwks(true),
         listServiceIdentities(),
+        refreshInfrastructureStatus().catch(() => null),
+        refreshRevocations().catch(() => []),
       ]);
       setManifest(m);
       setJwks(j);
       setServices(s);
+      setInfraStatus(infra);
+      setRevocations(revs);
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Unable to query SOEP control-plane state.');
+      setErrorBanner(
+        err instanceof Error ? err.message : 'Unable to query SOEP control-plane state.'
+      );
     } finally {
       setLoading(false);
     }
-  }, [fetchSoepManifest, fetchCapabilityJwks, listServiceIdentities]);
+  }, [
+    fetchSoepManifest,
+    fetchCapabilityJwks,
+    listServiceIdentities,
+    refreshInfrastructureStatus,
+    refreshRevocations,
+  ]);
 
   useEffect(() => {
     loadAll();
   }, [loadAll]);
 
   if (!workspace) return null;
+
+  const handleRevokeJtiRequest = (e: FormEvent) => {
+    e.preventDefault();
+    const targetJti = revokeJtiInput.trim();
+    if (!targetJti) {
+      setErrorBanner('Enter a capability JTI (e.g. cap_...) to revoke.');
+      return;
+    }
+    setErrorBanner(null);
+    setPendingRevokeJti({
+      jti: targetJti,
+      reason: revokeJtiReason.trim() || 'operator_capability_revoked',
+    });
+  };
+
+  const confirmRevokeJti = async () => {
+    if (!pendingRevokeJti) return;
+    setRevokingJti(true);
+    setErrorBanner(null);
+    setStatusMessage(null);
+    try {
+      const res = await revokeCapabilityToken(pendingRevokeJti.jti, pendingRevokeJti.reason);
+      setStatusMessage(
+        res.alreadyRevoked
+          ? `Capability ${pendingRevokeJti.jti} was already revoked.`
+          : `Revoked capability ${pendingRevokeJti.jti}. Downstream PEP verification will reject it with 401 CAPABILITY_REVOKED.`
+      );
+      setRevokeJtiInput('');
+      setPendingRevokeJti(null);
+      await loadAll();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Capability JTI revocation failed.');
+    } finally {
+      setRevokingJti(false);
+    }
+  };
 
   const handleRotateSigningKey = async () => {
     setRotatingKey(true);
@@ -135,13 +208,15 @@ export function ResourceEnforcementView({
     }
   };
 
-  const handleRevokeKid = async (kid: string) => {
+  const confirmRevokeKidAction = async () => {
+    if (!pendingRevokeKid) return;
+    const kid = pendingRevokeKid;
     setRevokingKid(kid);
     setErrorBanner(null);
     setStatusMessage(null);
     try {
       const res = await revokeCapabilitySigningKey(kid, 'operator_revoked_kid');
-      setConfirmRevokeKid(null);
+      setPendingRevokeKid(null);
       setStatusMessage(
         `Revoked Ed25519 key ${res.revokedKid}. Active signing key is now ${res.activeKid}.`
       );
@@ -205,7 +280,9 @@ export function ResourceEnforcementView({
         audiences: rotated.serviceIdentity.allowedAudiences,
       });
       setProbeServiceKey(rotated.plaintextServiceKey);
-      setStatusMessage(`Rotated service credential for "${svc.name}". Previous credential immediately invalidated.`);
+      setStatusMessage(
+        `Rotated service credential for "${svc.name}". Previous credential immediately invalidated.`
+      );
       await loadAll();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Service credential rotation failed.');
@@ -214,27 +291,22 @@ export function ResourceEnforcementView({
     }
   };
 
-  const handleRevokeService = async (svc: SanitizedServiceIdentity) => {
+  const confirmRevokeServiceAction = async () => {
+    if (!pendingRevokeService) return;
+    const svc = pendingRevokeService;
     setBusyServiceId(svc.id);
     setErrorBanner(null);
     try {
       await revokeServiceIdentity(svc.id);
-      setStatusMessage(`Revoked service identity "${svc.name}" (${svc.id}). Downstream calls will fail 401.`);
+      setPendingRevokeService(null);
+      setStatusMessage(
+        `Revoked service identity "${svc.name}" (${svc.id}). Downstream calls will fail 401.`
+      );
       await loadAll();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Service revocation failed.');
     } finally {
       setBusyServiceId(null);
-    }
-  };
-
-  const handleCopySecret = async (secret: string) => {
-    try {
-      await navigator.clipboard.writeText(secret);
-      setCopiedSecret(true);
-      setTimeout(() => setCopiedSecret(false), 2000);
-    } catch {
-      // Clipboard blocked in non-HTTPS contexts
     }
   };
 
@@ -271,12 +343,12 @@ export function ResourceEnforcementView({
         title="Resource Enforcement & Cryptographic Trust"
         description="Manage Ed25519 JWKS signing keys, audience-bound downstream PEP service identities, and run live single-use capability verification probes."
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={loadAll}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 rounded-md"
+              className={SNT_BTN_SECONDARY}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>Refresh Trust State</span>
@@ -284,7 +356,7 @@ export function ResourceEnforcementView({
             <button
               type="button"
               onClick={() => onNavigate('execution-history')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0D1322] border border-slate-700 hover:bg-slate-800 text-slate-200 rounded-md"
+              className={SNT_BTN_SECONDARY}
             >
               <span>Protected Executions</span>
             </button>
@@ -293,23 +365,15 @@ export function ResourceEnforcementView({
       />
 
       {errorBanner && (
-        <div
-          role="alert"
-          className="bg-red-950/40 border border-red-800/70 rounded-md px-4 py-3 text-xs text-red-200 flex items-center gap-2"
-        >
-          <ShieldAlert className="w-4 h-4 text-red-400 shrink-0" />
-          <span>{errorBanner}</span>
-        </div>
+        <InlineNotice tone="error" onDismiss={() => setErrorBanner(null)}>
+          {errorBanner}
+        </InlineNotice>
       )}
 
       {statusMessage && (
-        <div
-          role="status"
-          className="bg-emerald-950/35 border border-emerald-800/60 rounded-md px-4 py-3 text-xs text-emerald-200 flex items-center gap-2"
-        >
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>{statusMessage}</span>
-        </div>
+        <InlineNotice tone="success" onDismiss={() => setStatusMessage(null)}>
+          {statusMessage}
+        </InlineNotice>
       )}
 
       {/* Key Metrics */}
@@ -317,26 +381,30 @@ export function ResourceEnforcementView({
         <MetricTile
           label="Enforcement Protocol"
           value={manifest?.version || 'SOEP-1.0'}
-          hint={manifest ? `${manifest.cryptography.signingAlgorithm} · ${manifest.cryptography.tokenType}` : 'Loading manifest'}
-          tone="cyan"
+          hint={
+            manifest
+              ? `${manifest.cryptography.signingAlgorithm} · ${manifest.cryptography.tokenType}`
+              : 'Loading manifest'
+          }
+          tone="default"
         />
         <MetricTile
           label="Active Signing Key"
           value={jwks?.activeKid ? jwks.activeKid.slice(0, 16) : '—'}
           hint={`${activeKeyCount} active · ${verifyOnlyCount} verify-only`}
-          tone="emerald"
+          tone="nominal"
         />
         <MetricTile
           label="PEP Service Identities"
           value={activeServicesCount}
           hint={`${services.length} total registered verifiers`}
-          tone="blue"
+          tone="default"
         />
         <MetricTile
           label="Replay Claim Store"
           value={distributedSafe ? 'DISTRIBUTED' : 'SINGLE-HOST ATOMIC'}
           hint={manifest?.replayProtection.backend || 'atomic_file_claim_v1'}
-          tone={distributedSafe ? 'emerald' : 'amber'}
+          tone={distributedSafe ? 'nominal' : 'warning'}
         />
       </section>
 
@@ -350,7 +418,7 @@ export function ResourceEnforcementView({
               type="button"
               disabled={rotatingKey}
               onClick={handleRotateSigningKey}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-md"
+              className={`${SNT_BTN_PRIMARY} !py-1.5`}
             >
               <RotateCw className={`w-3.5 h-3.5 ${rotatingKey ? 'animate-spin' : ''}`} />
               <span>{rotatingKey ? 'Rotating...' : 'Rotate Ed25519 Key'}</span>
@@ -360,12 +428,15 @@ export function ResourceEnforcementView({
         padded={false}
       >
         {!jwks || jwks.keys.length === 0 ? (
-          <EmptyState title="No public keys loaded" description="Refresh trust state to inspect the active Ed25519 JWKS ring." />
+          <EmptyState
+            title="No public keys loaded"
+            description="Refresh trust state to inspect the active Ed25519 JWKS ring."
+          />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="border-b border-slate-800 text-[11px] text-slate-400 bg-[#0A0F1D]">
+                <tr className="border-b border-[var(--snt-border)] text-[11px] text-[var(--snt-text-muted)] bg-[var(--snt-bg-table-head)]">
                   <th className="py-2.5 px-4 font-medium">Key ID (kid)</th>
                   <th className="py-2.5 px-4 font-medium">Algorithm</th>
                   <th className="py-2.5 px-4 font-medium">Status</th>
@@ -374,60 +445,46 @@ export function ResourceEnforcementView({
                   <th className="py-2.5 px-4 font-medium text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/60">
+              <tbody className="divide-y divide-[var(--snt-border)]">
                 {jwks.keys.map((k) => {
                   const statusColor =
                     k.status === 'active'
-                      ? 'text-emerald-400'
+                      ? 'text-[var(--snt-ok-text)]'
                       : k.status === 'verify_only'
-                        ? 'text-cyan-300'
-                        : 'text-red-400';
+                        ? 'text-[var(--snt-text-primary)]'
+                        : 'text-[var(--snt-crit-text)]';
                   return (
-                    <tr key={k.kid} className="hover:bg-slate-800/20">
-                      <td className="py-2.5 px-4 font-mono text-slate-100 whitespace-nowrap">{k.kid}</td>
-                      <td className="py-2.5 px-4 font-mono text-slate-300 whitespace-nowrap">
+                    <tr
+                      key={k.kid}
+                      className="hover:bg-[var(--snt-bg-hover)] transition-colors"
+                    >
+                      <td className="py-2.5 px-4 font-mono text-[var(--snt-text-primary)] whitespace-nowrap">
+                        <CopyableCode value={k.kid} label={`Copy key ID ${k.kid}`} />
+                      </td>
+                      <td className="py-2.5 px-4 font-mono text-[var(--snt-text-secondary)] whitespace-nowrap">
                         {k.alg} ({k.crv})
                       </td>
                       <td className={`py-2.5 px-4 font-mono uppercase whitespace-nowrap ${statusColor}`}>
                         {k.status}
                       </td>
-                      <td className="py-2.5 px-4 font-mono text-[11px] text-slate-400 max-w-[240px] truncate">
+                      <td className="py-2.5 px-4 font-mono text-[11px] text-[var(--snt-text-muted)] max-w-[240px] truncate">
                         {k.x}
                       </td>
-                      <td className="py-2.5 px-4 font-mono text-[11px] text-slate-400 whitespace-nowrap tabular-nums">
+                      <td className="py-2.5 px-4 font-mono text-[11px] text-[var(--snt-text-muted)] whitespace-nowrap tabular-nums">
                         {new Date(k.createdAtMs).toISOString().replace('T', ' ').slice(0, 19)}
                       </td>
                       <td className="py-2.5 px-4 text-right whitespace-nowrap">
                         {isAdmin && k.status !== 'revoked' ? (
-                          confirmRevokeKid === k.kid ? (
-                            <div className="inline-flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                disabled={revokingKid === k.kid}
-                                onClick={() => handleRevokeKid(k.kid)}
-                                className="px-2.5 py-1 text-[11px] font-medium bg-red-600 hover:bg-red-500 text-white rounded"
-                              >
-                                {revokingKid === k.kid ? 'Revoking...' : 'Confirm Revoke'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmRevokeKid(null)}
-                                className="px-2 py-1 text-[11px] text-slate-400 hover:text-slate-200"
-                              >
-                                Cancel
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmRevokeKid(k.kid)}
-                              className="px-2.5 py-1 text-[11px] font-medium bg-slate-800 hover:bg-red-900/50 hover:text-red-200 text-slate-300 rounded"
-                            >
-                              Revoke Key
-                            </button>
-                          )
+                          <button
+                            type="button"
+                            disabled={revokingKid === k.kid}
+                            onClick={() => setPendingRevokeKid(k.kid)}
+                            className={`${SNT_BTN_CRITICAL} !px-2.5 !py-1 text-[11px]`}
+                          >
+                            Revoke Key
+                          </button>
                         ) : (
-                          <span className="font-mono text-[11px] text-slate-500">
+                          <span className="font-mono text-[11px] text-[var(--snt-text-muted)]">
                             {k.status === 'revoked' ? 'Revoked' : 'Read-only'}
                           </span>
                         )}
@@ -447,39 +504,45 @@ export function ResourceEnforcementView({
           <SurfacePanel
             title={`Protected Service Identities (${services.length})`}
             description="Downstream resource PEPs authenticate with audience-scoped snt_srv_* credentials instead of reusing agent keys."
-            headerRight={<Server className="w-4 h-4 text-blue-400" />}
+            headerRight={
+              <Server className="w-4 h-4 text-[var(--snt-text-muted)]" aria-hidden="true" />
+            }
           >
             <div className="space-y-4">
               {issuedSvcSecret && (
-                <div className="bg-[#070B14] border border-cyan-500/40 rounded-md p-3.5 space-y-2 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-cyan-300">
-                      One-Time Service Identity Credential — {issuedSvcSecret.name}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleCopySecret(issuedSvcSecret.plaintextKey)}
-                      className="inline-flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300"
-                    >
-                      {copiedSecret ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedSecret ? 'Copied' : 'Copy Secret'}</span>
-                    </button>
+                <InlineNotice
+                  tone="info"
+                  title={`One-Time Service Identity Credential — ${issuedSvcSecret.name}`}
+                  onDismiss={() => setIssuedSvcSecret(null)}
+                >
+                  <div className="space-y-1.5 pt-1">
+                    <div className="bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-sm px-2.5 py-1.5">
+                      <CopyableCode
+                        value={issuedSvcSecret.plaintextKey}
+                        label="Copy service identity secret"
+                      />
+                    </div>
+                    <p className="text-[11px] text-[var(--snt-text-muted)]">
+                      Allowed Audiences:{' '}
+                      <span className="font-mono text-[var(--snt-text-primary)]">
+                        {issuedSvcSecret.audiences.join(', ')}
+                      </span>{' '}
+                      · Loaded into the Live Verifier panel for immediate testing.
+                    </p>
                   </div>
-                  <p className="font-mono text-[11px] text-slate-100 break-all bg-slate-900/80 px-2.5 py-1.5 rounded">
-                    {issuedSvcSecret.plaintextKey}
-                  </p>
-                  <p className="text-[11px] text-slate-400">
-                    Allowed Audiences:{' '}
-                    <span className="font-mono text-slate-200">{issuedSvcSecret.audiences.join(', ')}</span> ·
-                    Loaded into the Live Verifier panel on the right for immediate testing.
-                  </p>
-                </div>
+                </InlineNotice>
               )}
 
               {isAdmin && (
-                <form onSubmit={handleCreateServiceIdentity} className="grid grid-cols-1 sm:grid-cols-12 gap-3 text-xs">
+                <form
+                  onSubmit={handleCreateServiceIdentity}
+                  className="grid grid-cols-1 sm:grid-cols-12 gap-3 text-xs"
+                >
                   <div className="sm:col-span-4">
-                    <label htmlFor="svc-name" className="block text-slate-400 mb-1">
+                    <label
+                      htmlFor="svc-name"
+                      className="block text-[var(--snt-text-secondary)] mb-1"
+                    >
                       Service Name
                     </label>
                     <input
@@ -489,11 +552,14 @@ export function ResourceEnforcementView({
                       value={svcName}
                       onChange={(e) => setSvcName(e.target.value)}
                       placeholder="Treasury Settlement PEP"
-                      className="w-full px-3 py-2 bg-[#070B14] border border-slate-700 rounded-md text-slate-100 placeholder:text-slate-600"
+                      className={SNT_INPUT_CLASS}
                     />
                   </div>
                   <div className="sm:col-span-5">
-                    <label htmlFor="svc-audiences" className="block text-slate-400 mb-1">
+                    <label
+                      htmlFor="svc-audiences"
+                      className="block text-[var(--snt-text-secondary)] mb-1"
+                    >
                       Allowed Audiences (comma-separated)
                     </label>
                     <input
@@ -502,14 +568,14 @@ export function ResourceEnforcementView({
                       required
                       value={svcAudiences}
                       onChange={(e) => setSvcAudiences(e.target.value)}
-                      className="w-full px-3 py-2 bg-[#070B14] border border-slate-700 rounded-md font-mono text-slate-100"
+                      className={`${SNT_INPUT_CLASS} font-mono`}
                     />
                   </div>
                   <div className="sm:col-span-3 flex items-end">
                     <button
                       type="submit"
                       disabled={creatingSvc}
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-md whitespace-nowrap"
+                      className={`${SNT_BTN_PRIMARY} w-full`}
                     >
                       <KeyRound className="w-3.5 h-3.5" />
                       <span>{creatingSvc ? 'Issuing...' : 'Create Service Key'}</span>
@@ -524,26 +590,33 @@ export function ResourceEnforcementView({
                   description="Create an audience-bound snt_srv_* identity to isolate downstream resource verification."
                 />
               ) : (
-                <div className="divide-y divide-slate-800/70 border border-slate-800/80 rounded-md overflow-hidden">
+                <div className="divide-y divide-[var(--snt-border)] border border-[var(--snt-border)] rounded-md overflow-hidden">
                   {services.map((svc) => (
                     <div
                       key={svc.id}
-                      className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs bg-[#0A0F1D]"
+                      className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs bg-[var(--snt-bg-inset)]"
                     >
                       <div className="space-y-0.5 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-medium text-slate-100">{svc.name}</span>
+                          <span className="font-medium text-[var(--snt-text-primary)]">
+                            {svc.name}
+                          </span>
                           <span
                             className={`font-mono text-[11px] uppercase ${
-                              svc.status === 'ACTIVE' ? 'text-emerald-400' : 'text-red-400'
+                              svc.status === 'ACTIVE'
+                                ? 'text-[var(--snt-ok-text)]'
+                                : 'text-[var(--snt-crit-text)]'
                             }`}
                           >
                             {svc.status}
                           </span>
                         </div>
-                        <p className="font-mono text-[11px] text-slate-400">
-                          {svc.id} · prefix={svc.keyPrefix}… · audiences=[{svc.allowedAudiences.join(', ')}]
-                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-[var(--snt-text-muted)]">
+                          <CopyableCode value={svc.id} label={`Copy service ID ${svc.id}`} />
+                          <span>
+                            · prefix={svc.keyPrefix}… · audiences=[{svc.allowedAudiences.join(', ')}]
+                          </span>
+                        </div>
                       </div>
                       {isAdmin && svc.status !== 'REVOKED' && (
                         <div className="flex items-center gap-2 shrink-0">
@@ -551,15 +624,15 @@ export function ResourceEnforcementView({
                             type="button"
                             disabled={busyServiceId === svc.id}
                             onClick={() => handleRotateServiceKey(svc)}
-                            className="px-2.5 py-1 text-[11px] font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 rounded"
+                            className={`${SNT_BTN_SECONDARY} !px-2.5 !py-1 text-[11px]`}
                           >
                             Rotate Key
                           </button>
                           <button
                             type="button"
                             disabled={busyServiceId === svc.id}
-                            onClick={() => handleRevokeService(svc)}
-                            className="px-2.5 py-1 text-[11px] font-medium bg-slate-800 hover:bg-red-900/50 hover:text-red-200 disabled:opacity-50 text-slate-300 rounded"
+                            onClick={() => setPendingRevokeService(svc)}
+                            className={`${SNT_BTN_CRITICAL} !px-2.5 !py-1 text-[11px]`}
                           >
                             Revoke
                           </button>
@@ -578,18 +651,23 @@ export function ResourceEnforcementView({
           <SurfacePanel
             title="Live SOEP Enforcement Verifier"
             description="Executes a real protected gateway lifecycle against /api/v1/gateway/*, tests argument tampering (403), single-use JTI claim (200), and replay rejection (409)."
-            headerRight={<Lock className="w-4 h-4 text-cyan-400" />}
+            headerRight={
+              <Lock className="w-4 h-4 text-[var(--snt-text-muted)]" aria-hidden="true" />
+            }
           >
             <form onSubmit={handleRunLiveProbe} className="space-y-3 text-xs">
               <div>
-                <label htmlFor="probe-agent" className="block text-slate-400 mb-1">
+                <label
+                  htmlFor="probe-agent"
+                  className="block text-[var(--snt-text-secondary)] mb-1"
+                >
                   Authorized Agent (Session Plaintext Key)
                 </label>
                 <select
                   id="probe-agent"
                   value={effectiveAgentId}
                   onChange={(e) => setProbeAgentId(e.target.value)}
-                  className="w-full px-3 py-2 bg-[#070B14] border border-slate-700 rounded-md text-slate-100"
+                  className={`${SNT_SELECT_CLASS} w-full`}
                 >
                   {workspace.agents.map((a) => (
                     <option key={a.id} value={a.id}>
@@ -602,7 +680,10 @@ export function ResourceEnforcementView({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label htmlFor="probe-audience" className="block text-slate-400 mb-1">
+                  <label
+                    htmlFor="probe-audience"
+                    className="block text-[var(--snt-text-secondary)] mb-1"
+                  >
                     Target Audience (aud)
                   </label>
                   <input
@@ -611,11 +692,14 @@ export function ResourceEnforcementView({
                     required
                     value={probeAudience}
                     onChange={(e) => setProbeAudience(e.target.value)}
-                    className="w-full px-3 py-2 bg-[#070B14] border border-slate-700 rounded-md font-mono text-slate-100"
+                    className={`${SNT_INPUT_CLASS} font-mono`}
                   />
                 </div>
                 <div>
-                  <label htmlFor="probe-tool" className="block text-slate-400 mb-1">
+                  <label
+                    htmlFor="probe-tool"
+                    className="block text-[var(--snt-text-secondary)] mb-1"
+                  >
                     Tool Name
                   </label>
                   <input
@@ -624,13 +708,16 @@ export function ResourceEnforcementView({
                     required
                     value={probeTool}
                     onChange={(e) => setProbeTool(e.target.value)}
-                    className="w-full px-3 py-2 bg-[#070B14] border border-slate-700 rounded-md font-mono text-slate-100"
+                    className={`${SNT_INPUT_CLASS} font-mono`}
                   />
                 </div>
               </div>
 
               <div>
-                <label htmlFor="probe-resource" className="block text-slate-400 mb-1">
+                <label
+                  htmlFor="probe-resource"
+                  className="block text-[var(--snt-text-secondary)] mb-1"
+                >
                   Target Resource
                 </label>
                 <input
@@ -639,12 +726,15 @@ export function ResourceEnforcementView({
                   required
                   value={probeResource}
                   onChange={(e) => setProbeResource(e.target.value)}
-                  className="w-full px-3 py-2 bg-[#070B14] border border-slate-700 rounded-md font-mono text-slate-100"
+                  className={`${SNT_INPUT_CLASS} font-mono`}
                 />
               </div>
 
               <div>
-                <label htmlFor="probe-svckey" className="block text-slate-400 mb-1">
+                <label
+                  htmlFor="probe-svckey"
+                  className="block text-[var(--snt-text-secondary)] mb-1"
+                >
                   Optional Service Identity Secret (snt_srv_*)
                 </label>
                 <input
@@ -653,43 +743,57 @@ export function ResourceEnforcementView({
                   value={probeServiceKey}
                   onChange={(e) => setProbeServiceKey(e.target.value)}
                   placeholder="Uses agent key if empty; paste snt_srv_* to enforce audience lock"
-                  className="w-full px-3 py-2 bg-[#070B14] border border-slate-700 rounded-md font-mono text-slate-100 placeholder:text-slate-600"
+                  className={`${SNT_INPUT_CLASS} font-mono`}
                 />
               </div>
 
               <button
                 type="submit"
                 disabled={runningProbe || !effectiveAgentId}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-md"
+                className={`${SNT_BTN_PRIMARY} w-full`}
               >
                 <Play className="w-3.5 h-3.5" />
-                <span>{runningProbe ? 'Executing Real SOEP Probe...' : 'Run Live Enforcement Probe'}</span>
+                <span>
+                  {runningProbe ? 'Executing Real SOEP Probe...' : 'Run Live Enforcement Probe'}
+                </span>
               </button>
             </form>
 
             {probeReport && (
-              <div className="mt-4 pt-4 border-t border-slate-800/80 space-y-3 text-xs">
+              <div className="mt-4 pt-4 border-t border-[var(--snt-border)] space-y-3 text-xs">
                 <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
-                  <span className="text-slate-400">
-                    exec={probeReport.executionId || 'blocked'} · kid={probeReport.kid?.slice(0, 14) || '—'}
+                  <span className="text-[var(--snt-text-muted)]">
+                    exec={probeReport.executionId || 'blocked'} · kid=
+                    {probeReport.kid?.slice(0, 14) || '—'}
                   </span>
-                  <span className={probeReport.replayBlocked && probeReport.tamperBlocked ? 'text-emerald-400' : 'text-amber-300'}>
+                  <span
+                    className={
+                      probeReport.replayBlocked && probeReport.tamperBlocked
+                        ? 'text-[var(--snt-ok-text)]'
+                        : 'text-[var(--snt-warn-text)]'
+                    }
+                  >
                     {probeReport.replayBlocked && probeReport.tamperBlocked
                       ? 'ALL CHECKS PASSED'
                       : 'PARTIAL / DENIED'}
                   </span>
                 </div>
 
-                <div className="divide-y divide-slate-800/70 border border-slate-800/80 rounded-md bg-[#070B14]">
+                <div className="divide-y divide-[var(--snt-border)] border border-[var(--snt-border)] rounded-md bg-[var(--snt-bg-inset)]">
                   {probeReport.steps.map((s) => (
-                    <div key={s.step} className="px-3 py-2 flex items-start justify-between gap-2">
+                    <div
+                      key={s.step}
+                      className="px-3 py-2 flex items-start justify-between gap-2"
+                    >
                       <div className="min-w-0 space-y-0.5">
-                        <p className="font-medium text-slate-200">{s.step}</p>
-                        <p className="font-mono text-[10px] text-slate-400 break-all">{s.detail}</p>
+                        <p className="font-medium text-[var(--snt-text-primary)]">{s.step}</p>
+                        <p className="font-mono text-[10px] text-[var(--snt-text-secondary)] break-all">
+                          {s.detail}
+                        </p>
                       </div>
                       <span
                         className={`font-mono text-[11px] shrink-0 tabular-nums ${
-                          s.passed ? 'text-emerald-400' : 'text-red-400'
+                          s.passed ? 'text-[var(--snt-ok-text)]' : 'text-[var(--snt-crit-text)]'
                         }`}
                       >
                         HTTP {s.httpStatus}
@@ -699,9 +803,9 @@ export function ResourceEnforcementView({
                 </div>
 
                 {probeReport.evidenceSummary && (
-                  <p className="font-mono text-[10px] text-slate-400 break-all">
-                    Evidence hash={probeReport.evidenceSummary.auditEntryHash?.slice(0, 24)}… · claim=
-                    {probeReport.evidenceSummary.capabilityConsumptionResult} · chainValid=
+                  <p className="font-mono text-[10px] text-[var(--snt-text-muted)] break-all">
+                    Evidence hash={probeReport.evidenceSummary.auditEntryHash?.slice(0, 24)}… ·
+                    claim={probeReport.evidenceSummary.capabilityConsumptionResult} · chainValid=
                     {String(probeReport.evidenceSummary.chainValid)}
                   </p>
                 )}
@@ -715,24 +819,30 @@ export function ResourceEnforcementView({
       <SurfacePanel
         title="Reusable Protected Resource PEP Adapters (src/sdk/enforcementAdapters.ts)"
         description="Domain-specific Policy Enforcement Point guards bind exact operational arguments into Ed25519 operationParamsDigest before mutation."
-        headerRight={<ShieldCheck className="w-4 h-4 text-emerald-400" />}
+        headerRight={
+          <ShieldCheck className="w-4 h-4 text-[var(--snt-ok-text)]" aria-hidden="true" />
+        }
         padded={false}
       >
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
-              <tr className="border-b border-slate-800 text-[11px] text-slate-400 bg-[#0A0F1D]">
+              <tr className="border-b border-[var(--snt-border)] text-[11px] text-[var(--snt-text-muted)] bg-[var(--snt-bg-table-head)]">
                 <th className="py-2.5 px-4 font-medium">Adapter Domain</th>
                 <th className="py-2.5 px-4 font-medium">SDK Export</th>
                 <th className="py-2.5 px-4 font-medium">Cryptographically Bound Parameters</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/60">
+            <tbody className="divide-y divide-[var(--snt-border)]">
               {(manifest?.enforcementAdapters ?? []).map((adp) => (
-                <tr key={adp.id} className="hover:bg-slate-800/20">
-                  <td className="py-2.5 px-4 font-medium text-slate-100 whitespace-nowrap">{adp.label}</td>
-                  <td className="py-2.5 px-4 font-mono text-cyan-300 whitespace-nowrap">{adp.sdkExport}</td>
-                  <td className="py-2.5 px-4 font-mono text-[11px] text-slate-300">
+                <tr key={adp.id} className="hover:bg-[var(--snt-bg-hover)] transition-colors">
+                  <td className="py-2.5 px-4 font-medium text-[var(--snt-text-primary)] whitespace-nowrap">
+                    {adp.label}
+                  </td>
+                  <td className="py-2.5 px-4 font-mono text-[var(--snt-text-primary)] whitespace-nowrap">
+                    {adp.sdkExport}
+                  </td>
+                  <td className="py-2.5 px-4 font-mono text-[11px] text-[var(--snt-text-secondary)]">
                     {adp.boundFields.join(', ')}
                   </td>
                 </tr>
@@ -741,21 +851,324 @@ export function ResourceEnforcementView({
           </table>
         </div>
 
-        <div className="px-4 py-3 border-t border-slate-800/80 bg-[#0A0F1D] text-[11px] text-slate-400 space-y-1">
-          <div className="flex items-center gap-1.5 text-amber-300 font-medium">
-            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-            <span>Architectural Enforcement Boundaries</span>
-          </div>
-          {(manifest?.explicitLimitations ?? [
-            'Out-of-band direct network/filesystem/DB access that bypasses the protected resource PEP is outside SENTINEL control unless network IAM/VPC rules block non-PEP callers.',
-            'Single-host file-backed JTI claim locks enforce atomicity on one host; multi-region replicas require a shared transactional database or Redis Lua backend.',
-          ]).map((lim, idx) => (
-            <p key={idx} className="text-slate-400">
-              • {lim}
-            </p>
-          ))}
+        <div className="p-4 border-t border-[var(--snt-border)] bg-[var(--snt-bg-table-head)]">
+          <InlineNotice tone="warning" title="Architectural Enforcement Boundaries">
+            <ul className="space-y-1 text-[11px]">
+              {(manifest?.explicitLimitations ?? [
+                'Out-of-band direct network/filesystem/DB access that bypasses the protected resource PEP is outside SENTINEL control unless network IAM/VPC rules block non-PEP callers.',
+                'Single-host file-backed JTI claim locks enforce atomicity on one host; multi-region replicas require a shared transactional database or Redis Lua backend.',
+              ]).map((lim, idx) => (
+                <li key={idx}>• {lim}</li>
+              ))}
+            </ul>
+          </InlineNotice>
         </div>
       </SurfacePanel>
+
+      {/* Cryptographic Key Provider Readiness & Individual Capability JTI Revocations */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        <div className="xl:col-span-6">
+          <SurfacePanel
+            title="Key Provider & Hardware Trust Readiness"
+            description="Active capability signing provider, hardware attestation status, and fail-closed KMS/HSM boundaries."
+            headerRight={
+              <Cpu className="w-4 h-4 text-[var(--snt-text-muted)]" aria-hidden="true" />
+            }
+          >
+            {infraStatus ? (
+              <div className="space-y-4 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-md p-3.5">
+                  <div>
+                    <span className="text-[var(--snt-text-muted)] block">Provider Type</span>
+                    <span className="font-mono text-[var(--snt-text-primary)] font-semibold">
+                      {infraStatus.readiness.keyProvider.providerType}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[var(--snt-text-muted)] block">Hardware Backed</span>
+                    <span
+                      className={`font-mono font-semibold ${
+                        infraStatus.readiness.keyProvider.hardwareBacked
+                          ? 'text-[var(--snt-ok-text)]'
+                          : 'text-[var(--snt-warn-text)]'
+                      }`}
+                    >
+                      {infraStatus.readiness.keyProvider.hardwareBacked
+                        ? 'YES (HSM/KMS)'
+                        : 'NO (Software Key)'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[var(--snt-text-muted)] block">
+                      Attestation Readiness
+                    </span>
+                    <span className="font-mono text-[var(--snt-text-secondary)]">
+                      {infraStatus.readiness.keyProvider.attestationReadiness}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[var(--snt-text-muted)] block">Algorithm / Issuer</span>
+                    <span className="font-mono text-[var(--snt-text-secondary)]">
+                      {infraStatus.readiness.keyProvider.algorithm}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[var(--snt-text-muted)] block">Key Ring Counts</span>
+                    <span className="font-mono text-[var(--snt-text-primary)] tabular-nums">
+                      {infraStatus.readiness.keyProvider.activeKeyCount} active ·{' '}
+                      {infraStatus.readiness.keyProvider.verifyOnlyKeyCount} verify ·{' '}
+                      {infraStatus.readiness.keyProvider.revokedKeyCount} revoked
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[var(--snt-text-muted)] block">Provider Health</span>
+                    <span
+                      className={`font-mono ${
+                        infraStatus.health.keyProvider.ok
+                          ? 'text-[var(--snt-ok-text)]'
+                          : 'text-[var(--snt-crit-text)]'
+                      }`}
+                    >
+                      {infraStatus.health.keyProvider.ok
+                        ? 'HEALTHY'
+                        : 'UNAVAILABLE (FAIL-CLOSED)'}
+                    </span>
+                  </div>
+                </div>
+                <p className="text-[11px] text-[var(--snt-text-secondary)] leading-relaxed">
+                  {infraStatus.readiness.keyProvider.limitationNote}
+                </p>
+              </div>
+            ) : (
+              <EmptyState
+                title="Infrastructure status unavailable"
+                description="Refresh trust state to inspect CryptographicKeyProvider telemetry."
+              />
+            )}
+          </SurfacePanel>
+        </div>
+
+        <div className="xl:col-span-6">
+          <SurfacePanel
+            title={`Individual Capability JTI Revocations (${revocations.length})`}
+            description="Immediately invalidate any single active capability token by JTI or by cancelling an EXECUTING run."
+            headerRight={
+              <Ban className="w-4 h-4 text-[var(--snt-crit-text)]" aria-hidden="true" />
+            }
+          >
+            <div className="space-y-4">
+              {canOperate && (
+                <form
+                  onSubmit={handleRevokeJtiRequest}
+                  className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 text-xs"
+                >
+                  <div className="sm:col-span-5">
+                    <label
+                      htmlFor="revoke-jti-input"
+                      className="block text-[var(--snt-text-secondary)] mb-1"
+                    >
+                      Capability JTI
+                    </label>
+                    <input
+                      id="revoke-jti-input"
+                      type="text"
+                      value={revokeJtiInput}
+                      onChange={(e) => setRevokeJtiInput(e.target.value)}
+                      placeholder="cap_..."
+                      className={`${SNT_INPUT_CLASS} font-mono`}
+                    />
+                  </div>
+                  <div className="sm:col-span-4">
+                    <label
+                      htmlFor="revoke-jti-reason"
+                      className="block text-[var(--snt-text-secondary)] mb-1"
+                    >
+                      Revocation Reason
+                    </label>
+                    <input
+                      id="revoke-jti-reason"
+                      type="text"
+                      value={revokeJtiReason}
+                      onChange={(e) => setRevokeJtiReason(e.target.value)}
+                      className={SNT_INPUT_CLASS}
+                    />
+                  </div>
+                  <div className="sm:col-span-3 flex items-end">
+                    <button
+                      type="submit"
+                      disabled={revokingJti}
+                      className={`${SNT_BTN_CRITICAL} w-full`}
+                    >
+                      {revokingJti ? 'Revoking...' : 'Revoke JTI'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {revocations.length === 0 ? (
+                <EmptyState
+                  title="No revoked capability JTIs recorded"
+                  description="Revoked tokens (manual JTI revocations or cancelled EXECUTING runs) appear here immediately."
+                />
+              ) : (
+                <div className="divide-y divide-[var(--snt-border)] border border-[var(--snt-border)] rounded-md max-h-60 overflow-y-auto bg-[var(--snt-bg-inset)]">
+                  {revocations.map((rev) => (
+                    <div
+                      key={rev.jti}
+                      className="px-3.5 py-2.5 flex items-start justify-between gap-3 text-xs"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="text-[var(--snt-crit-text)]">
+                          <CopyableCode value={rev.jti} label={`Copy revoked JTI ${rev.jti}`} />
+                        </div>
+                        <p className="text-[11px] text-[var(--snt-text-secondary)] truncate">
+                          {rev.reason || 'Revoked'} · {rev.revokedBy || 'operator'}
+                          {rev.execId ? ` · exec=${rev.execId}` : ''}
+                        </p>
+                      </div>
+                      <span className="font-mono text-[10px] text-[var(--snt-text-muted)] whitespace-nowrap tabular-nums">
+                        {new Date(rev.revokedAtMs).toISOString().replace('T', ' ').slice(0, 19)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </SurfacePanel>
+        </div>
+      </div>
+
+      {/* Distributed Infrastructure Subsystems */}
+      {infraStatus && (
+        <SurfacePanel
+          title="Distributed Infrastructure & Scale Readiness"
+          description={`Deployment Scope: ${infraStatus.readiness.deploymentScope} · Audit Anchor: ${infraStatus.auditAnchorStatus.anchorType} (immutableWormBacked=${String(infraStatus.auditAnchorStatus.immutableWormBacked)})`}
+          headerRight={
+            <Layers className="w-4 h-4 text-[var(--snt-text-muted)]" aria-hidden="true" />
+          }
+          padded={false}
+        >
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-[var(--snt-border)] text-[11px] text-[var(--snt-text-muted)] bg-[var(--snt-bg-table-head)]">
+                  <th className="py-2.5 px-4 font-medium">Subsystem</th>
+                  <th className="py-2.5 px-4 font-medium">Active Adapter</th>
+                  <th className="py-2.5 px-4 font-medium">Single-Node Safe</th>
+                  <th className="py-2.5 px-4 font-medium">Multi-Node Safe</th>
+                  <th className="py-2.5 px-4 font-medium">Boundary Notes</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--snt-border)]">
+                {infraStatus.readiness.subsystems.map((sub) => (
+                  <tr
+                    key={sub.subsystem}
+                    className="hover:bg-[var(--snt-bg-hover)] transition-colors"
+                  >
+                    <td className="py-2.5 px-4 font-mono text-[var(--snt-text-primary)] whitespace-nowrap">
+                      {sub.subsystem}
+                    </td>
+                    <td className="py-2.5 px-4 font-mono text-[var(--snt-text-secondary)] whitespace-nowrap">
+                      {sub.backend}
+                    </td>
+                    <td className="py-2.5 px-4 font-mono whitespace-nowrap">
+                      <span
+                        className={
+                          sub.readyForSingleNode
+                            ? 'text-[var(--snt-ok-text)]'
+                            : 'text-[var(--snt-crit-text)]'
+                        }
+                      >
+                        {sub.readyForSingleNode ? 'YES' : 'NO'}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-4 font-mono whitespace-nowrap">
+                      <span
+                        className={
+                          sub.distributedSafeAcrossNodes
+                            ? 'text-[var(--snt-ok-text)]'
+                            : 'text-[var(--snt-warn-text)]'
+                        }
+                      >
+                        {sub.distributedSafeAcrossNodes ? 'DISTRIBUTED' : 'LOCAL ONLY'}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-4 text-[11px] text-[var(--snt-text-secondary)]">
+                      {sub.limitationNote}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {infraStatus.readiness.productionRequirementsForHorizontalScale.length > 0 && (
+            <div className="px-4 py-3 border-t border-[var(--snt-border)] bg-[var(--snt-bg-table-head)] text-[11px] text-[var(--snt-text-secondary)] space-y-1">
+              <p className="font-medium text-[var(--snt-text-primary)]">
+                Horizontal Scale Production Requirements
+              </p>
+              {infraStatus.readiness.productionRequirementsForHorizontalScale.map((req, idx) => (
+                <p key={idx}>• {req}</p>
+              ))}
+            </div>
+          )}
+        </SurfacePanel>
+      )}
+
+      {/* Confirm Ed25519 Signing Key Revocation */}
+      <ConfirmActionDialog
+        open={Boolean(pendingRevokeKid)}
+        title="Revoke Ed25519 Capability Signing Key"
+        description="Removes this public key from active and verify-only trust in JWKS. Downstream resource PEPs will immediately reject any capability token signed by this key."
+        targetLabel={pendingRevokeKid ?? undefined}
+        consequence="Any in-flight agent executions carrying capabilities signed under this kid will fail PEP verification."
+        severity="critical"
+        confirmLabel="Revoke Signing Key"
+        busy={Boolean(revokingKid)}
+        onConfirm={confirmRevokeKidAction}
+        onCancel={() => {
+          if (!revokingKid) setPendingRevokeKid(null);
+        }}
+      />
+
+      {/* Confirm PEP Service Identity Revocation */}
+      <ConfirmActionDialog
+        open={Boolean(pendingRevokeService)}
+        title="Revoke PEP Service Identity"
+        description="Immediately invalidates the audience-bound snt_srv_* credential for this protected resource verifier."
+        targetLabel={
+          pendingRevokeService
+            ? `${pendingRevokeService.name} (${pendingRevokeService.id})`
+            : undefined
+        }
+        consequence="All downstream /api/v1/gateway/verify-capability requests from this resource service will be denied with HTTP 401."
+        severity="critical"
+        confirmLabel="Revoke Service Identity"
+        busy={Boolean(busyServiceId)}
+        onConfirm={confirmRevokeServiceAction}
+        onCancel={() => {
+          if (!busyServiceId) setPendingRevokeService(null);
+        }}
+      />
+
+      {/* Confirm Individual Capability JTI Revocation */}
+      <ConfirmActionDialog
+        open={Boolean(pendingRevokeJti)}
+        title="Revoke Individual Capability Token (JTI)"
+        description="Adds this single capability JTI to the active control-plane revocation ledger."
+        targetLabel={
+          pendingRevokeJti
+            ? `${pendingRevokeJti.jti} · reason: ${pendingRevokeJti.reason}`
+            : undefined
+        }
+        consequence="Downstream PEP verification will immediately reject this JTI with HTTP 401 CAPABILITY_REVOKED."
+        severity="critical"
+        confirmLabel="Revoke Capability JTI"
+        busy={revokingJti}
+        onConfirm={confirmRevokeJti}
+        onCancel={() => {
+          if (!revokingJti) setPendingRevokeJti(null);
+        }}
+      />
     </div>
   );
 }

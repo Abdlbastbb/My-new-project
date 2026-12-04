@@ -292,6 +292,7 @@ export type ExecutionPipelineStage =
   | 'POLICY_EVALUATION'
   | 'RISK_EVALUATION'
   | 'APPROVAL_REQUIRED'
+  | 'APPROVAL_DECIDED'
   | 'AUTHORIZED'
   | 'CAPABILITY_ISSUED'
   | 'CAPABILITY_VERIFIED'
@@ -333,8 +334,10 @@ export interface ProtectedExecutionRecord {
   capabilityKeyId?: string;
   capabilityVerifiedAtMs?: number;
   capabilityConsumedAtMs?: number;
+  capabilityRevokedAtMs?: number;
+  capabilityRevokedReason?: string;
   capabilityVerificationResult?: 'verified' | 'rejected';
-  capabilityConsumptionResult?: 'consumed' | 'replayed' | 'unconsumed' | 'storage_error';
+  capabilityConsumptionResult?: 'consumed' | 'replayed' | 'revoked' | 'unconsumed' | 'storage_error';
   resourceExecutionOutcome?: 'executed' | 'completed' | 'failed' | 'not_executed';
   reason: string;
   riskScore: number;
@@ -604,7 +607,7 @@ export const ALLOWED_EXECUTION_TRANSITIONS: Record<ExecutionLifecycleState, Exec
   VALIDATING: ['APPROVAL_REQUIRED', 'APPROVED', 'REJECTED', 'DENIED', 'EXPIRED', 'CANCELLED'],
   APPROVAL_REQUIRED: ['APPROVED', 'REJECTED', 'EXPIRED', 'CANCELLED'],
   APPROVED: ['EXECUTING', 'REJECTED', 'EXPIRED', 'CANCELLED'],
-  EXECUTING: ['COMPLETED', 'FAILED'],
+  EXECUTING: ['COMPLETED', 'FAILED', 'CANCELLED'],
   COMPLETED: [],
   FAILED: [],
   REJECTED: [],
@@ -1897,7 +1900,7 @@ export function buildCostCsv(summaries: AgentCostSummary[]): string {
   return [header, ...rows].join('\n');
 }
 
-export type CapabilityTokenLifecycleState = 'none' | 'active' | 'consumed' | 'expired';
+export type CapabilityTokenLifecycleState = 'none' | 'active' | 'consumed' | 'revoked' | 'expired';
 
 export type SanitizedProtectedExecutionRecord = Omit<ProtectedExecutionRecord, 'capabilityToken'> & {
   capabilityState: CapabilityTokenLifecycleState;
@@ -1908,6 +1911,7 @@ export interface ExecutionSummaryCounts {
   total: number;
   activeCapabilities: number;
   consumedCapabilities: number;
+  revokedCapabilities?: number;
   expiredCapabilities: number;
   pendingApproval: number;
   approvedReady: number;
@@ -1920,12 +1924,20 @@ export interface ExecutionSummaryCounts {
 export function deriveCapabilityLifecycleState(
   exec: Pick<
     ProtectedExecutionRecord,
-    'capabilityJti' | 'capabilityToken' | 'capabilityConsumedAtMs' | 'expiresAtMs' | 'state'
+    | 'capabilityJti'
+    | 'capabilityToken'
+    | 'capabilityConsumedAtMs'
+    | 'capabilityRevokedAtMs'
+    | 'expiresAtMs'
+    | 'state'
   >,
   nowMs = Date.now()
 ): CapabilityTokenLifecycleState {
   if (!exec.capabilityJti && !exec.capabilityToken) {
     return 'none';
+  }
+  if (typeof exec.capabilityRevokedAtMs === 'number' && exec.capabilityRevokedAtMs > 0) {
+    return 'revoked';
   }
   if (typeof exec.capabilityConsumedAtMs === 'number' && exec.capabilityConsumedAtMs > 0) {
     return 'consumed';
@@ -1963,7 +1975,12 @@ export function summarizeExecutionsLifecycle(
   executions: Array<
     Pick<
       ProtectedExecutionRecord,
-      'state' | 'capabilityJti' | 'capabilityToken' | 'capabilityConsumedAtMs' | 'expiresAtMs'
+      | 'state'
+      | 'capabilityJti'
+      | 'capabilityToken'
+      | 'capabilityConsumedAtMs'
+      | 'capabilityRevokedAtMs'
+      | 'expiresAtMs'
     >
   >,
   nowMs = Date.now()
@@ -1972,6 +1989,7 @@ export function summarizeExecutionsLifecycle(
     total: executions.length,
     activeCapabilities: 0,
     consumedCapabilities: 0,
+    revokedCapabilities: 0,
     expiredCapabilities: 0,
     pendingApproval: 0,
     approvedReady: 0,
@@ -1984,6 +2002,7 @@ export function summarizeExecutionsLifecycle(
     const capState = deriveCapabilityLifecycleState(exec, nowMs);
     if (capState === 'active') summary.activeCapabilities += 1;
     else if (capState === 'consumed') summary.consumedCapabilities += 1;
+    else if (capState === 'revoked') summary.revokedCapabilities = (summary.revokedCapabilities ?? 0) + 1;
     else if (capState === 'expired') summary.expiredCapabilities += 1;
 
     if (exec.state === 'APPROVAL_REQUIRED') summary.pendingApproval += 1;

@@ -6,13 +6,101 @@
     --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    /* Archival Light Polarity (Pure White / Deep Black / Neutral Grayscale) */
+    --snt-bg-canvas: #FFFFFF;
+    --snt-bg-rail: #FAFAFA;
+    --snt-bg-surface: #FFFFFF;
+    --snt-bg-elevated: #F4F4F5;
+    --snt-bg-inset: #F4F4F5;
+    --snt-bg-hover: #F4F4F5;
+    --snt-bg-table-head: #FAFAFA;
+
+    --snt-border: #E4E4E7;
+    --snt-border-subtle: #F4F4F5;
+    --snt-border-strong: #D4D4D8;
+
+    --snt-text-primary: #09090B;
+    --snt-text-secondary: #52525B;
+    --snt-text-muted: #71717A;
+
+    --snt-accent-bg: #09090B;
+    --snt-accent-hover: #27272A;
+    --snt-accent-fg: #FFFFFF;
+
+    --snt-chart-primary: #18181B;
+    --snt-chart-secondary: #A1A1AA;
+    --snt-chart-track: #E4E4E7;
+
+    /* Restrained Operational Semantics (Non-brand, accessible contrast) */
+    --snt-crit-text: #B91C1C;
+    --snt-crit-bg: #FEF2F2;
+    --snt-crit-border: #FECACA;
+
+    --snt-warn-text: #B45309;
+    --snt-warn-bg: #FFFBEB;
+    --snt-warn-border: #FDE68A;
+
+    --snt-ok-text: #15803D;
+    --snt-ok-bg: #F0FDF4;
+    --snt-ok-border: #BBF7D0;
+
+    --snt-focus-ring: #09090B;
+  }
+
+  .dark {
+    /* Institutional Obsidian Polarity (Deep Black / Charcoal / Crisp White) */
+    --snt-bg-canvas: #09090B;
+    --snt-bg-rail: #0C0C0E;
+    --snt-bg-surface: #121215;
+    --snt-bg-elevated: #1A1A1F;
+    --snt-bg-inset: #08080A;
+    --snt-bg-hover: #18181C;
+    --snt-bg-table-head: #0E0E11;
+
+    --snt-border: #242429;
+    --snt-border-subtle: #1A1A1F;
+    --snt-border-strong: #36363E;
+
+    --snt-text-primary: #FAFAFA;
+    --snt-text-secondary: #A1A1AA;
+    --snt-text-muted: #71717A;
+
+    --snt-accent-bg: #FAFAFA;
+    --snt-accent-hover: #E4E4E7;
+    --snt-accent-fg: #09090B;
+
+    --snt-chart-primary: #FAFAFA;
+    --snt-chart-secondary: #71717A;
+    --snt-chart-track: #1F1F24;
+
+    /* Restrained Operational Semantics (Dark Mode Accessible Contrast) */
+    --snt-crit-text: #F87171;
+    --snt-crit-bg: #1F1012;
+    --snt-crit-border: #5C2227;
+
+    --snt-warn-text: #FBBF24;
+    --snt-warn-bg: #1B160C;
+    --snt-warn-border: #574118;
+
+    --snt-ok-text: #4ADE80;
+    --snt-ok-bg: #0D1B12;
+    --snt-ok-border: #1E4A2D;
+
+    --snt-focus-ring: #FAFAFA;
+  }
+
+  html {
+    color-scheme: light dark;
   }
 
   body {
     font-family: var(--font-sans);
-    background-color: #070B14;
-    color: #E2E8F0;
-    letter-spacing: 0.005em;
+    background-color: var(--snt-bg-canvas);
+    color: var(--snt-text-primary);
+    letter-spacing: 0.004em;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -34,26 +122,26 @@
   input:focus-visible,
   select:focus-visible,
   textarea:focus-visible {
-    outline: 2px solid #3B82F6;
+    outline: 2px solid var(--snt-focus-ring);
     outline-offset: 2px;
   }
 }
 
-/* Subtle custom scrollbars for midnight SOC surfaces */
+/* Monochrome custom scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #070B14;
+  background: var(--snt-bg-canvas);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #1E293B;
+  background: var(--snt-border-strong);
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+  background: var(--snt-text-muted);
 }

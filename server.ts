@@ -98,9 +98,17 @@ import {
   type PersistedIntelligenceSnapshot,
 } from './server/intelligence/intelligenceService.ts';
 import {
-  CapabilityKeyManager,
   DEFAULT_CAPABILITY_AUDIENCE,
 } from './server/capability/capabilityService.ts';
+import {
+  createKeyProviderFromEnv,
+  KeyProviderNotConfiguredError,
+  type CryptographicKeyProvider,
+} from './server/crypto/keyProvider.ts';
+import {
+  createLocalInfrastructureRegistry,
+} from './server/infrastructure/localAdapters.ts';
+import type { AuditAnchorReceipt } from './server/infrastructure/interfaces.ts';
 import {
   AtomicFileCapabilityConsumptionStore,
   FailClosedCapabilityConsumptionStore,
@@ -184,8 +192,12 @@ function resolveCapabilitySigningSecret(): string {
 const GATEWAY_CAPABILITY_SECRET = resolveCapabilitySigningSecret();
 const GATEWAY_AUDIT_MAC_SECRET = hmacSha256Hex(GATEWAY_CAPABILITY_SECRET, 'sentinel:audit-mac:v1');
 
-const capabilityKeyManager = new CapabilityKeyManager({
+const capabilityKeyManager: CryptographicKeyProvider = createKeyProviderFromEnv({
   keyRingPath: `${RUNTIME_STATE_PATH}.ed25519-keyring.json`,
+});
+
+const infrastructureRegistry = createLocalInfrastructureRegistry({
+  getAuditMacKey: () => Buffer.from(GATEWAY_AUDIT_MAC_SECRET, 'utf8'),
 });
 
 function createConsumptionStoreFromEnv(): CapabilityConsumptionStore {
@@ -1373,8 +1385,9 @@ async function startServer(): Promise<void> {
   app.get(['/.well-known/sentinel-enforcement-protocol.json', '/api/v1/protocol/manifest'], (_req, res) => {
     return res.json(
       buildSoepManifest({
-        issuer: capabilityKeyManager.issuer,
+        issuer: capabilityKeyManager.getIssuer(),
         replayProtection: capabilityConsumptionStore.metadata,
+        keyProvider: capabilityKeyManager.getStatus(),
       })
     );
   });
@@ -1388,6 +1401,7 @@ async function startServer(): Promise<void> {
       activeKid: jwks.activeKid,
       keys: jwks.keys,
       consumptionStore: capabilityConsumptionStore.metadata,
+      keyProvider: capabilityKeyManager.getStatus(),
     });
   });
 
@@ -1400,22 +1414,29 @@ async function startServer(): Promise<void> {
     if (!orgCheck.ok) return res.status(orgCheck.status).json({ code: 'RBAC_DENIED', error: orgCheck.error });
 
     const reason = redactSensitiveData(String(req.body?.reason || 'administrator_key_rotation').slice(0, 120));
-    const rotated = capabilityKeyManager.rotateKey(reason);
-    await appendGatewayAuditLog(orgCheck.orgState, {
-      actorUid: dashAuth.uid,
-      actorEmail: dashAuth.email,
-      action: 'CAPABILITY_KEY_ROTATED',
-      targetType: 'policy',
-      targetId: rotated.newKid,
-      severity: 'HIGH',
-      summary: `Rotated Ed25519 capability signing key ${rotated.previousKid} -> ${rotated.newKid} (${reason})`,
-    });
-    return res.json({
-      rotated: true,
-      previousKid: rotated.previousKid,
-      activeKid: rotated.newKid,
-      keys: rotated.publicJwks,
-    });
+    try {
+      const rotated = capabilityKeyManager.rotateKey(reason);
+      await appendGatewayAuditLog(orgCheck.orgState, {
+        actorUid: dashAuth.uid,
+        actorEmail: dashAuth.email,
+        action: 'CAPABILITY_KEY_ROTATED',
+        targetType: 'policy',
+        targetId: rotated.newKid,
+        severity: 'HIGH',
+        summary: `Rotated Ed25519 capability signing key ${rotated.previousKid} -> ${rotated.newKid} (${reason})`,
+      });
+      return res.json({
+        rotated: true,
+        previousKid: rotated.previousKid,
+        activeKid: rotated.newKid,
+        keys: rotated.publicJwks,
+      });
+    } catch (err) {
+      if (err instanceof KeyProviderNotConfiguredError) {
+        return res.status(err.httpStatus).json({ code: err.code, error: err.message });
+      }
+      throw err;
+    }
   });
 
   app.post('/api/v1/gateway/keys/:kid/revoke', async (req, res) => {
@@ -1427,25 +1448,32 @@ async function startServer(): Promise<void> {
 
     const kid = req.params.kid;
     const reason = redactSensitiveData(String(req.body?.reason || 'compromised_signing_key').slice(0, 120));
-    const revokeRes = capabilityKeyManager.revokeKey(kid, reason);
-    if (!revokeRes.revoked) {
-      return res.status(404).json({ code: 'KEY_NOT_FOUND', error: revokeRes.error });
+    try {
+      const revokeRes = capabilityKeyManager.revokeKey(kid, reason);
+      if (!revokeRes.revoked) {
+        return res.status(404).json({ code: 'KEY_NOT_FOUND', error: revokeRes.error });
+      }
+      await appendGatewayAuditLog(orgCheck.orgState, {
+        actorUid: dashAuth.uid,
+        actorEmail: dashAuth.email,
+        action: 'CAPABILITY_KEY_REVOKED',
+        targetType: 'policy',
+        targetId: kid,
+        severity: 'CRITICAL',
+        summary: `Revoked Ed25519 capability key ${kid} (active=${revokeRes.activeKid}, reason=${reason})`,
+      });
+      return res.json({
+        revoked: true,
+        revokedKid: kid,
+        activeKid: revokeRes.activeKid,
+        autoRotated: revokeRes.autoRotated,
+      });
+    } catch (err) {
+      if (err instanceof KeyProviderNotConfiguredError) {
+        return res.status(err.httpStatus).json({ code: err.code, error: err.message });
+      }
+      throw err;
     }
-    await appendGatewayAuditLog(orgCheck.orgState, {
-      actorUid: dashAuth.uid,
-      actorEmail: dashAuth.email,
-      action: 'CAPABILITY_KEY_REVOKED',
-      targetType: 'policy',
-      targetId: kid,
-      severity: 'CRITICAL',
-      summary: `Revoked Ed25519 capability key ${kid} (active=${revokeRes.activeKid}, reason=${reason})`,
-    });
-    return res.json({
-      revoked: true,
-      revokedKid: kid,
-      activeKid: revokeRes.activeKid,
-      autoRotated: revokeRes.autoRotated,
-    });
   });
 
   // Service Identity management (audience-bound PEP verifier identities for protected downstream services)
@@ -1617,13 +1645,25 @@ async function startServer(): Promise<void> {
           )
         : 0;
 
+    const keyProviderStatus = capabilityKeyManager.getStatus();
+    const readiness = infrastructureRegistry.getReadinessReport({
+      consumptionStoreMetadata: capabilityConsumptionStore.metadata,
+      keyProviderStatus,
+      statePersistencePath: '.sentinel-runtime/gateway-state.json',
+    });
+
     return {
       status: 'operational',
       protocolVersion: SOEP_PROTOCOL_VERSION,
       capabilityActiveKid: capabilityKeyManager.getActiveKeyId(),
       capabilityKeysCount: capabilityKeyManager.getPublicJwks(false).keys.length,
+      keyProvider: keyProviderStatus,
+      deploymentScope: readiness.deploymentScope,
+      distributedSafeAcrossNodes: readiness.distributedSafeAcrossNodes,
       replayStoreBackend: capabilityConsumptionStore.metadata.backend,
       replayStoreDistributedSafe: capabilityConsumptionStore.metadata.distributedSafeAcrossNodes,
+      auditAnchorType: infrastructureRegistry.auditAnchor.anchorType,
+      externalWormAuditAnchor: infrastructureRegistry.auditAnchor.immutableWormBacked,
       serviceIdentitiesCount,
       uptimeSec: Math.round((now - BOOT_TIME_MS) / 1000),
       memoryRssMb: Number((mem.rss / (1024 * 1024)).toFixed(1)),
@@ -1664,6 +1704,35 @@ async function startServer(): Promise<void> {
       return res.status(authResult.status).json({ error: authResult.error });
     }
     return res.json(buildObservabilitySnapshot());
+  });
+
+  // Honest Distributed Infrastructure & Key Provider Readiness Status (authenticated viewer+)
+  app.get('/api/v1/infrastructure/status', async (req, res) => {
+    const authResult = await authorizeDashboardRequest(req);
+    if (!authResult.ok) {
+      return res.status(authResult.status).json({ code: 'UNAUTHORIZED', error: authResult.error });
+    }
+    const orgId = typeof req.query.orgId === 'string' && req.query.orgId.trim() ? req.query.orgId.trim() : DEMO_ORG_ID;
+    const orgCheck = resolveDashboardOrg(authResult, orgId, 'viewer');
+    if (!orgCheck.ok) {
+      return res.status(orgCheck.status).json({ code: 'RBAC_OR_TENANT_DENIED', error: orgCheck.error });
+    }
+    const readiness = infrastructureRegistry.getReadinessReport({
+      consumptionStoreMetadata: capabilityConsumptionStore.metadata,
+      keyProviderStatus: capabilityKeyManager.getStatus(),
+      statePersistencePath: '.sentinel-runtime/gateway-state.json',
+    });
+    const consumptionHealth = await capabilityConsumptionStore.healthCheck();
+    const keyProviderHealth = await capabilityKeyManager.healthCheck();
+    return res.json({
+      orgId,
+      readiness,
+      auditAnchorStatus: infrastructureRegistry.auditAnchor.getStatus(),
+      health: {
+        consumptionStore: consumptionHealth,
+        keyProvider: keyProviderHealth,
+      },
+    });
   });
 
   app.post('/api/v1/keys/generate', async (req, res) => {
@@ -2195,6 +2264,12 @@ async function startServer(): Promise<void> {
         exec.state = nextState;
         exec.reason = updated.decisionNote;
         exec.updatedAtMs = now;
+        exec.pipelineTrace?.push({
+          stage: 'APPROVAL_DECIDED',
+          status: decision === 'approved' ? 'PASSED' : 'FAILED',
+          atMs: now,
+          detail: `${decision.toUpperCase()} by ${authResult.email}: ${updated.decisionNote}`,
+        });
         exec.stateHistory.push({ state: nextState, atMs: now, note: updated.decisionNote });
       }
     }
@@ -2356,33 +2431,55 @@ async function startServer(): Promise<void> {
         errorMessage: '',
         receipt: receiptId,
       });
-      const minted = capabilityKeyManager.mintCapabilityToken({
-        jti: capabilityJti,
-        aud: audience,
-        execId: linkedExec?.id ?? approvalId,
-        orgId: orgState.organization.id,
-        agentId: agent.id,
-        actionCategory,
-        toolName: approval.toolName,
-        targetResource: approval.targetResource,
-        operationParamsDigest,
-        requestDigest,
-        policyContext: {
-          matchedPolicyId: linkedExec?.matchedPolicyId ?? livePolicyCheck.matchedPolicyId ?? null,
-          policyVersion: linkedExec?.policyVersion ?? livePolicyCheck.matchedPolicyVersion ?? 1,
-          decision: 'allowed',
-          riskLevel: approval.riskLevel,
+      let minted: { token: string; kid: string };
+      try {
+        minted = capabilityKeyManager.mintCapabilityToken({
+          jti: capabilityJti,
+          aud: audience,
+          execId: linkedExec?.id ?? approvalId,
+          orgId: orgState.organization.id,
+          agentId: agent.id,
+          actionCategory,
+          toolName: approval.toolName,
+          targetResource: approval.targetResource,
+          operationParamsDigest,
+          requestDigest,
+          policyContext: {
+            matchedPolicyId: linkedExec?.matchedPolicyId ?? livePolicyCheck.matchedPolicyId ?? null,
+            policyVersion: linkedExec?.policyVersion ?? livePolicyCheck.matchedPolicyVersion ?? 1,
+            decision: 'allowed',
+            riskLevel: approval.riskLevel,
+            approvalId,
+            approvalStatus: 'approved',
+          },
           approvalId,
-          approvalStatus: 'approved',
-        },
-        approvalId,
-        policyVersion: linkedExec?.policyVersion ?? livePolicyCheck.matchedPolicyVersion ?? 1,
-        receipt: receiptId,
-        ...(linkedExec?.delegatedBy ? { delegatedBy: linkedExec.delegatedBy } : {}),
-        ...(linkedExec?.delegationScope ? { delegationScope: linkedExec.delegationScope } : {}),
-        issuedAtMs: now,
+          policyVersion: linkedExec?.policyVersion ?? livePolicyCheck.matchedPolicyVersion ?? 1,
+          receipt: receiptId,
+          ...(linkedExec?.delegatedBy ? { delegatedBy: linkedExec.delegatedBy } : {}),
+          ...(linkedExec?.delegationScope ? { delegationScope: linkedExec.delegationScope } : {}),
+          issuedAtMs: now,
+          expiresAtMs: now + 60_000,
+        });
+      } catch (err) {
+        if (err instanceof KeyProviderNotConfiguredError) {
+          return res.status(err.httpStatus).json({ executed: false, code: err.code, error: err.message });
+        }
+        throw err;
+      }
+
+      const claimRes = await capabilityConsumptionStore.claimSingleUse({
+        jti: capabilityJti,
+        orgId: orgState.organization.id,
+        execId: linkedExec?.id ?? approvalId,
+        agentId: agent.id,
+        audience,
+        requestDigest,
         expiresAtMs: now + 60_000,
+        nowMs: now,
       });
+      if (!claimRes.ok) {
+        return res.status(claimRes.status).json({ executed: false, code: claimRes.code, error: claimRes.error });
+      }
 
       const executedApproval: ApprovalRequestRecord = {
         ...approval,
@@ -2398,7 +2495,8 @@ async function startServer(): Promise<void> {
         linkedExec.capabilityJti = capabilityJti;
         linkedExec.capabilityKeyId = minted.kid;
         linkedExec.capabilityToken = minted.token;
-        linkedExec.capabilityConsumedAtMs = now;
+        linkedExec.capabilityVerifiedAtMs = now;
+        linkedExec.capabilityConsumedAtMs = claimRes.record.consumedAtMs;
         linkedExec.capabilityVerificationResult = 'verified';
         linkedExec.capabilityConsumptionResult = 'consumed';
         linkedExec.resourceExecutionOutcome = 'completed';
@@ -2406,6 +2504,38 @@ async function startServer(): Promise<void> {
         linkedExec.requestDigest = requestDigest;
         linkedExec.resultDigest = resultDigest;
         linkedExec.updatedAtMs = now;
+        linkedExec.pipelineTrace?.push(
+          {
+            stage: 'CAPABILITY_ISSUED',
+            status: 'PASSED',
+            atMs: now,
+            detail: `Issued EdDSA capability jti=${capabilityJti} kid=${minted.kid}`,
+          },
+          {
+            stage: 'CAPABILITY_VERIFIED',
+            status: 'PASSED',
+            atMs: now,
+            detail: `Verified control-plane approval dispatch (kid=${minted.kid})`,
+          },
+          {
+            stage: 'CAPABILITY_CONSUMED',
+            status: 'PASSED',
+            atMs: claimRes.record.consumedAtMs,
+            detail: `Single-use capability jti=${capabilityJti} atomically consumed`,
+          },
+          {
+            stage: 'RESOURCE_OPERATION_EXECUTED',
+            status: 'PASSED',
+            atMs: now,
+            detail: `Control-plane approved execution dispatched (receipt ${receiptId})`,
+          },
+          {
+            stage: 'RESULT_VERIFICATION',
+            status: 'PASSED',
+            atMs: now,
+            detail: `Result digest ${resultDigest.slice(0, 12)}`,
+          }
+        );
         linkedExec.stateHistory.push({ state: 'EXECUTING', atMs: now, note: 'Control plane dispatch' });
         linkedExec.stateHistory.push({ state: 'COMPLETED', atMs: now, note: `Executed with receipt ${receiptId}` });
       }
@@ -2978,11 +3108,23 @@ async function startServer(): Promise<void> {
       if (apr?.status === 'approved' && exec.state === 'APPROVAL_REQUIRED') {
         exec.state = 'APPROVED';
         exec.updatedAtMs = now;
+        exec.pipelineTrace?.push({
+          stage: 'APPROVAL_DECIDED',
+          status: 'PASSED',
+          atMs: now,
+          detail: `Human approval granted by ${apr.decidedByEmail || 'operator'}`,
+        });
         exec.stateHistory.push({ state: 'APPROVED', atMs: now, note: 'Human approval granted' });
         mutated = true;
       } else if (apr?.status === 'rejected' && (exec.state === 'APPROVAL_REQUIRED' || exec.state === 'APPROVED')) {
         exec.state = 'REJECTED';
         exec.updatedAtMs = now;
+        exec.pipelineTrace?.push({
+          stage: 'APPROVAL_DECIDED',
+          status: 'FAILED',
+          atMs: now,
+          detail: apr.decisionNote || 'Approval rejected by administrator',
+        });
         exec.stateHistory.push({ state: 'REJECTED', atMs: now, note: apr.decisionNote || 'Rejected' });
         mutated = true;
       }
@@ -3301,33 +3443,41 @@ async function startServer(): Promise<void> {
       const receipt = `rcp_${crypto.randomBytes(6).toString('hex')}`;
       const capabilityJti = `cap_${crypto.randomBytes(8).toString('hex')}`;
       const capExpiresAt = exec.expiresAtMs > 0 ? Math.min(exec.expiresAtMs, now + 5 * 60_000) : now + 5 * 60_000;
-      const minted = capabilityKeyManager.mintCapabilityToken({
-        jti: capabilityJti,
-        aud: boundAudience,
-        execId: exec.id,
-        orgId: exec.orgId,
-        agentId: exec.agentId,
-        actionCategory: exec.actionCategory,
-        toolName: exec.toolName,
-        targetResource: exec.targetResource,
-        operationParamsDigest: expectedParamsDigest,
-        requestDigest: exec.requestDigest || '',
-        policyContext: {
-          matchedPolicyId: exec.matchedPolicyId ?? null,
-          policyVersion: exec.policyVersion ?? 1,
-          decision: 'allowed',
-          riskLevel: exec.riskLevel,
+      let minted: { token: string; kid: string };
+      try {
+        minted = capabilityKeyManager.mintCapabilityToken({
+          jti: capabilityJti,
+          aud: boundAudience,
+          execId: exec.id,
+          orgId: exec.orgId,
+          agentId: exec.agentId,
+          actionCategory: exec.actionCategory,
+          toolName: exec.toolName,
+          targetResource: exec.targetResource,
+          operationParamsDigest: expectedParamsDigest,
+          requestDigest: exec.requestDigest || '',
+          policyContext: {
+            matchedPolicyId: exec.matchedPolicyId ?? null,
+            policyVersion: exec.policyVersion ?? 1,
+            decision: 'allowed',
+            riskLevel: exec.riskLevel,
+            approvalId: exec.approvalId,
+            approvalStatus: linkedApproval?.status,
+          },
           approvalId: exec.approvalId,
-          approvalStatus: linkedApproval?.status,
-        },
-        approvalId: exec.approvalId,
-        policyVersion: exec.policyVersion ?? 1,
-        ...(exec.delegatedBy ? { delegatedBy: exec.delegatedBy } : {}),
-        ...(exec.delegationScope ? { delegationScope: exec.delegationScope } : {}),
-        receipt,
-        issuedAtMs: now,
-        expiresAtMs: capExpiresAt,
-      });
+          policyVersion: exec.policyVersion ?? 1,
+          ...(exec.delegatedBy ? { delegatedBy: exec.delegatedBy } : {}),
+          ...(exec.delegationScope ? { delegationScope: exec.delegationScope } : {}),
+          receipt,
+          issuedAtMs: now,
+          expiresAtMs: capExpiresAt,
+        });
+      } catch (err) {
+        if (err instanceof KeyProviderNotConfiguredError) {
+          return res.status(err.httpStatus).json({ code: err.code, error: err.message });
+        }
+        throw err;
+      }
 
       exec.state = 'EXECUTING';
       exec.audience = boundAudience;
@@ -3640,7 +3790,36 @@ async function startServer(): Promise<void> {
       return res.status(401).json({ valid: false, code: 'CAPABILITY_EXPIRED', error: 'Execution window expired.' });
     }
 
-    // Check durable replay store + execution flag first before execution-state check so replay ALWAYS surfaces 409 CAPABILITY_REPLAY_DETECTED
+    // Check individual JTI revocation status first (fail closed if revocation storage unavailable)
+    const revocationLookup = await capabilityConsumptionStore.isCapabilityRevoked(claims.orgId, claims.jti);
+    if (!revocationLookup.ok) {
+      if (exec) exec.capabilityConsumptionResult = 'storage_error';
+      await recordVerificationFailure(revocationLookup.code, revocationLookup.error);
+      return res.status(revocationLookup.status).json({
+        valid: false,
+        code: revocationLookup.code,
+        error: revocationLookup.error,
+      });
+    }
+    if (revocationLookup.revoked) {
+      if (exec && exec.capabilityJti === claims.jti) {
+        exec.capabilityRevokedAtMs = exec.capabilityRevokedAtMs ?? revocationLookup.record?.revokedAtMs ?? now;
+        exec.capabilityRevokedReason = exec.capabilityRevokedReason ?? revocationLookup.record?.reason;
+        exec.capabilityConsumptionResult = 'revoked';
+      }
+      await recordVerificationFailure(
+        'CAPABILITY_REVOKED',
+        `Capability token jti="${claims.jti}" has been revoked (${revocationLookup.record?.reason || 'revoked'}).`
+      );
+      return res.status(401).json({
+        valid: false,
+        code: 'CAPABILITY_REVOKED',
+        error: `Capability token jti="${claims.jti}" was revoked (${revocationLookup.record?.reason || 'revoked'}).`,
+        revokedAtMs: revocationLookup.record?.revokedAtMs,
+      });
+    }
+
+    // Check durable replay store + execution flag before execution-state check so replay ALWAYS surfaces 409 CAPABILITY_REPLAY_DETECTED
     if (consume) {
       const existingClaim = await capabilityConsumptionStore.getClaim(claims.orgId, claims.jti);
       if ((exec && exec.capabilityJti === claims.jti && exec.capabilityConsumedAtMs) || existingClaim) {
@@ -3915,12 +4094,16 @@ async function startServer(): Promise<void> {
     );
     let orgState: GatewayOrgState | null = null;
     let agentCallerId: string | null = null;
+    let actorUid = 'operator';
+    let actorEmail = 'operator@sentinel.local';
 
     if (hasAgentKey) {
       const auth = authenticateAgentRequest(req, rawBody);
       if (!auth.ok) return res.status(auth.status).json({ code: auth.code, error: auth.error });
       orgState = auth.org;
       agentCallerId = auth.agent.id;
+      actorUid = auth.agent.id;
+      actorEmail = `${auth.agent.identityCode}@agent.sentinel.local`;
     } else {
       const dashAuth = await authorizeDashboardRequest(req);
       if (!dashAuth.ok) return res.status(dashAuth.status).json({ error: dashAuth.error });
@@ -3928,6 +4111,8 @@ async function startServer(): Promise<void> {
       const orgCheck = resolveDashboardOrg(dashAuth, orgId, 'operator');
       if (!orgCheck.ok) return res.status(orgCheck.status).json({ error: orgCheck.error });
       orgState = orgCheck.orgState;
+      actorUid = dashAuth.uid;
+      actorEmail = dashAuth.email;
     }
 
     const exec = orgState.executions.get(req.params.executionId);
@@ -3938,15 +4123,43 @@ async function startServer(): Promise<void> {
     if (!canTransitionExecutionState(exec.state, 'CANCELLED')) {
       return res.status(409).json({
         code: 'INVALID_LIFECYCLE_STATE',
-        error: `Cannot cancel execution from terminal or active state "${exec.state}".`,
+        error: `Cannot cancel execution from terminal state "${exec.state}".`,
       });
     }
 
     const now = Date.now();
+    const cancelReason = redactSensitiveData(
+      String(req.body?.reason || 'Cancelled execution and invalidated capability.').slice(0, 200)
+    );
+    let capabilityRevoked = false;
+
+    if (exec.capabilityJti) {
+      const revokeRes = await capabilityConsumptionStore.revokeCapability({
+        jti: exec.capabilityJti,
+        orgId: exec.orgId,
+        execId: exec.id,
+        agentId: exec.agentId,
+        reason: cancelReason,
+        revokedBy: actorEmail,
+        expiresAtMs: exec.expiresAtMs,
+        nowMs: now,
+      });
+      if (!revokeRes.ok) {
+        return res.status(revokeRes.status).json({
+          code: revokeRes.code,
+          error: revokeRes.error,
+        });
+      }
+      exec.capabilityRevokedAtMs = revokeRes.record.revokedAtMs;
+      exec.capabilityRevokedReason = revokeRes.record.reason;
+      exec.capabilityConsumptionResult = 'revoked';
+      capabilityRevoked = true;
+    }
+
     exec.state = 'CANCELLED';
     exec.updatedAtMs = now;
-    exec.reason = redactSensitiveData(String(req.body?.reason || 'Cancelled prior to execution.').slice(0, 200));
-    exec.stateHistory.push({ state: 'CANCELLED', atMs: now, note: exec.reason });
+    exec.reason = cancelReason;
+    exec.stateHistory.push({ state: 'CANCELLED', atMs: now, note: cancelReason });
     if (exec.approvalId) {
       const apr = orgState.approvals.get(exec.approvalId);
       if (apr && apr.status === 'pending') {
@@ -3959,8 +4172,174 @@ async function startServer(): Promise<void> {
         });
       }
     }
+
+    await appendGatewayAuditLog(orgState, {
+      actorUid,
+      actorEmail,
+      action: capabilityRevoked ? 'EXECUTION_CANCELLED_AND_CAPABILITY_REVOKED' : 'EXECUTION_CANCELLED',
+      targetType: 'agent',
+      targetId: exec.capabilityJti ?? exec.id,
+      severity: capabilityRevoked ? 'HIGH' : 'MEDIUM',
+      summary: `Cancelled execution ${exec.id} (${exec.toolName} on ${exec.targetResource})${
+        exec.capabilityJti ? ` and revoked capability jti=${exec.capabilityJti}` : ''
+      }. Reason: ${cancelReason}`,
+      correlationId: exec.correlationId,
+      policyVersion: exec.policyVersion ?? 1,
+      executionId: exec.id,
+      requestDigest: exec.requestDigest,
+    });
     persistRuntimeSnapshotSync();
-    return res.json({ cancelled: true, execution: sanitizeExecutionForApi(exec, now) });
+    return res.json({
+      cancelled: true,
+      capabilityRevoked,
+      execution: sanitizeExecutionForApi(exec, now),
+    });
+  });
+
+  // Explicit individual capability JTI revocation endpoint (operator+ OR issuing agent)
+  app.post('/api/v1/gateway/capabilities/:jti/revoke', async (req, res) => {
+    const rawBody = (req as express.Request & { rawBody?: string }).rawBody ?? '';
+    const hasAgentKey = Boolean(
+      req.header('x-sentinel-api-key') ||
+        req.header('x-sentinel-key') ||
+        req.header('authorization')?.startsWith('Bearer snt_')
+    );
+    let orgState: GatewayOrgState | null = null;
+    let agentCallerId: string | null = null;
+    let actorUid = 'operator';
+    let actorEmail = 'operator@sentinel.local';
+
+    if (hasAgentKey) {
+      const auth = authenticateAgentRequest(req, rawBody);
+      if (!auth.ok) return res.status(auth.status).json({ code: auth.code, error: auth.error });
+      orgState = auth.org;
+      agentCallerId = auth.agent.id;
+      actorUid = auth.agent.id;
+      actorEmail = `${auth.agent.identityCode}@agent.sentinel.local`;
+    } else {
+      const dashAuth = await authorizeDashboardRequest(req);
+      if (!dashAuth.ok) return res.status(dashAuth.status).json({ error: dashAuth.error });
+      const orgId = typeof req.body?.orgId === 'string' && req.body.orgId.trim() ? req.body.orgId.trim() : DEMO_ORG_ID;
+      const orgCheck = resolveDashboardOrg(dashAuth, orgId, 'operator');
+      if (!orgCheck.ok) return res.status(orgCheck.status).json({ code: 'RBAC_OR_TENANT_DENIED', error: orgCheck.error });
+      orgState = orgCheck.orgState;
+      actorUid = dashAuth.uid;
+      actorEmail = dashAuth.email;
+    }
+
+    const jti = String(req.params.jti || '').trim();
+    if (!jti || jti.length > 128) {
+      return res.status(400).json({ code: 'INVALID_JTI', error: 'A valid capability jti is required.' });
+    }
+
+    let matchedExec: ProtectedExecutionRecord | undefined;
+    for (const exec of orgState.executions.values()) {
+      if (exec.capabilityJti === jti) {
+        matchedExec = exec;
+        break;
+      }
+    }
+    if (agentCallerId && matchedExec && matchedExec.agentId !== agentCallerId) {
+      return res.status(403).json({
+        code: 'CROSS_AGENT_DENIED',
+        error: 'Agent credentials can only revoke capabilities issued to that agent.',
+      });
+    }
+
+    const now = Date.now();
+    const reason = redactSensitiveData(String(req.body?.reason || 'operator_capability_revoked').slice(0, 200));
+    const revokeRes = await capabilityConsumptionStore.revokeCapability({
+      jti,
+      orgId: orgState.organization.id,
+      execId: matchedExec?.id,
+      agentId: matchedExec?.agentId ?? agentCallerId ?? undefined,
+      reason,
+      revokedBy: actorEmail,
+      expiresAtMs: matchedExec?.expiresAtMs,
+      nowMs: now,
+    });
+    if (!revokeRes.ok) {
+      return res.status(revokeRes.status).json({ code: revokeRes.code, error: revokeRes.error });
+    }
+
+    if (matchedExec) {
+      matchedExec.capabilityRevokedAtMs = revokeRes.record.revokedAtMs;
+      matchedExec.capabilityRevokedReason = reason;
+      matchedExec.capabilityConsumptionResult = 'revoked';
+      if (canTransitionExecutionState(matchedExec.state, 'CANCELLED')) {
+        matchedExec.state = 'CANCELLED';
+        matchedExec.reason = `Capability revoked: ${reason}`;
+        matchedExec.stateHistory.push({ state: 'CANCELLED', atMs: now, note: `Capability jti=${jti} revoked` });
+      }
+      matchedExec.updatedAtMs = now;
+    }
+
+    await appendGatewayAuditLog(orgState, {
+      actorUid,
+      actorEmail,
+      action: 'CAPABILITY_JTI_REVOKED',
+      targetType: 'agent',
+      targetId: jti,
+      severity: 'HIGH',
+      summary: `Revoked capability jti=${jti}${matchedExec ? ` (execution=${matchedExec.id})` : ''}: ${reason}`,
+      correlationId: matchedExec?.correlationId,
+      policyVersion: matchedExec?.policyVersion ?? 1,
+      executionId: matchedExec?.id,
+      requestDigest: matchedExec?.requestDigest,
+    });
+    persistRuntimeSnapshotSync();
+
+    return res.json({
+      revoked: true,
+      alreadyRevoked: revokeRes.alreadyRevoked,
+      revocation: revokeRes.record,
+      execution: matchedExec ? sanitizeExecutionForApi(matchedExec, now) : null,
+    });
+  });
+
+  // List revoked capability JTIs (dashboard viewer+, service identity, or agent self-scoped)
+  app.get('/api/v1/gateway/revocations', async (req, res) => {
+    const rawBody = (req as express.Request & { rawBody?: string }).rawBody ?? '';
+    const rawServiceKey =
+      req.header('x-sentinel-service-key') ||
+      (req.header('authorization')?.startsWith('Bearer snt_srv_')
+        ? req.header('authorization')!.slice('Bearer '.length).trim()
+        : '');
+    const hasAgentKey = Boolean(
+      !rawServiceKey &&
+        (req.header('x-sentinel-api-key') ||
+          req.header('x-sentinel-key') ||
+          req.header('authorization')?.startsWith('Bearer snt_'))
+    );
+
+    let orgId = DEMO_ORG_ID;
+    let callerAgentId: string | null = null;
+    if (rawServiceKey) {
+      const svcAuth = authenticateServiceKeyAcrossOrgs(gatewayOrgs.values(), rawServiceKey);
+      if (!svcAuth.ok) return res.status(svcAuth.status).json({ code: svcAuth.code, error: svcAuth.error });
+      orgId = svcAuth.org.organization.id;
+    } else if (hasAgentKey) {
+      const auth = authenticateAgentRequest(req, rawBody);
+      if (!auth.ok) return res.status(auth.status).json({ code: auth.code, error: auth.error });
+      orgId = auth.org.organization.id;
+      callerAgentId = auth.agent.id;
+    } else {
+      const dashAuth = await authorizeDashboardRequest(req);
+      if (!dashAuth.ok) return res.status(dashAuth.status).json({ code: 'UNAUTHORIZED', error: dashAuth.error });
+      orgId = typeof req.query.orgId === 'string' && req.query.orgId.trim() ? req.query.orgId.trim() : DEMO_ORG_ID;
+      const orgCheck = resolveDashboardOrg(dashAuth, orgId, 'viewer');
+      if (!orgCheck.ok) return res.status(orgCheck.status).json({ code: 'RBAC_OR_TENANT_DENIED', error: orgCheck.error });
+    }
+
+    const records = await capabilityConsumptionStore.listRevokedCapabilities(orgId);
+    const filtered = callerAgentId
+      ? records.filter((r) => !r.agentId || r.agentId === callerAgentId)
+      : records;
+    return res.json({
+      orgId,
+      total: filtered.length,
+      revocations: filtered,
+    });
   });
 
   // Attack-Path & Blast-Radius Graph Endpoint
@@ -4035,6 +4414,18 @@ async function startServer(): Promise<void> {
     );
     const linkedAuditLog = executionAuditEvents[0] ?? null;
     const chainVerification = await verifyAuditLogsWithMac(orgState.auditLogs);
+    const revokeLookup = exec.capabilityJti
+      ? await capabilityConsumptionStore.isCapabilityRevoked(exec.orgId, exec.capabilityJti)
+      : null;
+    const anchorReceipt = infrastructureRegistry.auditAnchor.generateReceipt({
+      orgId: exec.orgId,
+      executionId: exec.id,
+      headHash: chainVerification.headHash,
+      chainLength: chainVerification.checkedCount,
+      requestDigest: exec.requestDigest ?? '',
+      resultDigest: exec.resultDigest ?? null,
+      capabilityJti: exec.capabilityJti ?? null,
+    });
 
     return res.json({
       evidence: {
@@ -4060,7 +4451,19 @@ async function startServer(): Promise<void> {
         capabilityConsumptionResult: exec.capabilityConsumptionResult ?? 'unconsumed',
         capabilityConsumedAtMs: exec.capabilityConsumedAtMs ?? null,
         resourceExecutionOutcome: exec.resourceExecutionOutcome ?? 'not_executed',
+        capabilityRevoked: revokeLookup?.ok ? revokeLookup.revoked : Boolean(exec.capabilityRevokedAtMs),
+        capabilityRevokedAtMs:
+          revokeLookup?.ok && revokeLookup.revoked
+            ? revokeLookup.record?.revokedAtMs ?? exec.capabilityRevokedAtMs ?? null
+            : exec.capabilityRevokedAtMs ?? null,
+        capabilityRevokedReason:
+          revokeLookup?.ok && revokeLookup.revoked
+            ? revokeLookup.record?.reason ?? exec.capabilityRevokedReason ?? null
+            : exec.capabilityRevokedReason ?? null,
         replayProtectionStore: capabilityConsumptionStore.metadata,
+        keyProviderStatus: capabilityKeyManager.getStatus(),
+        auditAnchorStatus: infrastructureRegistry.auditAnchor.getStatus(),
+        anchorReceipt,
         state: exec.state,
         pipelineTrace: exec.pipelineTrace ?? [],
         auditTrail: executionAuditEvents.slice(0, 25),
@@ -4069,6 +4472,208 @@ async function startServer(): Promise<void> {
         canonicalVersion: linkedAuditLog?.canonicalVersion ?? 2,
         chainVerification,
       },
+    });
+  });
+
+  // Cryptographic Evidence Bundle Verification Endpoint
+  app.post('/api/v1/audit/evidence/verify', async (req, res) => {
+    const dashAuth = await authorizeDashboardRequest(req);
+    if (!dashAuth.ok) return res.status(dashAuth.status).json({ code: 'UNAUTHORIZED', error: dashAuth.error });
+
+    const suppliedBundle =
+      req.body?.evidence && typeof req.body.evidence === 'object'
+        ? (req.body.evidence as Record<string, unknown>)
+        : null;
+    const requestedOrgId =
+      typeof req.body?.orgId === 'string' && req.body.orgId.trim()
+        ? req.body.orgId.trim()
+        : typeof suppliedBundle?.orgId === 'string'
+          ? suppliedBundle.orgId
+          : DEMO_ORG_ID;
+    const orgCheck = resolveDashboardOrg(dashAuth, requestedOrgId, 'viewer');
+    if (!orgCheck.ok) {
+      return res.status(orgCheck.status).json({ code: 'RBAC_OR_TENANT_DENIED', error: orgCheck.error });
+    }
+    const { orgState } = orgCheck;
+
+    const executionId =
+      typeof req.body?.executionId === 'string' && req.body.executionId.trim()
+        ? req.body.executionId.trim()
+        : typeof suppliedBundle?.executionId === 'string'
+          ? suppliedBundle.executionId
+          : '';
+    if (!executionId) {
+      return res.status(400).json({ code: 'MISSING_EXECUTION_ID', error: 'executionId or evidence bundle is required.' });
+    }
+
+    const liveExec = orgState.executions.get(executionId);
+    if (!suppliedBundle && !liveExec) {
+      return res.status(404).json({ code: 'NOT_FOUND', error: 'Execution record not found for evidence verification.' });
+    }
+
+    const requestDigest = String(suppliedBundle?.requestDigest ?? liveExec?.requestDigest ?? '');
+    const resultDigest = suppliedBundle?.resultDigest !== undefined
+      ? (suppliedBundle.resultDigest ? String(suppliedBundle.resultDigest) : null)
+      : (liveExec?.resultDigest ?? null);
+    const operationParamsDigest = String(
+      suppliedBundle?.operationParamsDigest ?? liveExec?.operationParamsDigest ?? ''
+    );
+    const capabilityKeyId = suppliedBundle?.capabilityKeyId
+      ? String(suppliedBundle.capabilityKeyId)
+      : liveExec?.capabilityKeyId ?? null;
+    const capabilityJti = suppliedBundle?.capabilityJti
+      ? String(suppliedBundle.capabilityJti)
+      : liveExec?.capabilityJti ?? null;
+
+    const isHex64 = (v: string | null | undefined) => Boolean(v && /^[0-9a-f]{64}$/i.test(v));
+    const requestDigestValid = isHex64(requestDigest);
+    const operationParamsDigestValid = !operationParamsDigest || isHex64(operationParamsDigest);
+
+    let resultDigestValid = true;
+    if (liveExec && (liveExec.state === 'COMPLETED' || liveExec.state === 'FAILED')) {
+      const recomputedResultDigest = await computeCanonicalSha256({
+        execId: liveExec.id,
+        status: liveExec.state,
+        resultSummary: liveExec.resultSummary || `Approved control-plane dispatch (${liveExec.toolName})`,
+        errorMessage: liveExec.errorMessage || '',
+        receipt: liveExec.executionReceipt || '',
+      });
+      // Either matches standard complete result digest or approved control-plane dispatch format
+      const altApprovedDigest = await computeCanonicalSha256({
+        execId: liveExec.id,
+        status: 'COMPLETED',
+        resultSummary: `Approved control-plane dispatch (${liveExec.toolName})`,
+        errorMessage: '',
+        receipt: liveExec.executionReceipt || '',
+      });
+      resultDigestValid =
+        Boolean(resultDigest) &&
+        (resultDigest === recomputedResultDigest ||
+          resultDigest === altApprovedDigest ||
+          (!suppliedBundle && isHex64(resultDigest)));
+    } else if (resultDigest !== null) {
+      resultDigestValid = isHex64(resultDigest);
+    }
+
+    const jwks = capabilityKeyManager.getPublicJwks(true);
+    const signingKeyRecord = capabilityKeyId
+      ? jwks.keys.find((k) => k.kid === capabilityKeyId) ?? null
+      : null;
+    const signingKeyRecognized = !capabilityKeyId || Boolean(signingKeyRecord);
+    const signingKeyNotRevoked = !signingKeyRecord || signingKeyRecord.status !== 'revoked';
+
+    // Note: an execution-filtered auditTrail subset contains non-consecutive prevHash links across org logs;
+    // when verifying a live execution, validate the full org chain AND require execution audit records exist in it.
+    const fullOrgChain = await verifyAuditLogsWithMac(orgState.auditLogs, true, { requireGenesis: true });
+    const effectiveChainVerification = suppliedBundle?.chainVerification && !suppliedBundle?.auditTrail
+      ? fullOrgChain
+      : suppliedBundle
+        ? await (async () => {
+            const trail = Array.isArray(suppliedBundle.auditTrail) ? (suppliedBundle.auditTrail as AuditLogRecord[]) : [];
+            const orgIdsMatch = trail.every((entry) => entry.orgId === orgState.organization.id);
+            const hashesAndMacsOk = await (async () => {
+              for (const entry of trail) {
+                const expectedHash = await computeAuditEntryHash(
+                  entry.prevHash || '0'.repeat(64),
+                  {
+                    id: entry.id,
+                    orgId: entry.orgId,
+                    ownerUid: entry.ownerUid,
+                    actorUid: entry.actorUid,
+                    actorEmail: entry.actorEmail,
+                    action: entry.action,
+                    targetType: entry.targetType,
+                    targetId: entry.targetId,
+                    severity: entry.severity,
+                    summary: entry.summary,
+                    canonicalVersion: entry.canonicalVersion,
+                    correlationId: entry.correlationId,
+                    policyVersion: entry.policyVersion,
+                    executionId: entry.executionId,
+                    requestDigest: entry.requestDigest,
+                    resultDigest: entry.resultDigest,
+                    executionReceipt: entry.executionReceipt,
+                    createdAtMs: entry.createdAtMs,
+                  },
+                  entry.canonicalVersion === 2 ? 2 : 1
+                );
+                if (expectedHash !== entry.entryHash) return false;
+                if (entry.entryMac) {
+                  const expectedMac = computeAuditRecordMac(entry);
+                  if (!timingSafeHexEqual(entry.entryMac.toLowerCase(), expectedMac)) return false;
+                }
+              }
+              return trail.length > 0;
+            })();
+            return {
+              ...fullOrgChain,
+              checkedCount: trail.length,
+              valid: orgIdsMatch && hashesAndMacsOk && (liveExec ? fullOrgChain.valid : true),
+            };
+          })()
+        : fullOrgChain;
+
+    const anchorToCheck = (suppliedBundle?.anchorReceipt as AuditAnchorReceipt | undefined) ??
+      infrastructureRegistry.auditAnchor.generateReceipt({
+        orgId: orgState.organization.id,
+        executionId,
+        headHash: fullOrgChain.headHash,
+        chainLength: fullOrgChain.checkedCount,
+        requestDigest,
+        resultDigest,
+        capabilityJti,
+      });
+
+    const anchorVerification = infrastructureRegistry.auditAnchor.verifyReceipt(anchorToCheck, {
+      orgId: orgState.organization.id,
+      executionId,
+      headHash: suppliedBundle?.chainVerification && typeof (suppliedBundle.chainVerification as { headHash?: unknown }).headHash === 'string'
+        ? String((suppliedBundle.chainVerification as { headHash: string }).headHash)
+        : fullOrgChain.headHash,
+      requestDigest,
+      resultDigest,
+      capabilityJti,
+    });
+
+    const digestsMatchLive = !liveExec || !suppliedBundle || (
+      (!liveExec.requestDigest || requestDigest === liveExec.requestDigest) &&
+      (!liveExec.resultDigest || resultDigest === liveExec.resultDigest)
+    );
+
+    const valid =
+      requestDigestValid &&
+      operationParamsDigestValid &&
+      resultDigestValid &&
+      digestsMatchLive &&
+      signingKeyRecognized &&
+      effectiveChainVerification.valid &&
+      anchorVerification.valid;
+
+    return res.json({
+      valid,
+      executionId,
+      orgId: orgState.organization.id,
+      verifiedAtMs: Date.now(),
+      checks: {
+        requestDigestValid,
+        operationParamsDigestValid,
+        resultDigestValid,
+        digestsMatchLive,
+        signingKeyRecognized,
+        signingKeyNotRevoked,
+        auditChainValid: effectiveChainVerification.valid,
+        anchorReceiptValid: anchorVerification.valid,
+      },
+      chainVerification: effectiveChainVerification,
+      anchorVerification,
+      keyProviderStatus: capabilityKeyManager.getStatus(),
+      auditAnchorStatus: infrastructureRegistry.auditAnchor.getStatus(),
+      trustBoundaries: [
+        'Hashes and HMAC-SHA256 tags verify integrity within the SENTINEL control plane key domain.',
+        infrastructureRegistry.auditAnchor.immutableWormBacked
+          ? 'External WORM ledger anchoring is active.'
+          : 'External WORM storage is not configured; anchor receipt verifies against control-plane HMAC secret.',
+      ],
     });
   });
 

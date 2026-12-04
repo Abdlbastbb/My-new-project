@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Lock, Play, Plus, ShieldCheck } from 'lucide-react';
+import { Lock, Play, Plus, ShieldCheck, X } from 'lucide-react';
 import {
   summarizePolicyToggleImpact,
   validateUtcWindowSpec,
@@ -10,10 +10,16 @@ import {
 } from '../lib/sentinelEngine';
 import { useSentinel } from '../lib/sentinelStore';
 import {
+  ConfirmActionDialog,
   EmptyState,
+  InlineNotice,
   MetricTile,
   PageHeader,
   SegmentedTabs,
+  SNT_BTN_PRIMARY,
+  SNT_BTN_SECONDARY,
+  SNT_INPUT_CLASS,
+  SNT_SELECT_CLASS,
   SurfacePanel,
 } from './SentinelPrimitives';
 
@@ -61,6 +67,7 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
   const [policyFormError, setPolicyFormError] = useState<string | null>(null);
   const [driftBanner, setDriftBanner] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [confirmDisablePolicy, setConfirmDisablePolicy] = useState<PolicyRecord | null>(null);
 
   const [ttlMinutes, setTtlMinutes] = useState(
     String(workspace?.organization.approvalTtlMinutes ?? 60)
@@ -91,6 +98,15 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
       setTab(initialTab);
     }
   }, [initialTab]);
+
+  useEffect(() => {
+    if (!showCreate) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowCreate(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showCreate]);
 
   if (!workspace) return null;
 
@@ -136,7 +152,7 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
     }
   };
 
-  const handleTogglePolicy = async (pol: PolicyRecord) => {
+  const applyTogglePolicy = async (pol: PolicyRecord) => {
     const impact = summarizePolicyToggleImpact({
       policy: pol,
       inFlightExecutions: gatewayExecutions,
@@ -149,6 +165,14 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
       );
     }
     await togglePolicy(pol.id, !pol.enabled);
+  };
+
+  const handleTogglePolicyClick = async (pol: PolicyRecord) => {
+    if (pol.enabled) {
+      setConfirmDisablePolicy(pol);
+      return;
+    }
+    await applyTogglePolicy(pol);
   };
 
   const handleSaveOrgGuardrails = async (e: FormEvent) => {
@@ -189,7 +213,7 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="Policy & Governance"
+        eyebrow="Authorization & Policy"
         title="Permission Policies, Dry-Run Simulator & Guardrails"
         description="Deterministic rules evaluated server-side before execution, dry-run validation, and tenant-wide zero-trust bounds."
         actions={
@@ -199,7 +223,7 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
               setPolicyFormError(null);
               setShowCreate(true);
             }}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white rounded-md transition-colors"
+            className={SNT_BTN_PRIMARY}
           >
             <Plus className="w-4 h-4" />
             <span>Create Policy</span>
@@ -208,12 +232,12 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
       />
 
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <MetricTile label="Active Rules" value={activePolicies} tone="emerald" />
-        <MetricTile label="Deny Rules" value={denyPolicies} tone="red" />
-        <MetricTile label="Approval Gates" value={gatedPolicies} tone="amber" />
+        <MetricTile label="Active Rules" value={activePolicies} tone="nominal" />
+        <MetricTile label="Deny Rules" value={denyPolicies} tone={denyPolicies > 0 ? 'critical' : 'default'} />
+        <MetricTile label="Approval Gates" value={gatedPolicies} tone={gatedPolicies > 0 ? 'warning' : 'default'} />
         <MetricTile
           label="Auto-Block Score"
-          value={`≥ ${workspace.organization.autoBlockThreshold ?? 95}/100`}
+          value={`>= ${workspace.organization.autoBlockThreshold ?? 95}/100`}
         />
       </section>
 
@@ -229,19 +253,9 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
       />
 
       {driftBanner && (
-        <div
-          role="status"
-          className="bg-amber-950/35 border border-amber-700/50 rounded-md px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-amber-200"
-        >
-          <span>{driftBanner}</span>
-          <button
-            type="button"
-            onClick={() => setDriftBanner(null)}
-            className="text-amber-300 hover:text-white font-medium shrink-0"
-          >
-            Dismiss
-          </button>
-        </div>
+        <InlineNotice tone="warning" onDismiss={() => setDriftBanner(null)}>
+          {driftBanner}
+        </InlineNotice>
       )}
 
       {tab === 'policies' && (
@@ -254,7 +268,7 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
           ) : (
             <>
               {/* Mobile cards */}
-              <div className="md:hidden divide-y divide-slate-800/70">
+              <div className="md:hidden divide-y divide-[var(--snt-border)]">
                 {workspace.policies.map((pol) => {
                   const targetAgent =
                     pol.targetAgentId === 'all'
@@ -265,39 +279,39 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
                     <div key={pol.id} className="p-4 space-y-2 text-xs">
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <p className="font-medium text-slate-100">
+                          <p className="font-medium text-[var(--snt-text-primary)]">
                             {pol.name}{' '}
-                            <span className="font-mono text-[10px] text-slate-500">
+                            <span className="font-mono text-[10px] text-[var(--snt-text-muted)]">
                               v{pol.version ?? 1}
                             </span>
                           </p>
-                          <p className="text-[11px] text-slate-400">{targetAgent}</p>
+                          <p className="text-[11px] text-[var(--snt-text-secondary)]">{targetAgent}</p>
                         </div>
                         <span
                           className={`font-mono font-medium ${
                             pol.effect === 'deny'
-                              ? 'text-red-400'
+                              ? 'text-[var(--snt-crit-text)]'
                               : pol.effect === 'require_approval'
-                                ? 'text-amber-300'
-                                : 'text-emerald-400'
+                                ? 'text-[var(--snt-warn-text)]'
+                                : 'text-[var(--snt-ok-text)]'
                           }`}
                         >
                           {pol.effect}
                         </span>
                       </div>
-                      <p className="font-mono text-[11px] text-slate-300">
+                      <p className="font-mono text-[11px] text-[var(--snt-text-secondary)]">
                         {pol.actionCategory} · tool={pol.toolPattern || '*'} · res=
                         {pol.resourcePattern || '*'}
                       </p>
                       <div className="flex items-center justify-between pt-1">
-                        <span className="font-mono text-[11px] text-slate-400">
+                        <span className="font-mono text-[11px] text-[var(--snt-text-muted)]">
                           {pol.allowedHoursUtc || '24/7'} ·{' '}
                           {pol.maxCostPerCallUsd > 0 ? `$${pol.maxCostPerCallUsd.toFixed(2)}` : 'No cap'}
                         </span>
                         <button
                           type="button"
-                          onClick={() => handleTogglePolicy(pol)}
-                          className="px-2.5 py-1 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 rounded"
+                          onClick={() => handleTogglePolicyClick(pol)}
+                          className={`${SNT_BTN_SECONDARY} !px-2.5 !py-1`}
                         >
                           {pol.enabled ? 'Disable' : 'Enable'}
                         </button>
@@ -311,7 +325,7 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
               <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead>
-                    <tr className="border-b border-slate-800 text-slate-400 bg-[#0A0F1D]">
+                    <tr className="border-b border-[var(--snt-border)] text-[var(--snt-text-muted)] bg-[var(--snt-bg-table-head)]">
                       <th className="py-3 px-4 font-medium">Policy &amp; Version</th>
                       <th className="py-3 px-4 font-medium">Scope</th>
                       <th className="py-3 px-4 font-medium">Category &amp; Patterns</th>
@@ -322,7 +336,7 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
                       <th className="py-3 px-4 font-medium text-right">Action</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800/70">
+                  <tbody className="divide-y divide-[var(--snt-border)]">
                     {workspace.policies.map((pol) => {
                       const targetAgent =
                         pol.targetAgentId === 'all'
@@ -330,48 +344,52 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
                           : workspace.agents.find((a) => a.id === pol.targetAgentId)?.name ||
                             pol.targetAgentId;
                       return (
-                        <tr key={pol.id} className="hover:bg-slate-800/20">
+                        <tr key={pol.id} className="hover:bg-[var(--snt-bg-hover)]">
                           <td className="py-3 px-4">
                             <div className="flex items-center gap-2">
-                              <p className="font-medium text-slate-100">{pol.name}</p>
-                              <span className="font-mono text-[10px] text-slate-500">
+                              <p className="font-medium text-[var(--snt-text-primary)]">{pol.name}</p>
+                              <span className="font-mono text-[10px] text-[var(--snt-text-muted)]">
                                 v{pol.version ?? 1}
                               </span>
                             </div>
                             {pol.description && (
-                              <p className="text-[11px] text-slate-500 mt-0.5">{pol.description}</p>
+                              <p className="text-[11px] text-[var(--snt-text-muted)] mt-0.5">
+                                {pol.description}
+                              </p>
                             )}
                           </td>
-                          <td className="py-3 px-4 text-slate-300">{targetAgent}</td>
-                          <td className="py-3 px-4 font-mono text-slate-300 space-y-0.5">
+                          <td className="py-3 px-4 text-[var(--snt-text-secondary)]">{targetAgent}</td>
+                          <td className="py-3 px-4 font-mono text-[var(--snt-text-primary)] space-y-0.5">
                             <p>{pol.actionCategory}</p>
-                            <p className="text-[10px] text-slate-500">
+                            <p className="text-[10px] text-[var(--snt-text-muted)]">
                               tool={pol.toolPattern || '*'} · res={pol.resourcePattern || '*'}
                             </p>
                           </td>
-                          <td className="py-3 px-4 font-mono text-[11px] text-slate-400">
+                          <td className="py-3 px-4 font-mono text-[11px] text-[var(--snt-text-secondary)]">
                             {pol.allowedHoursUtc || '24/7'}
                           </td>
                           <td className="py-3 px-4">
                             <span
                               className={`font-mono font-medium ${
                                 pol.effect === 'deny'
-                                  ? 'text-red-400'
+                                  ? 'text-[var(--snt-crit-text)]'
                                   : pol.effect === 'require_approval'
-                                    ? 'text-amber-300'
-                                    : 'text-emerald-400'
+                                    ? 'text-[var(--snt-warn-text)]'
+                                    : 'text-[var(--snt-ok-text)]'
                               }`}
                             >
                               {pol.effect}
                             </span>
                           </td>
-                          <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-300">
+                          <td className="py-3 px-4 text-right font-mono tabular-nums text-[var(--snt-text-secondary)]">
                             {pol.maxCostPerCallUsd > 0 ? `$${pol.maxCostPerCallUsd.toFixed(2)}` : 'No cap'}
                           </td>
                           <td className="py-3 px-4">
                             <span
                               className={`font-mono text-xs ${
-                                pol.enabled ? 'text-emerald-400' : 'text-slate-500'
+                                pol.enabled
+                                  ? 'text-[var(--snt-ok-text)]'
+                                  : 'text-[var(--snt-text-muted)]'
                               }`}
                             >
                               {pol.enabled ? 'Active' : 'Disabled'}
@@ -380,8 +398,8 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
                           <td className="py-3 px-4 text-right">
                             <button
                               type="button"
-                              onClick={() => handleTogglePolicy(pol)}
-                              className="px-2.5 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md"
+                              onClick={() => handleTogglePolicyClick(pol)}
+                              className={`${SNT_BTN_SECONDARY} !px-2.5 !py-1.5`}
                             >
                               {pol.enabled ? 'Disable' : 'Enable'}
                             </button>
@@ -405,11 +423,13 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
           <div className="space-y-4">
             <form onSubmit={handleRunSimulation} className="grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
               <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Agent</label>
+                <label className="block text-[11px] text-[var(--snt-text-secondary)] mb-1">
+                  Agent
+                </label>
                 <select
                   value={simAgentId || workspace.agents[0]?.id || ''}
                   onChange={(e) => setSimAgentId(e.target.value)}
-                  className="w-full px-2.5 py-2 text-xs bg-[#070B14] border border-slate-800 rounded-md text-slate-100"
+                  className={`${SNT_SELECT_CLASS} w-full`}
                 >
                   {workspace.agents.map((a) => (
                     <option key={a.id} value={a.id}>
@@ -419,11 +439,13 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
                 </select>
               </div>
               <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Category</label>
+                <label className="block text-[11px] text-[var(--snt-text-secondary)] mb-1">
+                  Category
+                </label>
                 <select
                   value={simCategory}
                   onChange={(e) => setSimCategory(e.target.value as ActionCategory)}
-                  className="w-full px-2.5 py-2 text-xs bg-[#070B14] border border-slate-800 rounded-md text-slate-100"
+                  className={`${SNT_SELECT_CLASS} w-full`}
                 >
                   {CATEGORIES.map((c) => (
                     <option key={c.value} value={c.value}>
@@ -433,39 +455,41 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
                 </select>
               </div>
               <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Tool Name</label>
+                <label className="block text-[11px] text-[var(--snt-text-secondary)] mb-1">
+                  Tool Name
+                </label>
                 <input
                   type="text"
                   value={simToolName}
                   onChange={(e) => setSimToolName(e.target.value)}
-                  className="w-full px-2.5 py-2 text-xs font-mono bg-[#070B14] border border-slate-800 rounded-md text-slate-100"
+                  className={`${SNT_INPUT_CLASS} font-mono`}
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Target Resource</label>
+                <label className="block text-[11px] text-[var(--snt-text-secondary)] mb-1">
+                  Target Resource
+                </label>
                 <input
                   type="text"
                   value={simResource}
                   onChange={(e) => setSimResource(e.target.value)}
-                  className="w-full px-2.5 py-2 text-xs font-mono bg-[#070B14] border border-slate-800 rounded-md text-slate-100"
+                  className={`${SNT_INPUT_CLASS} font-mono`}
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Est. Cost (USD)</label>
+                <label className="block text-[11px] text-[var(--snt-text-secondary)] mb-1">
+                  Est. Cost (USD)
+                </label>
                 <input
                   type="number"
                   step="0.01"
                   min="0"
                   value={simCost}
                   onChange={(e) => setSimCost(e.target.value)}
-                  className="w-full px-2.5 py-2 text-xs font-mono bg-[#070B14] border border-slate-800 rounded-md text-slate-100"
+                  className={`${SNT_INPUT_CLASS} font-mono`}
                 />
               </div>
-              <button
-                type="submit"
-                disabled={simRunning}
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-md"
-              >
+              <button type="submit" disabled={simRunning} className={SNT_BTN_PRIMARY}>
                 <Play className="w-3.5 h-3.5" />
                 <span>{simRunning ? 'Simulating...' : 'Run Dry-Run'}</span>
               </button>
@@ -477,56 +501,65 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
               onChange={(e) => setSimSummary(e.target.value)}
               placeholder="Simulated payload summary (sensitive credentials auto-redacted)"
               aria-label="Simulated payload summary"
-              className="w-full px-3 py-2 text-xs bg-[#070B14] border border-slate-800 rounded-md text-slate-200"
+              className={SNT_INPUT_CLASS}
             />
 
             {simResult && (
-              <div className="border-t border-slate-800/80 pt-4 space-y-3 text-xs">
+              <div className="border-t border-[var(--snt-border)] pt-4 space-y-3 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-3 flex-wrap">
-                    <span className="text-slate-400">Predicted Outcome:</span>
+                    <span className="text-[var(--snt-text-secondary)]">Predicted Outcome:</span>
                     <span
                       className={`font-mono font-semibold ${
                         simResult.governance.decision === 'blocked'
-                          ? 'text-red-400'
+                          ? 'text-[var(--snt-crit-text)]'
                           : simResult.governance.decision === 'pending_approval'
-                            ? 'text-amber-300'
-                            : 'text-emerald-400'
+                            ? 'text-[var(--snt-warn-text)]'
+                            : 'text-[var(--snt-ok-text)]'
                       }`}
                     >
                       {simResult.governance.decision.toUpperCase()}
                     </span>
-                    <span className="font-mono text-slate-400">
+                    <span className="font-mono text-[var(--snt-text-secondary)]">
                       Risk: {simResult.risk.riskScore}/100 ({simResult.risk.riskLevel})
                     </span>
                   </div>
-                  <span className="font-mono text-cyan-300">
+                  <span className="font-mono text-[var(--snt-text-primary)]">
                     Matched: {simResult.explainability.whichPolicyTriggered}
                   </span>
                 </div>
-                <p className="text-slate-300">{simResult.governance.enforcementReason}</p>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-800/60 text-[11px]">
+                <p className="text-[var(--snt-text-primary)]">{simResult.governance.enforcementReason}</p>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-[var(--snt-border)] text-[11px]">
                   <div>
-                    <p className="font-semibold text-slate-400 mb-1">Risk &amp; Behavioral Signals</p>
-                    <ul className="space-y-1 text-slate-300 list-disc list-inside">
+                    <p className="font-semibold text-[var(--snt-text-secondary)] mb-1">
+                      Risk &amp; Behavioral Signals
+                    </p>
+                    <ul className="space-y-1 text-[var(--snt-text-primary)] list-disc list-inside">
                       {simResult.risk.reasons.map((r) => (
                         <li key={r}>{r}</li>
                       ))}
                     </ul>
                   </div>
                   <div>
-                    <p className="font-semibold text-slate-400 mb-1">
+                    <p className="font-semibold text-[var(--snt-text-secondary)] mb-1">
                       Evaluation Trace ({simResult.governance.trace?.candidatePolicies.length ?? 0} candidates)
                     </p>
                     <div className="space-y-1 font-mono">
                       {(simResult.governance.trace?.candidatePolicies ?? []).map((c) => (
-                        <p key={c.policyId} className={c.matched ? 'text-emerald-400' : 'text-slate-500'}>
+                        <p
+                          key={c.policyId}
+                          className={
+                            c.matched ? 'text-[var(--snt-ok-text)]' : 'text-[var(--snt-text-muted)]'
+                          }
+                        >
                           [{c.matched ? 'MATCH' : 'SKIP'}] {c.policyName} v{c.version} ({c.effect})
                           {c.skipReason ? ` — ${c.skipReason}` : ''}
                         </p>
                       ))}
                       {(simResult.governance.trace?.candidatePolicies.length ?? 0) === 0 && (
-                        <p className="text-slate-500">No category-matching policy rules evaluated.</p>
+                        <p className="text-[var(--snt-text-muted)]">
+                          No category-matching policy rules evaluated.
+                        </p>
                       )}
                     </div>
                   </div>
@@ -541,12 +574,12 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
         <div className="space-y-5 max-w-3xl">
           <SurfacePanel>
             <div className="flex items-start gap-3 text-xs">
-              <ShieldCheck className="w-5 h-5 text-blue-400 shrink-0 mt-0.5" />
+              <ShieldCheck className="w-5 h-5 text-[var(--snt-text-primary)] shrink-0 mt-0.5" />
               <div className="space-y-1">
-                <h3 className="text-sm font-semibold text-slate-100">
+                <h3 className="text-sm font-semibold text-[var(--snt-text-primary)]">
                   Mandatory Zero-Trust Critical Risk Gate (Always Active)
                 </h3>
-                <p className="text-slate-400 leading-relaxed">
+                <p className="text-[var(--snt-text-secondary)] leading-relaxed">
                   Regardless of permissive rules, any event scored CRITICAL (&ge; 80/100) is held for human approval, and requests from PAUSED, BLOCKED, REVOKED, or OFFLINE agents fail closed with HTTP 403.
                 </p>
               </div>
@@ -560,7 +593,7 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
             <form onSubmit={handleSaveOrgGuardrails} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs text-slate-300 mb-1.5">
+                  <label className="block text-xs text-[var(--snt-text-secondary)] mb-1.5">
                     Approval Expiration Window (min)
                   </label>
                   <input
@@ -569,11 +602,11 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
                     max={1440}
                     value={ttlMinutes}
                     onChange={(e) => setTtlMinutes(e.target.value)}
-                    className="w-full px-3 py-2 text-xs font-mono bg-[#070B14] border border-slate-800 rounded-md text-slate-100 focus:outline-none focus:border-blue-500"
+                    className={`${SNT_INPUT_CLASS} font-mono`}
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-slate-300 mb-1.5">
+                  <label className="block text-xs text-[var(--snt-text-secondary)] mb-1.5">
                     Rate Limit (events / min / agent)
                   </label>
                   <input
@@ -582,11 +615,11 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
                     max={5000}
                     value={rateLimit}
                     onChange={(e) => setRateLimit(e.target.value)}
-                    className="w-full px-3 py-2 text-xs font-mono bg-[#070B14] border border-slate-800 rounded-md text-slate-100 focus:outline-none focus:border-blue-500"
+                    className={`${SNT_INPUT_CLASS} font-mono`}
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-slate-300 mb-1.5">
+                  <label className="block text-xs text-[var(--snt-text-secondary)] mb-1.5">
                     Monthly Estimated Spend Cap (USD)
                   </label>
                   <input
@@ -594,11 +627,11 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
                     min={50}
                     value={budgetUsd}
                     onChange={(e) => setBudgetUsd(e.target.value)}
-                    className="w-full px-3 py-2 text-xs font-mono bg-[#070B14] border border-slate-800 rounded-md text-slate-100 focus:outline-none focus:border-blue-500"
+                    className={`${SNT_INPUT_CLASS} font-mono`}
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-slate-300 mb-1.5">
+                  <label className="block text-xs text-[var(--snt-text-secondary)] mb-1.5">
                     Auto-Block Risk Threshold (50–100)
                   </label>
                   <input
@@ -607,18 +640,14 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
                     max={100}
                     value={autoBlockThreshold}
                     onChange={(e) => setAutoBlockThreshold(e.target.value)}
-                    className="w-full px-3 py-2 text-xs font-mono bg-[#070B14] border border-slate-800 rounded-md text-slate-100 focus:outline-none focus:border-blue-500"
+                    className={`${SNT_INPUT_CLASS} font-mono`}
                   />
                 </div>
               </div>
 
-              {orgNotice && <p className="text-xs text-emerald-400">{orgNotice}</p>}
+              {orgNotice && <InlineNotice tone="success">{orgNotice}</InlineNotice>}
 
-              <button
-                type="submit"
-                disabled={savingOrg}
-                className="px-4 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-md transition-colors"
-              >
+              <button type="submit" disabled={savingOrg} className={SNT_BTN_PRIMARY}>
                 {savingOrg ? 'Saving Guardrails...' : 'Save Organization Guardrails'}
               </button>
             </form>
@@ -628,7 +657,7 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
 
       {showCreate && (
         <div
-          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Create Permission Policy"
@@ -636,35 +665,33 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
             if (e.target === e.currentTarget) setShowCreate(false);
           }}
         >
-          <div className="bg-[#0D1322] border border-slate-700 rounded-lg max-w-lg w-full max-h-[90vh] overflow-y-auto p-6">
+          <div className="bg-[var(--snt-bg-surface)] border border-[var(--snt-border-strong)] rounded-md max-w-lg w-full max-h-[90vh] overflow-y-auto p-6">
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-2">
-                <Lock className="w-4 h-4 text-blue-400" />
-                <h3 className="font-display text-base font-semibold text-white">
+                <Lock className="w-4 h-4 text-[var(--snt-text-primary)]" />
+                <h3 className="font-display text-base font-semibold text-[var(--snt-text-primary)]">
                   Create Permission Policy
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setShowCreate(false)}
-                className="text-xs text-slate-400 hover:text-white"
+                aria-label="Close modal"
+                className="p-1 text-[var(--snt-text-muted)] hover:text-[var(--snt-text-primary)] cursor-pointer"
               >
-                Close
+                <X className="w-4 h-4" />
               </button>
             </div>
 
             {policyFormError && (
-              <p
-                role="alert"
-                className="mb-3 text-xs text-red-300 bg-red-950/50 border border-red-800/60 rounded p-2.5"
-              >
-                {policyFormError}
-              </p>
+              <div className="mb-3">
+                <InlineNotice tone="error">{policyFormError}</InlineNotice>
+              </div>
             )}
 
             <form onSubmit={handleCreate} className="space-y-4">
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                <label className="block text-xs font-medium text-[var(--snt-text-secondary)] mb-1.5">
                   Policy Name
                 </label>
                 <input
@@ -673,19 +700,19 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="e.g. Gate External Webhook Exports"
-                  className="w-full px-3 py-2 text-xs bg-[#070B14] border border-slate-800 rounded-md text-slate-100 focus:outline-none focus:border-blue-500"
+                  className={SNT_INPUT_CLASS}
                 />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  <label className="block text-xs font-medium text-[var(--snt-text-secondary)] mb-1.5">
                     Target Agent
                   </label>
                   <select
                     value={targetAgentId}
                     onChange={(e) => setTargetAgentId(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-[#070B14] border border-slate-800 rounded-md text-slate-100 focus:outline-none focus:border-blue-500"
+                    className={`${SNT_SELECT_CLASS} w-full`}
                   >
                     <option value="all">All Organization Agents</option>
                     {workspace.agents.map((a) => (
@@ -697,13 +724,13 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  <label className="block text-xs font-medium text-[var(--snt-text-secondary)] mb-1.5">
                     Action Category
                   </label>
                   <select
                     value={actionCategory}
                     onChange={(e) => setActionCategory(e.target.value as ActionCategory)}
-                    className="w-full px-3 py-2 text-xs bg-[#070B14] border border-slate-800 rounded-md text-slate-100 focus:outline-none focus:border-blue-500"
+                    className={`${SNT_SELECT_CLASS} w-full`}
                   >
                     {CATEGORIES.map((c) => (
                       <option key={c.value} value={c.value}>
@@ -716,13 +743,13 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  <label className="block text-xs font-medium text-[var(--snt-text-secondary)] mb-1.5">
                     Enforcement Effect
                   </label>
                   <select
                     value={effect}
                     onChange={(e) => setEffect(e.target.value as PolicyEffect)}
-                    className="w-full px-3 py-2 text-xs bg-[#070B14] border border-slate-800 rounded-md text-slate-100 focus:outline-none focus:border-blue-500"
+                    className={`${SNT_SELECT_CLASS} w-full`}
                   >
                     {EFFECTS.map((ef) => (
                       <option key={ef.value} value={ef.value}>
@@ -733,7 +760,7 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  <label className="block text-xs font-medium text-[var(--snt-text-secondary)] mb-1.5">
                     Max Cost / Call (USD, 0 = none)
                   </label>
                   <input
@@ -742,14 +769,14 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
                     min="0"
                     value={maxCostPerCallUsd}
                     onChange={(e) => setMaxCostPerCallUsd(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-[#070B14] border border-slate-800 rounded-md text-slate-100 focus:outline-none focus:border-blue-500"
+                    className={`${SNT_INPUT_CLASS} font-mono`}
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  <label className="block text-xs font-medium text-[var(--snt-text-secondary)] mb-1.5">
                     Resource Glob Pattern
                   </label>
                   <input
@@ -757,11 +784,11 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
                     value={resourcePattern}
                     onChange={(e) => setResourcePattern(e.target.value)}
                     placeholder="* or prod/*"
-                    className="w-full px-3 py-2 text-xs font-mono bg-[#070B14] border border-slate-800 rounded-md text-slate-100 focus:outline-none focus:border-blue-500"
+                    className={`${SNT_INPUT_CLASS} font-mono`}
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  <label className="block text-xs font-medium text-[var(--snt-text-secondary)] mb-1.5">
                     Tool Glob Pattern
                   </label>
                   <input
@@ -769,11 +796,11 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
                     value={toolPattern}
                     onChange={(e) => setToolPattern(e.target.value)}
                     placeholder="* or stripe.*"
-                    className="w-full px-3 py-2 text-xs font-mono bg-[#070B14] border border-slate-800 rounded-md text-slate-100 focus:outline-none focus:border-blue-500"
+                    className={`${SNT_INPUT_CLASS} font-mono`}
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  <label className="block text-xs font-medium text-[var(--snt-text-secondary)] mb-1.5">
                     Allowed UTC Window
                   </label>
                   <input
@@ -781,13 +808,13 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
                     value={allowedHoursUtc}
                     onChange={(e) => setAllowedHoursUtc(e.target.value)}
                     placeholder="24/7 or 08:00-18:00"
-                    className="w-full px-3 py-2 text-xs font-mono bg-[#070B14] border border-slate-800 rounded-md text-slate-100 focus:outline-none focus:border-blue-500"
+                    className={`${SNT_INPUT_CLASS} font-mono`}
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                <label className="block text-xs font-medium text-[var(--snt-text-secondary)] mb-1.5">
                   Rationale / Governance Description
                 </label>
                 <input
@@ -795,23 +822,19 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder="Describe why this boundary exists"
-                  className="w-full px-3 py-2 text-xs bg-[#070B14] border border-slate-800 rounded-md text-slate-100 focus:outline-none focus:border-blue-500"
+                  className={SNT_INPUT_CLASS}
                 />
               </div>
 
-              <div className="flex justify-end gap-3 pt-2">
+              <div className="flex justify-end gap-3 pt-2 border-t border-[var(--snt-border)]">
                 <button
                   type="button"
                   onClick={() => setShowCreate(false)}
-                  className="px-4 py-2 text-xs font-medium text-slate-300 hover:text-white"
+                  className={SNT_BTN_SECONDARY}
                 >
                   Cancel
                 </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="px-4 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-md"
-                >
+                <button type="submit" disabled={saving} className={SNT_BTN_PRIMARY}>
                   {saving ? 'Saving Policy...' : 'Save Policy'}
                 </button>
               </div>
@@ -819,6 +842,27 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
           </div>
         </div>
       )}
+
+      <ConfirmActionDialog
+        open={Boolean(confirmDisablePolicy)}
+        title="Disable Permission Policy"
+        description={`Disabling "${confirmDisablePolicy?.name ?? ''}" removes this rule from live authorization decisions and increments its version.`}
+        targetLabel={
+          confirmDisablePolicy
+            ? `${confirmDisablePolicy.actionCategory} · ${confirmDisablePolicy.effect}`
+            : undefined
+        }
+        consequence="Any in-flight executions created under older policy versions will trigger POLICY_DRIFT_REAUTH_REQUIRED (409) at /start."
+        severity="warning"
+        confirmLabel="Disable Policy"
+        onCancel={() => setConfirmDisablePolicy(null)}
+        onConfirm={async () => {
+          if (!confirmDisablePolicy) return;
+          const target = confirmDisablePolicy;
+          setConfirmDisablePolicy(null);
+          await applyTogglePolicy(target);
+        }}
+      />
     </div>
   );
 }

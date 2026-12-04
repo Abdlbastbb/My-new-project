@@ -443,3 +443,90 @@ export function createBusinessOperationGuard(
 
   return { enforce };
 }
+
+export interface ExpressLikeRequest {
+  method: string;
+  path?: string;
+  originalUrl?: string;
+  headers: Record<string, string | string[] | undefined>;
+  body?: unknown;
+  params?: Record<string, string>;
+  query?: Record<string, unknown>;
+  sentinelVerification?: VerifyCapabilityResponse;
+}
+
+export interface ExpressLikeResponse {
+  status(code: number): ExpressLikeResponse;
+  json(payload: unknown): unknown;
+}
+
+export type ExpressLikeNext = (err?: unknown) => void;
+
+export interface ExpressPepMiddlewareSpec {
+  actionCategory: ActionCategory;
+  toolName: string;
+  targetResource: string;
+  operationParams?: Record<string, unknown>;
+  expectedIssuer?: string;
+  expectedAudience?: string;
+  expectedOrgId?: string;
+  expectedAgentId?: string;
+  expectedRequestDigest?: string;
+  expectedOperationParamsDigest?: string;
+  consume?: boolean;
+  capabilityHeaderName?: string;
+}
+
+/**
+ * Reusable Express.js Route Policy Enforcement Point (PEP) middleware.
+ *
+ * Verifies Ed25519 capability signature, issuer, audience, tenant, tool/resource scope,
+ * operationParamsDigest, revocation status, and single-use consumption BEFORE calling `next()`.
+ * Always fails closed (401/403/409/503) so unauthorized requests never reach route handlers.
+ */
+export function createExpressPepMiddleware<TReq extends ExpressLikeRequest = ExpressLikeRequest>(
+  pep: ProtectedResourcePepHandle,
+  resolveSpec: (req: TReq) => ExpressPepMiddlewareSpec | Promise<ExpressPepMiddlewareSpec>,
+  defaults?: {
+    expectedIssuer?: string;
+    expectedAudience?: string;
+    expectedOrgId?: string;
+  }
+) {
+  return async (req: TReq, res: ExpressLikeResponse, next: ExpressLikeNext): Promise<void> => {
+    try {
+      const spec = await resolveSpec(req);
+      const verification = await pep.verifyIncomingHeaders(req.headers, {
+        expectedIssuer: spec.expectedIssuer ?? defaults?.expectedIssuer,
+        expectedAudience: spec.expectedAudience ?? defaults?.expectedAudience,
+        expectedOrgId: spec.expectedOrgId ?? defaults?.expectedOrgId,
+        expectedActionCategory: spec.actionCategory,
+        expectedToolName: spec.toolName,
+        expectedTargetResource: spec.targetResource,
+        expectedRequestDigest: spec.expectedRequestDigest,
+        expectedOperationParamsDigest: spec.expectedOperationParamsDigest,
+        expectedOperationParams: spec.operationParams,
+        expectedAgentId: spec.expectedAgentId,
+        consume: spec.consume ?? true,
+        capabilityHeaderName: spec.capabilityHeaderName,
+      });
+      req.sentinelVerification = verification;
+      next();
+    } catch (err) {
+      if (err instanceof SentinelClientError) {
+        res.status(err.status).json({
+          verified: false,
+          code: err.code,
+          error: err.message,
+          ...(err.correlationId ? { correlationId: err.correlationId } : {}),
+        });
+        return;
+      }
+      res.status(503).json({
+        verified: false,
+        code: 'PEP_ENFORCEMENT_UNAVAILABLE',
+        error: err instanceof Error ? err.message : 'Protected resource PEP failed closed.',
+      });
+    }
+  };
+}

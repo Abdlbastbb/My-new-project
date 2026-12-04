@@ -1,16 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowRight,
   Calendar,
   CheckCircle2,
   CreditCard,
   ExternalLink,
   FileText,
-  Lock,
   RefreshCw,
   ShieldCheck,
-  XCircle,
 } from 'lucide-react';
 import {
   BILLING_PLANS,
@@ -29,11 +26,21 @@ import type { NavSectionId } from '../lib/navigation';
 import type { SaasPlanId } from '../lib/sentinelEngine';
 import { useSentinel } from '../lib/sentinelStore';
 import {
+  ConfirmActionDialog,
+  CopyableCode,
   DetailDrawer,
   EmptyState,
   FilterButtonGroup,
+  InlineNotice,
   MetricTile,
   PageHeader,
+  PermissionDeniedNotice,
+  SNT_BTN_CRITICAL,
+  SNT_BTN_NOMINAL,
+  SNT_BTN_PRIMARY,
+  SNT_BTN_SECONDARY,
+  SNT_BTN_WARNING,
+  SNT_INPUT_CLASS,
   SegmentedTabs,
   SurfacePanel,
 } from './SentinelPrimitives';
@@ -71,12 +78,12 @@ function formatDate(ms: number | null | undefined): string {
 
 function SubscriptionStatusText({ status }: { status: SubscriptionStatus }) {
   const styles: Record<SubscriptionStatus, { label: string; cls: string }> = {
-    none: { label: 'No Active Subscription', cls: 'text-slate-300' },
-    trialing: { label: '7-Day Free Trial', cls: 'text-cyan-300' },
-    active: { label: 'Active', cls: 'text-emerald-400' },
-    past_due: { label: 'Past Due', cls: 'text-amber-300' },
-    canceled: { label: 'Canceled', cls: 'text-red-400' },
-    expired: { label: 'Trial Expired', cls: 'text-red-400' },
+    none: { label: 'No Active Subscription', cls: 'text-[var(--snt-text-secondary)]' },
+    trialing: { label: '7-Day Free Trial', cls: 'text-[var(--snt-text-primary)]' },
+    active: { label: 'Active', cls: 'text-[var(--snt-ok-text)]' },
+    past_due: { label: 'Past Due', cls: 'text-[var(--snt-warn-text)]' },
+    canceled: { label: 'Canceled', cls: 'text-[var(--snt-crit-text)]' },
+    expired: { label: 'Trial Expired', cls: 'text-[var(--snt-crit-text)]' },
   };
   const meta = styles[status] ?? styles.none;
   return <span className={`font-mono font-semibold ${meta.cls}`}>{meta.label}</span>;
@@ -85,13 +92,13 @@ function SubscriptionStatusText({ status }: { status: SubscriptionStatus }) {
 function InvoiceStatusText({ status }: { status: BillingInvoiceRecord['status'] }) {
   switch (status) {
     case 'paid':
-      return <span className="font-mono text-emerald-400">Paid</span>;
+      return <span className="font-mono text-[var(--snt-ok-text)]">Paid</span>;
     case 'refunded':
-      return <span className="font-mono text-cyan-300">Refunded</span>;
+      return <span className="font-mono text-[var(--snt-text-primary)]">Refunded</span>;
     case 'failed':
-      return <span className="font-mono text-red-400">Failed</span>;
+      return <span className="font-mono text-[var(--snt-crit-text)]">Failed</span>;
     case 'open':
-      return <span className="font-mono text-amber-300">Open</span>;
+      return <span className="font-mono text-[var(--snt-warn-text)]">Open</span>;
   }
 }
 
@@ -130,25 +137,21 @@ export function BillingView({
     message: string;
   } | null>(null);
 
-  // Pre-checkout transparent summary drawer state
   const [checkoutDraft, setCheckoutDraft] = useState<{
     planId: SaasPlanId;
     cadence: BillingCadence;
     startWithTrial: boolean;
   } | null>(null);
 
-  // Enterprise inquiry drawer state
   const [enterpriseDrawerOpen, setEnterpriseDrawerOpen] = useState(false);
 
-  // Cancellation modal/drawer state
   const [cancelDrawerOpen, setCancelDrawerOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
+  const [confirmImmediateCancel, setConfirmImmediateCancel] = useState(false);
 
-  // Active sandbox checkout simulator session
   const [sandboxSession, setSandboxSession] = useState<BillingCheckoutSessionRecord | null>(null);
   const sandboxPanelRef = useRef<HTMLDivElement | null>(null);
 
-  // Billing portal result notice (never uses window.open)
   const [portalSessionLink, setPortalSessionLink] = useState<{
     portalUrl: string;
     provider: string;
@@ -158,7 +161,6 @@ export function BillingView({
     setTab(resolveInitialBillingTab(section, initialTab));
   }, [section, initialTab]);
 
-  // Handle provider redirect query params safely without granting entitlements on frontend URL alone
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const checkoutParam = params.get('checkout');
@@ -325,6 +327,7 @@ export function BillingView({
         immediate,
         reason: cancelReason.trim() || undefined,
       });
+      setConfirmImmediateCancel(false);
       setCancelDrawerOpen(false);
       setCancelReason('');
       setFeedback({
@@ -396,7 +399,10 @@ export function BillingView({
         cancel_immediate:
           'Signed cancellation webhook processed: subscription transitioned to canceled.',
       };
-      setFeedback({ tone: action === 'complete_checkout' || action === 'renew' ? 'success' : 'info', message: messages[action] });
+      setFeedback({
+        tone: action === 'complete_checkout' || action === 'renew' ? 'success' : 'info',
+        message: messages[action],
+      });
     } catch (err) {
       setFeedback({
         tone: 'error',
@@ -423,7 +429,7 @@ export function BillingView({
               type="button"
               onClick={() => refreshBilling()}
               disabled={billingLoading}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0D1322] border border-slate-800 hover:bg-slate-800 text-slate-200 rounded-md"
+              className={SNT_BTN_SECONDARY}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${billingLoading ? 'animate-spin' : ''}`} />
               <span>Sync Billing</span>
@@ -435,7 +441,7 @@ export function BillingView({
                   type="button"
                   disabled={busyAction === 'portal'}
                   onClick={handleOpenPortal}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 rounded-md"
+                  className={SNT_BTN_SECONDARY}
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                   <span>{busyAction === 'portal' ? 'Opening Portal...' : 'Payment Portal'}</span>
@@ -445,47 +451,27 @@ export function BillingView({
         }
       />
 
-      {/* Operational Feedback Banner */}
       {feedback && (
-        <div
-          role="status"
-          className={`rounded-lg border px-4 py-3 text-xs flex items-start justify-between gap-3 ${
-            feedback.tone === 'error'
-              ? 'bg-red-950/35 border-red-800/70 text-red-200'
-              : feedback.tone === 'success'
-                ? 'bg-emerald-950/30 border-emerald-800/60 text-emerald-200'
-                : 'bg-[#0D1322] border-blue-500/40 text-slate-200'
-          }`}
-        >
-          <span>{feedback.message}</span>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            className="text-slate-400 hover:text-white underline shrink-0"
-          >
-            Dismiss
-          </button>
-        </div>
+        <InlineNotice tone={feedback.tone} onDismiss={() => setFeedback(null)}>
+          {feedback.message}
+        </InlineNotice>
       )}
 
-      {/* Non-admin RBAC notice */}
       {!isAdmin && (
-        <div className="bg-[#0D1322] border border-slate-800 rounded-lg px-4 py-3 flex items-center gap-2.5 text-xs text-slate-300">
-          <Lock className="w-4 h-4 text-amber-400 shrink-0" />
-          <span>
-            Read-only billing view: your role (<span className="font-mono text-cyan-300">{userRole}</span>) can inspect subscription status and invoices, while plan changes and checkout require an organization <span className="font-mono">admin</span>.
-          </span>
-        </div>
+        <PermissionDeniedNotice
+          requiredRole="admin"
+          currentRole={userRole}
+          context="plan changes and checkout"
+        />
       )}
 
-      {/* Portal session notice (safe same-origin or link without window.open) */}
       {portalSessionLink && (
-        <div className="bg-[#0D1322] border border-slate-800 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="bg-[var(--snt-bg-surface)] border border-[var(--snt-border-strong)] rounded-md px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div>
-            <p className="font-medium text-slate-100">
+            <p className="font-medium text-[var(--snt-text-primary)]">
               Customer Billing Portal Session Ready ({portalSessionLink.provider})
             </p>
-            <p className="font-mono text-[11px] text-slate-400 truncate max-w-xl">
+            <p className="font-mono text-[11px] text-[var(--snt-text-muted)] truncate max-w-xl">
               {portalSessionLink.portalUrl}
             </p>
           </div>
@@ -495,7 +481,7 @@ export function BillingView({
                 <a
                   href={portalSessionLink.portalUrl}
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-md font-medium"
+                  className={SNT_BTN_PRIMARY}
                 >
                   <span>Continue to {portalSessionLink.provider}</span>
                   <ExternalLink className="w-3.5 h-3.5" />
@@ -504,7 +490,7 @@ export function BillingView({
             <button
               type="button"
               onClick={() => setPortalSessionLink(null)}
-              className="px-2.5 py-1.5 bg-slate-800 text-slate-300 rounded-md"
+              className={SNT_BTN_SECONDARY}
             >
               Close
             </button>
@@ -512,159 +498,148 @@ export function BillingView({
         </div>
       )}
 
-      {/* Critical Status / Entitlement Notices */}
       {status === 'past_due' && (
-        <div className="bg-amber-950/30 border border-amber-600/50 rounded-lg p-4 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-            <div className="text-xs space-y-1">
-              <p className="font-semibold text-amber-200">
-                Payment Past Due — New Agent Key Provisioning Suspended
-              </p>
-              <p className="text-amber-200/80">
-                {entitlements?.restrictionReason ||
-                  'Your most recent renewal charge failed. Resolve billing details to re-enable new agent registration.'}
-              </p>
-            </div>
+        <InlineNotice tone="warning" title="Payment Past Due — New Agent Key Provisioning Suspended">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span>
+              {entitlements?.restrictionReason ||
+                'Your most recent renewal charge failed. Resolve billing details to re-enable new agent registration.'}
+            </span>
+            {isAdmin && capabilities?.isMockProvider && (
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => handleSandboxSimulate('renew')}
+                className={SNT_BTN_WARNING}
+              >
+                Simulate Payment Recovery (Webhook)
+              </button>
+            )}
           </div>
-          {isAdmin && capabilities?.isMockProvider && (
-            <button
-              type="button"
-              disabled={busyAction !== null}
-              onClick={() => handleSandboxSimulate('renew')}
-              className="px-3.5 py-2 text-xs font-medium bg-amber-600 hover:bg-amber-500 text-white rounded-md"
-            >
-              Simulate Payment Recovery (Webhook)
-            </button>
-          )}
-        </div>
+        </InlineNotice>
       )}
 
       {(status === 'expired' || status === 'canceled') && (
-        <div className="bg-red-950/30 border border-red-800/60 rounded-lg p-4 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <XCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-            <div className="text-xs space-y-1">
-              <p className="font-semibold text-red-200">
-                {status === 'expired' ? '7-Day Free Trial Expired' : 'Subscription Canceled'}
-              </p>
-              <p className="text-red-200/80">
-                {entitlements?.restrictionReason ||
-                  'Activate a paid plan below to restore full agent key issuance and active fleet expansion.'}
-              </p>
-            </div>
-          </div>
-        </div>
+        <InlineNotice
+          tone="error"
+          title={status === 'expired' ? '7-Day Free Trial Expired' : 'Subscription Canceled'}
+        >
+          {entitlements?.restrictionReason ||
+            'Activate a paid plan below to restore full agent key issuance and active fleet expansion.'}
+        </InlineNotice>
       )}
 
       {sub?.cancelAtPeriodEnd && status === 'active' && (
-        <div className="bg-[#0D1322] border border-amber-500/40 rounded-lg p-4 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-3">
-          <span>
-            Cancellation scheduled for end of current billing period on{' '}
-            <strong className="font-mono">{formatDate(sub.currentPeriodEndMs)}</strong>. Access remains active until then.
-          </span>
-        </div>
+        <InlineNotice tone="warning">
+          Cancellation scheduled for end of current billing period on{' '}
+          <strong className="font-mono">{formatDate(sub.currentPeriodEndMs)}</strong>. Access
+          remains active until then.
+        </InlineNotice>
       )}
 
       {sub?.pendingPlanId && (
-        <div className="bg-[#0D1322] border border-blue-500/40 rounded-lg p-4 text-xs text-slate-200">
+        <InlineNotice tone="info">
           Scheduled plan change: transitioning to{' '}
-          <strong className="font-mono text-cyan-300">{sub.pendingPlanId}</strong> on{' '}
+          <strong className="font-mono">{sub.pendingPlanId}</strong> on{' '}
           <strong className="font-mono">{formatDate(sub.currentPeriodEndMs)}</strong>.
-        </div>
+        </InlineNotice>
       )}
 
-      {/* Active Sandbox Hosted Checkout Panel (non-production only) */}
       {(sandboxSession || billingStatus?.pendingCheckout?.isSandboxCheckout) && (
         <div ref={sandboxPanelRef}>
           <SurfacePanel
             title="Hosted Checkout Sandbox Session"
             description="Simulates an external provider checkout redirect. Entitlements are granted strictly when the signed webhook payload reaches /api/v1/billing/webhooks/mock."
             headerRight={
-              <span className="font-mono text-[11px] text-amber-300">
+              <span className="font-mono text-[11px] text-[var(--snt-warn-text)]">
                 SESSION {(sandboxSession ?? billingStatus?.pendingCheckout)?.id}
               </span>
             }
           >
-          {(() => {
-            const activeSess = sandboxSession ?? billingStatus?.pendingCheckout;
-            if (!activeSess) return null;
-            const targetSpec = getBillingPlanSpec(activeSess.targetPlanId);
-            return (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
-                <div className="lg:col-span-7 space-y-2 text-xs">
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                    <div>
-                      <span className="text-slate-500 block">Selected Plan</span>
-                      <span className="font-mono text-slate-100 font-semibold">
-                        {targetSpec.name} ({activeSess.cadence})
+            {(() => {
+              const activeSess = sandboxSession ?? billingStatus?.pendingCheckout;
+              if (!activeSess) return null;
+              const targetSpec = getBillingPlanSpec(activeSess.targetPlanId);
+              return (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
+                  <div className="lg:col-span-7 space-y-2 text-xs">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div>
+                        <span className="text-[var(--snt-text-muted)] block">Selected Plan</span>
+                        <span className="font-mono text-[var(--snt-text-primary)] font-semibold">
+                          {targetSpec.name} ({activeSess.cadence})
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[var(--snt-text-muted)] block">Due Today</span>
+                        <span className="font-mono text-[var(--snt-ok-text)] font-semibold tabular-nums">
+                          {activeSess.startWithTrial
+                            ? formatUsdCents(0, activeSess.currency)
+                            : formatUsdCents(activeSess.amountCents, activeSess.currency)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[var(--snt-text-muted)] block">Recurring Rate</span>
+                        <span className="font-mono text-[var(--snt-text-primary)] tabular-nums">
+                          {formatUsdCents(activeSess.amountCents, activeSess.currency)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[var(--snt-text-muted)] block">Session Status</span>
+                        <span className="font-mono text-[var(--snt-warn-text)] uppercase">
+                          {activeSess.status}
+                        </span>
+                      </div>
+                    </div>
+                    <p className="text-[var(--snt-text-secondary)] leading-relaxed pt-1">
+                      Notice: simply closing or redirecting with{' '}
+                      <span className="font-mono">?checkout=success</span> does not activate this
+                      subscription. Only a verified HMAC-SHA256 webhook confirmation transitions
+                      state to{' '}
+                      <span className="font-mono text-[var(--snt-text-primary)]">
+                        {activeSess.startWithTrial ? 'trialing' : 'active'}
                       </span>
-                    </div>
-                    <div>
-                      <span className="text-slate-500 block">Due Today</span>
-                      <span className="font-mono text-emerald-400 font-semibold tabular-nums">
-                        {activeSess.startWithTrial
-                          ? formatUsdCents(0, activeSess.currency)
-                          : formatUsdCents(activeSess.amountCents, activeSess.currency)}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-slate-500 block">Recurring Rate</span>
-                      <span className="font-mono text-slate-200 tabular-nums">
-                        {formatUsdCents(activeSess.amountCents, activeSess.currency)}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-slate-500 block">Session Status</span>
-                      <span className="font-mono text-amber-300 uppercase">{activeSess.status}</span>
-                    </div>
+                      .
+                    </p>
                   </div>
-                  <p className="text-slate-400 leading-relaxed pt-1">
-                    Notice: simply closing or redirecting with <span className="font-mono">?checkout=success</span> does not activate this subscription. Only a verified HMAC-SHA256 webhook confirmation transitions state to{' '}
-                    <span className="font-mono text-slate-200">
-                      {activeSess.startWithTrial ? 'trialing' : 'active'}
-                    </span>
-                    .
-                  </p>
+                  <div className="lg:col-span-5 flex flex-wrap items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={!isAdmin || busyAction !== null}
+                      onClick={() => handleSandboxSimulate('complete_checkout', activeSess.id)}
+                      className={SNT_BTN_NOMINAL}
+                    >
+                      {busyAction === 'sim_complete_checkout'
+                        ? 'Dispatching Signed Webhook...'
+                        : 'Complete Payment (Signed Webhook)'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!isAdmin || busyAction !== null}
+                      onClick={() => handleSandboxSimulate('fail_checkout', activeSess.id)}
+                      className={SNT_BTN_WARNING}
+                    >
+                      Simulate Decline
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!isAdmin || busyAction !== null}
+                      onClick={async () => {
+                        await cancelCheckoutSession(activeSess.id);
+                        setSandboxSession(null);
+                        setFeedback({
+                          tone: 'info',
+                          message: 'Checkout session canceled before completion.',
+                        });
+                      }}
+                      className={SNT_BTN_SECONDARY}
+                    >
+                      Cancel Session
+                    </button>
+                  </div>
                 </div>
-                <div className="lg:col-span-5 flex flex-wrap items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    disabled={!isAdmin || busyAction !== null}
-                    onClick={() => handleSandboxSimulate('complete_checkout', activeSess.id)}
-                    className="px-3.5 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-md"
-                  >
-                    {busyAction === 'sim_complete_checkout'
-                      ? 'Dispatching Signed Webhook...'
-                      : 'Complete Payment (Signed Webhook)'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!isAdmin || busyAction !== null}
-                    onClick={() => handleSandboxSimulate('fail_checkout', activeSess.id)}
-                    className="px-3 py-2 text-xs font-medium bg-amber-600/20 border border-amber-500/40 hover:bg-amber-600/30 text-amber-200 rounded-md"
-                  >
-                    Simulate Decline
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!isAdmin || busyAction !== null}
-                    onClick={async () => {
-                      await cancelCheckoutSession(activeSess.id);
-                      setSandboxSession(null);
-                      setFeedback({
-                        tone: 'info',
-                        message: 'Checkout session canceled before completion.',
-                      });
-                    }}
-                    className="px-3 py-2 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-md"
-                  >
-                    Cancel Session
-                  </button>
-                </div>
-              </div>
-            );
-          })()}
+              );
+            })()}
           </SurfacePanel>
         </div>
       )}
@@ -684,21 +659,24 @@ export function BillingView({
                   currentPlanSpec.id,
                   sub?.cadence ?? 'monthly',
                   annualDiscountPct
-                ).displayAmount + ' ' +
+                ).displayAmount +
+                ' ' +
                 computePlanPricing(
                   currentPlanSpec.id,
                   sub?.cadence ?? 'monthly',
                   annualDiscountPct
                 ).cadenceLabel
           }`}
-          tone="cyan"
+          tone="default"
         />
-        <div className="bg-[#0D1322] border border-slate-800/80 rounded-lg p-4 flex flex-col justify-between gap-1.5">
-          <p className="text-xs text-slate-400">Subscription State</p>
+        <div className="bg-[var(--snt-bg-surface)] border border-[var(--snt-border)] rounded-md p-4 flex flex-col justify-between gap-1.5">
+          <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--snt-text-muted)]">
+            Subscription State
+          </p>
           <p className="text-lg">
             <SubscriptionStatusText status={status} />
           </p>
-          <p className="text-[11px] text-slate-500 font-mono">
+          <p className="text-[11px] text-[var(--snt-text-secondary)] font-mono">
             Provider: {capabilities?.providerDisplayName ?? 'Unconfigured'}
           </p>
         </div>
@@ -720,7 +698,7 @@ export function BillingView({
                   : 'Auto-renew enabled'
                 : `${trialDays}-day free trial available`
           }
-          tone={status === 'trialing' ? 'cyan' : status === 'active' ? 'emerald' : 'default'}
+          tone={status === 'active' ? 'nominal' : 'default'}
         />
         <MetricTile
           label="Enforced Agent Quota"
@@ -728,9 +706,9 @@ export function BillingView({
           hint={`${currentPlanSpec.auditRetentionDays}-day audit retention · ${usage.membersUsed}/${usage.seatLimit} seats`}
           tone={
             entitlements && !entitlements.allowsNewAgents
-              ? 'red'
+              ? 'critical'
               : usage.agentsUsed >= usage.agentLimit
-                ? 'amber'
+                ? 'warning'
                 : 'default'
           }
         />
@@ -756,18 +734,18 @@ export function BillingView({
 
       {tab === 'overview' && (
         <div className="space-y-6">
-          {/* Plan Cadence Controls */}
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
-              <h3 className="font-display text-sm font-semibold text-slate-100">
+              <h3 className="font-display text-sm font-semibold text-[var(--snt-text-primary)]">
                 Commercial Plans &amp; Enforced Entitlements
               </h3>
-              <p className="text-xs text-slate-400">
-                Every tier enforces server-side agent limits, event capacity, RBAC seats, and cryptographic audit retention.
+              <p className="text-xs text-[var(--snt-text-secondary)]">
+                Every tier enforces server-side agent limits, event capacity, RBAC seats, and
+                cryptographic audit retention.
               </p>
             </div>
             <div className="flex items-center gap-3">
-              <span className="text-xs font-mono text-emerald-400">
+              <span className="text-xs font-mono text-[var(--snt-text-secondary)]">
                 Annual saves {annualDiscountPct}%
               </span>
               <FilterButtonGroup<BillingCadence>
@@ -782,7 +760,6 @@ export function BillingView({
             </div>
           </div>
 
-          {/* 4-Plan Cards Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
             {plans.map((plan) => {
               const pricing = computePlanPricing(plan.id, cadence, annualDiscountPct);
@@ -800,28 +777,30 @@ export function BillingView({
               return (
                 <div
                   key={plan.id}
-                  className={`bg-[#0D1322] border rounded-lg p-5 flex flex-col justify-between gap-5 ${
+                  className={`bg-[var(--snt-bg-surface)] border rounded-md p-5 flex flex-col justify-between gap-5 ${
                     isCurrentTier
-                      ? 'border-blue-500/70'
+                      ? 'border-[var(--snt-text-primary)]'
                       : plan.recommended
-                        ? 'border-slate-700'
-                        : 'border-slate-800/80'
+                        ? 'border-[var(--snt-border-strong)]'
+                        : 'border-[var(--snt-border)]'
                   }`}
                 >
                   <div className="space-y-4">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <p className="font-mono text-[11px] text-blue-400 uppercase">{plan.id}</p>
-                        <h4 className="font-display text-lg font-semibold text-slate-100">
+                        <p className="font-mono text-[11px] text-[var(--snt-text-muted)] uppercase">
+                          {plan.id}
+                        </p>
+                        <h4 className="font-display text-lg font-semibold text-[var(--snt-text-primary)]">
                           {plan.name}
                         </h4>
                       </div>
                       {isCurrentTier ? (
-                        <span className="font-mono text-[11px] text-emerald-400 whitespace-nowrap">
+                        <span className="font-mono text-[11px] text-[var(--snt-ok-text)] whitespace-nowrap">
                           {status === 'trialing' ? 'Current Trial' : 'Active Plan'}
                         </span>
                       ) : plan.recommended ? (
-                        <span className="font-mono text-[11px] text-cyan-300 whitespace-nowrap">
+                        <span className="font-mono text-[11px] text-[var(--snt-text-primary)] whitespace-nowrap">
                           Recommended
                         </span>
                       ) : null}
@@ -829,17 +808,19 @@ export function BillingView({
 
                     <div>
                       <div className="flex items-baseline gap-1.5">
-                        <span className="font-mono text-2xl font-semibold text-slate-50 tabular-nums">
+                        <span className="font-mono text-2xl font-semibold text-[var(--snt-text-primary)] tabular-nums">
                           {pricing.displayAmount}
                         </span>
-                        <span className="text-xs text-slate-400">{pricing.cadenceLabel}</span>
+                        <span className="text-xs text-[var(--snt-text-muted)]">
+                          {pricing.cadenceLabel}
+                        </span>
                       </div>
-                      <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
+                      <p className="text-xs text-[var(--snt-text-secondary)] mt-1.5 leading-relaxed">
                         {plan.audience}
                       </p>
                     </div>
 
-                    <div className="border-t border-b border-slate-800/80 py-3 space-y-1 text-xs font-mono text-slate-300 tabular-nums">
+                    <div className="border-t border-b border-[var(--snt-border)] py-3 space-y-1 text-xs font-mono text-[var(--snt-text-primary)] tabular-nums">
                       <p>
                         {plan.agentLimit >= 10000
                           ? 'Unlimited registered agents'
@@ -849,10 +830,13 @@ export function BillingView({
                       <p>{plan.auditRetentionDays.toLocaleString('en-US')}-day audit retention</p>
                     </div>
 
-                    <ul className="space-y-2 text-xs text-slate-300">
+                    <ul className="space-y-2 text-xs text-[var(--snt-text-secondary)]">
                       {plan.features.map((feat) => (
                         <li key={feat} className="flex items-start gap-2">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                          <CheckCircle2
+                            className="w-3.5 h-3.5 text-[var(--snt-text-primary)] shrink-0 mt-0.5"
+                            aria-hidden="true"
+                          />
                           <span>{feat}</span>
                         </li>
                       ))}
@@ -864,7 +848,7 @@ export function BillingView({
                       <button
                         type="button"
                         onClick={() => setEnterpriseDrawerOpen(true)}
-                        className="w-full py-2 px-3 text-xs font-medium bg-[#131B2E] hover:bg-[#19243E] border border-slate-700 text-slate-100 rounded-md transition-colors"
+                        className={`${SNT_BTN_SECONDARY} w-full`}
                       >
                         Request Enterprise Agreement
                       </button>
@@ -876,7 +860,7 @@ export function BillingView({
                               type="button"
                               disabled={!isAdmin || busyAction !== null}
                               onClick={() => handleStartNoCardTrial(plan.id)}
-                              className="w-full py-2 px-3 text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-md transition-colors"
+                              className={`${SNT_BTN_PRIMARY} w-full`}
                             >
                               {busyAction === `trial_${plan.id}`
                                 ? 'Activating Trial...'
@@ -897,12 +881,12 @@ export function BillingView({
                               ),
                             })
                           }
-                          className={`w-full py-2 px-3 text-xs font-medium rounded-md transition-colors disabled:opacity-50 ${
+                          className={`${
                             trialEligibility?.eligible &&
                             capabilities?.supportsTrialWithoutPaymentMethod
-                              ? 'bg-[#131B2E] hover:bg-[#19243E] border border-slate-700 text-slate-200'
-                              : 'bg-blue-600 hover:bg-blue-500 text-white'
-                          }`}
+                              ? SNT_BTN_SECONDARY
+                              : SNT_BTN_PRIMARY
+                          } w-full`}
                         >
                           Subscribe to {plan.name}
                         </button>
@@ -920,7 +904,7 @@ export function BillingView({
                                 startWithTrial: false,
                               })
                             }
-                            className="w-full py-2 px-3 text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-md"
+                            className={`${SNT_BTN_PRIMARY} w-full`}
                           >
                             Convert Trial to Paid Plan
                           </button>
@@ -930,7 +914,7 @@ export function BillingView({
                             type="button"
                             disabled={!isAdmin || busyAction !== null}
                             onClick={() => handlePlanChange(plan.id, 'immediate')}
-                            className="w-full py-2 px-3 text-xs font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-100 rounded-md"
+                            className={`${SNT_BTN_SECONDARY} w-full`}
                           >
                             Switch Trial to {plan.name}
                           </button>
@@ -940,7 +924,7 @@ export function BillingView({
                       <button
                         type="button"
                         disabled
-                        className="w-full py-2 px-3 text-xs font-medium bg-slate-800/70 text-slate-500 rounded-md cursor-default"
+                        className={`${SNT_BTN_SECONDARY} w-full`}
                       >
                         Current Plan ({cadence})
                       </button>
@@ -949,7 +933,7 @@ export function BillingView({
                         type="button"
                         disabled={!isAdmin || busyAction !== null}
                         onClick={() => handlePlanChange(plan.id, 'immediate')}
-                        className="w-full py-2 px-3 text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-md"
+                        className={`${SNT_BTN_PRIMARY} w-full`}
                       >
                         Upgrade to {plan.name} (Prorated)
                       </button>
@@ -959,7 +943,7 @@ export function BillingView({
                           type="button"
                           disabled={!isAdmin || busyAction !== null}
                           onClick={() => handlePlanChange(plan.id, 'period_end')}
-                          className="w-full py-2 px-3 text-xs font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 rounded-md"
+                          className={`${SNT_BTN_SECONDARY} w-full`}
                         >
                           Downgrade at Period End
                         </button>
@@ -967,7 +951,7 @@ export function BillingView({
                           type="button"
                           disabled={!isAdmin || busyAction !== null}
                           onClick={() => handlePlanChange(plan.id, 'immediate')}
-                          className="w-full py-1.5 px-3 text-[11px] font-medium bg-[#0A0F1D] border border-slate-800 hover:border-slate-700 disabled:opacity-50 text-slate-400 hover:text-slate-200 rounded-md"
+                          className={`${SNT_BTN_SECONDARY} w-full !py-1.5 text-[11px]`}
                         >
                           Downgrade Immediately
                         </button>
@@ -977,7 +961,7 @@ export function BillingView({
                         type="button"
                         disabled={!isAdmin || busyAction !== null}
                         onClick={() => handlePlanChange(plan.id, 'immediate')}
-                        className="w-full py-2 px-3 text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-md"
+                        className={`${SNT_BTN_PRIMARY} w-full`}
                       >
                         Switch to {cadence === 'annual' ? 'Annual' : 'Monthly'} Billing
                       </button>
@@ -988,37 +972,42 @@ export function BillingView({
             })}
           </div>
 
-          {/* Trial Eligibility & Subscription Lifecycle Management */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <SurfacePanel
               title="Trial & Anti-Abuse Policy"
               className="lg:col-span-6"
-              headerRight={<ShieldCheck className="w-4 h-4 text-emerald-400" />}
+              headerRight={
+                <ShieldCheck className="w-4 h-4 text-[var(--snt-ok-text)]" aria-hidden="true" />
+              }
             >
-              <div className="space-y-3 text-xs text-slate-300">
-                <div className="flex items-center justify-between border-b border-slate-800/70 pb-2">
-                  <span className="text-slate-400">Free Trial Duration</span>
-                  <span className="font-mono text-slate-100">{trialDays} Days</span>
+              <div className="space-y-3 text-xs text-[var(--snt-text-secondary)]">
+                <div className="flex items-center justify-between border-b border-[var(--snt-border)] pb-2">
+                  <span className="text-[var(--snt-text-muted)]">Free Trial Duration</span>
+                  <span className="font-mono text-[var(--snt-text-primary)]">{trialDays} Days</span>
                 </div>
-                <div className="flex items-center justify-between border-b border-slate-800/70 pb-2">
-                  <span className="text-slate-400">Activation Mode</span>
-                  <span className="font-mono text-cyan-300">
+                <div className="flex items-center justify-between border-b border-[var(--snt-border)] pb-2">
+                  <span className="text-[var(--snt-text-muted)]">Activation Mode</span>
+                  <span className="font-mono text-[var(--snt-text-primary)]">
                     {capabilities?.defaultTrialMode === 'payment_method_required'
                       ? 'Payment Method Required at Checkout'
                       : 'No Card Required (Verified Account)'}
                   </span>
                 </div>
-                <div className="flex items-center justify-between border-b border-slate-800/70 pb-2">
-                  <span className="text-slate-400">Organization / Principal Eligibility</span>
+                <div className="flex items-center justify-between border-b border-[var(--snt-border)] pb-2">
+                  <span className="text-[var(--snt-text-muted)]">
+                    Organization / Principal Eligibility
+                  </span>
                   <span
                     className={`font-mono ${
-                      trialEligibility?.eligible ? 'text-emerald-400' : 'text-amber-300'
+                      trialEligibility?.eligible
+                        ? 'text-[var(--snt-ok-text)]'
+                        : 'text-[var(--snt-warn-text)]'
                     }`}
                   >
                     {trialEligibility?.eligible ? 'Eligible' : 'Claimed / Exhausted'}
                   </span>
                 </div>
-                <p className="text-slate-400 leading-relaxed">
+                <p className="text-[var(--snt-text-secondary)] leading-relaxed">
                   {trialEligibility?.reason ||
                     `Each verified account and organization receives one ${trialDays}-day free trial. Trials automatically expire unless converted to a webhook-verified subscription before expiration.`}
                 </p>
@@ -1028,12 +1017,14 @@ export function BillingView({
             <SurfacePanel
               title="Subscription Cancellation & Controls"
               className="lg:col-span-6"
-              headerRight={<Calendar className="w-4 h-4 text-blue-400" />}
+              headerRight={
+                <Calendar className="w-4 h-4 text-[var(--snt-text-muted)]" aria-hidden="true" />
+              }
             >
               <div className="space-y-4 text-xs">
-                <p className="text-slate-400 leading-relaxed">
+                <p className="text-[var(--snt-text-secondary)] leading-relaxed">
                   Cancel at period end to preserve fleet coverage until{' '}
-                  <span className="font-mono text-slate-200">
+                  <span className="font-mono text-[var(--snt-text-primary)]">
                     {formatDate(sub?.currentPeriodEndMs)}
                   </span>
                   , or cancel immediately to revoke future billing and lock new agent registration.
@@ -1046,7 +1037,7 @@ export function BillingView({
                       (status !== 'active' && status !== 'trialing' && status !== 'past_due')
                     }
                     onClick={() => setCancelDrawerOpen(true)}
-                    className="px-3.5 py-2 text-xs font-medium bg-red-600/15 hover:bg-red-600/25 border border-red-500/40 disabled:opacity-40 text-red-300 rounded-md"
+                    className={SNT_BTN_CRITICAL}
                   >
                     Cancel Subscription
                   </button>
@@ -1054,7 +1045,7 @@ export function BillingView({
                     <button
                       type="button"
                       onClick={() => setTab('invoices')}
-                      className="px-3.5 py-2 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md"
+                      className={SNT_BTN_SECONDARY}
                     >
                       Inspect Invoices &amp; Payment Methods
                     </button>
@@ -1064,7 +1055,6 @@ export function BillingView({
             </SurfacePanel>
           </div>
 
-          {/* Development Sandbox Lifecycle Harness (strictly omitted in production) */}
           {capabilities?.isMockProvider && isAdmin && (
             <SurfacePanel
               title="Development Sandbox Billing Simulator"
@@ -1075,7 +1065,7 @@ export function BillingView({
                   type="button"
                   disabled={busyAction !== null || status !== 'trialing'}
                   onClick={() => handleSandboxSimulate('expire_trial')}
-                  className="px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 rounded-md"
+                  className={SNT_BTN_SECONDARY}
                 >
                   Expire Active Trial
                 </button>
@@ -1083,7 +1073,7 @@ export function BillingView({
                   type="button"
                   disabled={busyAction !== null || (status !== 'active' && status !== 'past_due')}
                   onClick={() => handleSandboxSimulate('renew')}
-                  className="px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 rounded-md"
+                  className={SNT_BTN_SECONDARY}
                 >
                   Simulate Renewal Webhook
                 </button>
@@ -1091,7 +1081,7 @@ export function BillingView({
                   type="button"
                   disabled={busyAction !== null || status !== 'active'}
                   onClick={() => handleSandboxSimulate('payment_failed')}
-                  className="px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-amber-300 rounded-md"
+                  className={SNT_BTN_WARNING}
                 >
                   Simulate Payment Failure
                 </button>
@@ -1099,7 +1089,7 @@ export function BillingView({
                   type="button"
                   disabled={busyAction !== null || !invoices.some((i) => i.status === 'paid')}
                   onClick={() => handleSandboxSimulate('refund_latest')}
-                  className="px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-cyan-300 rounded-md"
+                  className={SNT_BTN_SECONDARY}
                 >
                   Refund Latest Paid Invoice
                 </button>
@@ -1111,54 +1101,61 @@ export function BillingView({
 
       {tab === 'invoices' && (
         <div className="space-y-6">
-          {/* Supported Payment Methods & Honest Provider Configuration */}
           <SurfacePanel
             title="Payment Provider & Accepted Payment Methods"
             description="Payment methods are rendered strictly from the active server provider configuration."
-            headerRight={<CreditCard className="w-4 h-4 text-blue-400" />}
+            headerRight={
+              <CreditCard className="w-4 h-4 text-[var(--snt-text-muted)]" aria-hidden="true" />
+            }
           >
             <div className="space-y-4 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
-                  <span className="text-slate-500 block">Active Billing Provider</span>
-                  <span className="font-mono text-slate-100 font-semibold">
+                  <span className="text-[var(--snt-text-muted)] block">
+                    Active Billing Provider
+                  </span>
+                  <span className="font-mono text-[var(--snt-text-primary)] font-semibold">
                     {capabilities?.providerDisplayName ?? 'Unknown'}
                   </span>
                 </div>
                 <div>
-                  <span className="text-slate-500 block">Environment Mode</span>
-                  <span className="font-mono text-cyan-300 uppercase">
+                  <span className="text-[var(--snt-text-muted)] block">Environment Mode</span>
+                  <span className="font-mono text-[var(--snt-text-primary)] uppercase">
                     {capabilities?.environment ?? 'sandbox'}
                   </span>
                 </div>
                 <div>
-                  <span className="text-slate-500 block">Credential Readiness</span>
+                  <span className="text-[var(--snt-text-muted)] block">Credential Readiness</span>
                   <span
                     className={`font-mono ${
-                      capabilities?.configured ? 'text-emerald-400' : 'text-amber-300'
+                      capabilities?.configured
+                        ? 'text-[var(--snt-ok-text)]'
+                        : 'text-[var(--snt-warn-text)]'
                     }`}
                   >
-                    {capabilities?.configured ? 'Configured (Webhook Secret Ready)' : 'Credentials Required'}
+                    {capabilities?.configured
+                      ? 'Configured (Webhook Secret Ready)'
+                      : 'Credentials Required'}
                   </span>
                 </div>
               </div>
 
               {capabilities?.unconfiguredReason && (
-                <div className="bg-amber-950/30 border border-amber-700/50 rounded-md p-3 text-amber-200">
-                  {capabilities.unconfiguredReason}
-                </div>
+                <InlineNotice tone="warning">{capabilities.unconfiguredReason}</InlineNotice>
               )}
 
-              <div className="pt-2 border-t border-slate-800/80 space-y-2">
-                <p className="text-slate-400">Accepted Checkout Payment Methods</p>
+              <div className="pt-2 border-t border-[var(--snt-border)] space-y-2">
+                <p className="text-[var(--snt-text-muted)]">Accepted Checkout Payment Methods</p>
                 <div className="flex flex-wrap gap-2">
                   {(capabilities?.supportedPaymentMethods ?? []).length === 0 ? (
-                    <span className="text-slate-500">No payment methods configured.</span>
+                    <span className="text-[var(--snt-text-muted)]">
+                      No payment methods configured.
+                    </span>
                   ) : (
                     capabilities!.supportedPaymentMethods.map((method) => (
                       <span
                         key={method}
-                        className="px-2.5 py-1 text-xs font-mono bg-[#070B14] border border-slate-800 rounded text-slate-200"
+                        className="px-2.5 py-1 text-xs font-mono bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-sm text-[var(--snt-text-primary)]"
                       >
                         {normalizePaymentMethodLabel(method)}
                       </span>
@@ -1169,11 +1166,12 @@ export function BillingView({
             </div>
           </SurfacePanel>
 
-          {/* Invoices Table (strictly real records or empty state) */}
           <SurfacePanel
             title={`Invoices & Payment Transactions (${invoices.length})`}
             description="Every invoice entry corresponds strictly to a server-verified provider webhook or prorated billing adjustment."
-            headerRight={<FileText className="w-4 h-4 text-slate-400" />}
+            headerRight={
+              <FileText className="w-4 h-4 text-[var(--snt-text-muted)]" aria-hidden="true" />
+            }
             padded={false}
           >
             {invoices.length === 0 ? (
@@ -1183,17 +1181,20 @@ export function BillingView({
               />
             ) : (
               <>
-                <div className="md:hidden divide-y divide-slate-800/70">
+                <div className="md:hidden divide-y divide-[var(--snt-border)]">
                   {invoices.map((inv) => (
                     <div key={inv.id} className="p-4 space-y-2 text-xs">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-slate-100">{inv.providerInvoiceId}</span>
+                        <CopyableCode
+                          value={inv.providerInvoiceId}
+                          label={`Copy invoice ${inv.providerInvoiceId}`}
+                        />
                         <InvoiceStatusText status={inv.status} />
                       </div>
-                      <p className="text-slate-300">{inv.description}</p>
-                      <div className="flex items-center justify-between font-mono text-[11px] text-slate-400 tabular-nums">
+                      <p className="text-[var(--snt-text-secondary)]">{inv.description}</p>
+                      <div className="flex items-center justify-between font-mono text-[11px] text-[var(--snt-text-muted)] tabular-nums">
                         <span>{formatDate(inv.createdAtMs)}</span>
-                        <span className="text-slate-100 font-semibold">
+                        <span className="text-[var(--snt-text-primary)] font-semibold">
                           {formatUsdCents(inv.amountCents, inv.currency)}
                         </span>
                       </div>
@@ -1204,7 +1205,7 @@ export function BillingView({
                 <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-left text-xs border-collapse">
                     <thead>
-                      <tr className="border-b border-slate-800 text-[11px] text-slate-400 bg-[#0A0F1D]">
+                      <tr className="border-b border-[var(--snt-border)] text-[11px] text-[var(--snt-text-muted)] bg-[var(--snt-bg-table-head)]">
                         <th className="py-2.5 px-4 font-medium">Invoice Reference</th>
                         <th className="py-2.5 px-4 font-medium">Date</th>
                         <th className="py-2.5 px-4 font-medium">Description</th>
@@ -1213,26 +1214,31 @@ export function BillingView({
                         <th className="py-2.5 px-4 font-medium text-right">Amount</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800/70">
+                    <tbody className="divide-y divide-[var(--snt-border)]">
                       {invoices.map((inv) => (
-                        <tr key={inv.id} className="hover:bg-slate-800/25">
-                          <td className="py-2.5 px-4 font-mono text-slate-200 whitespace-nowrap">
-                            {inv.providerInvoiceId}
+                        <tr key={inv.id} className="hover:bg-[var(--snt-bg-hover)]">
+                          <td className="py-2.5 px-4 font-mono text-[var(--snt-text-primary)] whitespace-nowrap">
+                            <CopyableCode
+                              value={inv.providerInvoiceId}
+                              label={`Copy invoice ${inv.providerInvoiceId}`}
+                            />
                           </td>
-                          <td className="py-2.5 px-4 font-mono text-slate-400 whitespace-nowrap">
+                          <td className="py-2.5 px-4 font-mono text-[var(--snt-text-muted)] whitespace-nowrap">
                             {formatDate(inv.createdAtMs)}
                           </td>
-                          <td className="py-2.5 px-4 text-slate-300">{inv.description}</td>
-                          <td className="py-2.5 px-4 font-mono text-slate-400 uppercase whitespace-nowrap">
+                          <td className="py-2.5 px-4 text-[var(--snt-text-secondary)]">
+                            {inv.description}
+                          </td>
+                          <td className="py-2.5 px-4 font-mono text-[var(--snt-text-muted)] uppercase whitespace-nowrap">
                             {inv.provider}
                           </td>
                           <td className="py-2.5 px-4 whitespace-nowrap">
                             <InvoiceStatusText status={inv.status} />
                           </td>
-                          <td className="py-2.5 px-4 text-right font-mono text-slate-100 tabular-nums whitespace-nowrap">
+                          <td className="py-2.5 px-4 text-right font-mono text-[var(--snt-text-primary)] tabular-nums whitespace-nowrap">
                             {formatUsdCents(inv.amountCents, inv.currency)}
                             {inv.refundedAmountCents && inv.refundedAmountCents > 0 ? (
-                              <span className="text-cyan-300 block text-[11px]">
+                              <span className="text-[var(--snt-text-muted)] block text-[11px]">
                                 Refunded {formatUsdCents(inv.refundedAmountCents, inv.currency)}
                               </span>
                             ) : null}
@@ -1260,7 +1266,7 @@ export function BillingView({
               description="Trial activations, verified payment webhooks, and plan upgrades will be logged here."
             />
           ) : (
-            <div className="divide-y divide-slate-800/70">
+            <div className="divide-y divide-[var(--snt-border)]">
               {events.map((evt) => (
                 <div
                   key={evt.id}
@@ -1268,19 +1274,19 @@ export function BillingView({
                 >
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-cyan-300 font-semibold">
+                      <span className="font-mono text-[var(--snt-text-primary)] font-semibold">
                         {evt.eventType}
                       </span>
-                      <span className="font-mono text-[11px] text-slate-500">
+                      <span className="font-mono text-[11px] text-[var(--snt-text-muted)]">
                         {evt.statusBefore} → {evt.statusAfter} ({evt.planAfter})
                       </span>
                     </div>
-                    <p className="text-slate-300">{evt.summary}</p>
-                    <p className="font-mono text-[11px] text-slate-500 truncate">
+                    <p className="text-[var(--snt-text-secondary)]">{evt.summary}</p>
+                    <p className="font-mono text-[11px] text-[var(--snt-text-muted)] truncate">
                       Provider: {evt.provider} · Event ID: {evt.providerEventId}
                     </p>
                   </div>
-                  <span className="font-mono text-[11px] text-slate-500 tabular-nums shrink-0">
+                  <span className="font-mono text-[11px] text-[var(--snt-text-muted)] tabular-nums shrink-0">
                     {formatRelativeTime(evt.receivedAtMs)}
                   </span>
                 </div>
@@ -1303,75 +1309,79 @@ export function BillingView({
       >
         {checkoutDraft && checkoutDraftPricing && (
           <div className="space-y-5 text-xs">
-            <div className="bg-[#0D1322] border border-slate-800 rounded-lg p-4 space-y-2.5">
+            <div className="bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-md p-4 space-y-2.5">
               <div className="flex justify-between">
-                <span className="text-slate-400">Plan Tier</span>
-                <span className="font-mono text-slate-100 font-semibold">
+                <span className="text-[var(--snt-text-muted)]">Plan Tier</span>
+                <span className="font-mono text-[var(--snt-text-primary)] font-semibold">
                   {checkoutDraftPricing.plan.name}
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-400">Billing Cadence</span>
-                <span className="font-mono text-slate-200 uppercase">
+                <span className="text-[var(--snt-text-muted)]">Billing Cadence</span>
+                <span className="font-mono text-[var(--snt-text-secondary)] uppercase">
                   {checkoutDraft.cadence}
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-400">Due Today</span>
-                <span className="font-mono text-emerald-400 font-semibold tabular-nums">
+                <span className="text-[var(--snt-text-muted)]">Due Today</span>
+                <span className="font-mono text-[var(--snt-ok-text)] font-semibold tabular-nums">
                   {checkoutDraft.startWithTrial
                     ? formatUsdCents(0, currency)
                     : formatUsdCents(checkoutDraftPricing.billedAmountCents ?? 0, currency)}
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-400">
+                <span className="text-[var(--snt-text-muted)]">
                   {checkoutDraft.startWithTrial
                     ? `Recurring Charge After ${trialDays}-Day Trial`
                     : 'Recurring Billing Rate'}
                 </span>
-                <span className="font-mono text-slate-100 tabular-nums">
-                  {formatUsdCents(checkoutDraftPricing.billedAmountCents ?? 0, currency)}{' '}
-                  ({checkoutDraft.cadence})
+                <span className="font-mono text-[var(--snt-text-primary)] tabular-nums">
+                  {formatUsdCents(checkoutDraftPricing.billedAmountCents ?? 0, currency)} (
+                  {checkoutDraft.cadence})
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-400">Enforced Quotas</span>
-                <span className="font-mono text-cyan-300">
+                <span className="text-[var(--snt-text-muted)]">Enforced Quotas</span>
+                <span className="font-mono text-[var(--snt-text-primary)]">
                   {checkoutDraftPricing.plan.agentLimit} agents ·{' '}
                   {checkoutDraftPricing.plan.auditRetentionDays}d retention
                 </span>
               </div>
             </div>
 
-            <div className="space-y-2.5 text-slate-300 leading-relaxed">
-              <h4 className="font-display text-sm font-semibold text-slate-100">
+            <div className="space-y-2.5 text-[var(--snt-text-secondary)] leading-relaxed">
+              <h4 className="font-display text-sm font-semibold text-[var(--snt-text-primary)]">
                 Billing Transparency &amp; Cancellation Policy
               </h4>
               <p>
-                <strong className="text-slate-100">Free Trial Terms:</strong>{' '}
+                <strong className="text-[var(--snt-text-primary)]">Free Trial Terms:</strong>{' '}
                 {checkoutDraft.startWithTrial
                   ? `You will not be charged during the ${trialDays}-day trial. Trial ends ${formatDate(Date.now() + trialDays * 86_400_000)}.`
                   : 'Subscription activates immediately upon verified payment webhook confirmation.'}
               </p>
               <p>
-                <strong className="text-slate-100">Cancellation:</strong> Cancel anytime from Billing &amp; Subscription to stop future renewals at period end, or cancel immediately.
+                <strong className="text-[var(--snt-text-primary)]">Cancellation:</strong> Cancel
+                anytime from Billing &amp; Subscription to stop future renewals at period end, or
+                cancel immediately.
               </p>
               <p>
-                <strong className="text-slate-100">Failed Payment Policy:</strong> If a renewal charge fails, status moves to{' '}
-                <span className="font-mono text-amber-300">past_due</span> and new agent provisioning pauses until payment succeeds.
+                <strong className="text-[var(--snt-text-primary)]">Failed Payment Policy:</strong>{' '}
+                If a renewal charge fails, status moves to{' '}
+                <span className="font-mono text-[var(--snt-warn-text)]">past_due</span> and new
+                agent provisioning pauses until payment succeeds.
               </p>
             </div>
 
             <div className="space-y-2">
-              <p className="text-slate-400">
+              <p className="text-[var(--snt-text-muted)]">
                 Supported Methods via {capabilities?.providerDisplayName ?? 'Active Provider'}
               </p>
               <div className="flex flex-wrap gap-2">
                 {(capabilities?.supportedPaymentMethods ?? []).map((m) => (
                   <span
                     key={m}
-                    className="px-2 py-1 font-mono text-[11px] bg-[#0D1322] border border-slate-800 rounded text-slate-300"
+                    className="px-2 py-1 font-mono text-[11px] bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-sm text-[var(--snt-text-secondary)]"
                   >
                     {normalizePaymentMethodLabel(m)}
                   </span>
@@ -1380,17 +1390,17 @@ export function BillingView({
             </div>
 
             {!capabilities?.configured && (
-              <div className="bg-amber-950/35 border border-amber-700/60 rounded-md p-3 text-amber-200">
+              <InlineNotice tone="warning">
                 {capabilities?.unconfiguredReason ||
                   'Payment provider credentials are not configured on this server yet.'}
-              </div>
+              </InlineNotice>
             )}
 
-            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-800">
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[var(--snt-border)]">
               <button
                 type="button"
                 onClick={() => setCheckoutDraft(null)}
-                className="px-3.5 py-2 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md"
+                className={SNT_BTN_SECONDARY}
               >
                 Back
               </button>
@@ -1398,7 +1408,7 @@ export function BillingView({
                 type="button"
                 disabled={!capabilities?.configured || busyAction === 'launch_checkout'}
                 onClick={handleProceedCheckout}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-md"
+                className={SNT_BTN_PRIMARY}
               >
                 <span>
                   {busyAction === 'launch_checkout'
@@ -1419,22 +1429,30 @@ export function BillingView({
         subtitle="Custom pricing · Unlimited fleet & 7-year compliance retention"
         onClose={() => setEnterpriseDrawerOpen(false)}
       >
-        <div className="space-y-4 text-xs text-slate-300 leading-relaxed">
+        <div className="space-y-4 text-xs text-[var(--snt-text-secondary)] leading-relaxed">
           <p>
-            Enterprise agreements include custom SLA guarantees, unlimited autonomous AI agents, dedicated HMAC key custody, SIEM event streaming, and procurement invoicing (Net-30 / PO / Wire).
+            Enterprise agreements include custom SLA guarantees, unlimited autonomous AI agents,
+            dedicated HMAC key custody, SIEM event streaming, and procurement invoicing (Net-30 / PO
+            / Wire).
           </p>
-          <div className="bg-[#0D1322] border border-slate-800 rounded-lg p-4 space-y-2">
-            <p className="font-mono text-cyan-300">Enterprise Provisioning Contact</p>
+          <div className="bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-md p-4 space-y-2">
+            <p className="font-mono text-[var(--snt-text-primary)] font-semibold">
+              Enterprise Provisioning Contact
+            </p>
             <p>
               Security Sales &amp; Solutions Engineering:{' '}
-              <span className="font-mono text-slate-100">enterprise@sentinel-security.example</span>
+              <span className="font-mono text-[var(--snt-text-primary)]">
+                enterprise@sentinel-security.example
+              </span>
             </p>
-            <p className="text-slate-400">
-              Tenant ID to reference: <span className="font-mono text-slate-200">{workspace.organization.id}</span>
-            </p>
+            <div className="flex flex-wrap items-center gap-2 text-[var(--snt-text-muted)]">
+              <span>Tenant ID to reference:</span>
+              <CopyableCode value={workspace.organization.id} label="Copy tenant ID" />
+            </div>
           </div>
-          <p className="text-slate-400">
-            Self-serve card checkout is intentionally disabled for custom Enterprise pricing to prevent unauthorized over-provisioning.
+          <p className="text-[var(--snt-text-muted)]">
+            Self-serve card checkout is intentionally disabled for custom Enterprise pricing to
+            prevent unauthorized over-provisioning.
           </p>
         </div>
       </DetailDrawer>
@@ -1447,12 +1465,13 @@ export function BillingView({
         onClose={() => setCancelDrawerOpen(false)}
       >
         <div className="space-y-5 text-xs">
-          <p className="text-slate-300 leading-relaxed">
-            Choose whether to keep your organization covered through the end of the current period or terminate immediately.
+          <p className="text-[var(--snt-text-secondary)] leading-relaxed">
+            Choose whether to keep your organization covered through the end of the current period
+            or terminate immediately.
           </p>
 
           <div>
-            <label className="block text-slate-400 mb-1.5">
+            <label className="block text-[var(--snt-text-muted)] mb-1.5">
               Cancellation Reason (optional, logged to audit trail)
             </label>
             <input
@@ -1460,7 +1479,7 @@ export function BillingView({
               value={cancelReason}
               onChange={(e) => setCancelReason(e.target.value)}
               placeholder="e.g. Consolidating environments or switching billing accounts"
-              className="w-full px-3 py-2 text-xs bg-[#070B14] border border-slate-800 rounded-md text-slate-100"
+              className={SNT_INPUT_CLASS}
             />
           </div>
 
@@ -1470,7 +1489,7 @@ export function BillingView({
                 type="button"
                 disabled={busyAction === 'cancel_sub'}
                 onClick={() => handleCancelSubscription(false)}
-                className="w-full py-2.5 px-4 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 rounded-md"
+                className={`${SNT_BTN_SECONDARY} w-full !py-2.5`}
               >
                 Cancel at End of Period ({formatDate(sub?.currentPeriodEndMs)})
               </button>
@@ -1478,14 +1497,29 @@ export function BillingView({
             <button
               type="button"
               disabled={busyAction === 'cancel_sub'}
-              onClick={() => handleCancelSubscription(true)}
-              className="w-full py-2.5 px-4 text-xs font-medium bg-red-600/20 hover:bg-red-600/30 border border-red-500/50 text-red-200 rounded-md"
+              onClick={() => setConfirmImmediateCancel(true)}
+              className={`${SNT_BTN_CRITICAL} w-full !py-2.5`}
             >
               Cancel Immediately &amp; Lock Agent Provisioning
             </button>
           </div>
         </div>
       </DetailDrawer>
+
+      <ConfirmActionDialog
+        open={confirmImmediateCancel}
+        title="Cancel Subscription Immediately"
+        description="Immediately terminates your active SENTINEL subscription and locks new agent registration and API key issuance."
+        targetLabel={`${workspace.organization.name} · ${currentPlanSpec.name} (${status})`}
+        consequence="Existing fleet operations beyond active entitlements will be restricted until a new subscription is activated."
+        severity="critical"
+        confirmLabel="Confirm Immediate Cancellation"
+        busy={busyAction === 'cancel_sub'}
+        onConfirm={() => handleCancelSubscription(true)}
+        onCancel={() => {
+          if (busyAction !== 'cancel_sub') setConfirmImmediateCancel(false);
+        }}
+      />
     </div>
   );
 }

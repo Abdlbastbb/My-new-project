@@ -16,6 +16,9 @@ import {
   MetricTile,
   PageHeader,
   SegmentedTabs,
+  SNT_BTN_CRITICAL,
+  SNT_BTN_NOMINAL,
+  SNT_BTN_SECONDARY,
   SurfacePanel,
 } from './SentinelPrimitives';
 import {
@@ -142,7 +145,7 @@ export function OverviewView({
               type="button"
               onClick={handleRefreshHealth}
               disabled={refreshingHealth}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 rounded-md"
+              className={SNT_BTN_SECONDARY}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshingHealth ? 'animate-spin' : ''}`} />
               <span>{refreshingHealth ? 'Refreshing...' : 'Refresh Telemetry'}</span>
@@ -155,19 +158,19 @@ export function OverviewView({
             label="Ingestion Gateway"
             value={systemHealth ? systemHealth.status.toUpperCase() : 'CHECKING'}
             hint={systemHealth ? `Uptime ${systemHealth.uptimeSec}s` : 'Probing runtime'}
-            tone="emerald"
+            tone="nominal"
           />
           <MetricTile
             label="SSE Telemetry Stream"
             value={sseConnected ? 'CONNECTED' : 'RECONNECTING'}
             hint={`Active listeners: ${systemHealth?.sseConnections ?? 0}`}
-            tone={sseConnected ? 'emerald' : 'amber'}
+            tone={sseConnected ? 'nominal' : 'warning'}
           />
           <MetricTile
             label="Persistence Layer"
             value={mode === 'demo' ? 'LOCAL SANDBOX' : firestoreConnected ? 'FIRESTORE LIVE' : 'OFFLINE'}
             hint={mode === 'demo' ? 'In-memory evaluation + runtime file' : 'Cloud Firestore verified'}
-            tone={mode === 'demo' || firestoreConnected ? 'default' : 'red'}
+            tone={mode === 'demo' || firestoreConnected ? 'default' : 'critical'}
           />
           <MetricTile
             label="Process Memory (RSS)"
@@ -187,115 +190,134 @@ export function OverviewView({
           <div className="space-y-4">
             <div className="grid grid-cols-2 md:grid-cols-5 gap-4 text-xs">
               <div>
-                <span className="text-slate-500 block">API Latency (p50 / p95)</span>
-                <span className="font-mono text-base text-cyan-300 tabular-nums">
+                <span className="text-[var(--snt-text-muted)] block">API Latency (p50 / p95)</span>
+                <span className="font-mono text-base text-[var(--snt-text-primary)] tabular-nums">
                   {systemHealth?.p50LatencyMs ?? 0}ms / {systemHealth?.p95LatencyMs ?? 0}ms
                 </span>
               </div>
               <div>
-                <span className="text-slate-500 block">Events / Min (1m Window)</span>
-                <span className="font-mono text-base text-slate-100 tabular-nums">
+                <span className="text-[var(--snt-text-muted)] block">Events / Min (1m Window)</span>
+                <span className="font-mono text-base text-[var(--snt-text-primary)] tabular-nums">
                   {systemHealth?.eventsPerMin ?? 0}
                 </span>
               </div>
               <div>
-                <span className="text-slate-500 block">Avg Approval Turnaround</span>
-                <span className="font-mono text-base text-slate-100 tabular-nums">
+                <span className="text-[var(--snt-text-muted)] block">Avg Approval Turnaround</span>
+                <span className="font-mono text-base text-[var(--snt-text-primary)] tabular-nums">
                   {systemHealth?.avgApprovalMs ? `${Math.round(systemHealth.avgApprovalMs)}ms` : '—'}
                 </span>
               </div>
               <div>
-                <span className="text-slate-500 block">Tracked Executions</span>
-                <span className="font-mono text-base text-blue-300 tabular-nums">
+                <span className="text-[var(--snt-text-muted)] block">Tracked Executions</span>
+                <span className="font-mono text-base text-[var(--snt-text-primary)] tabular-nums">
                   {systemHealth?.activeExecutionsCount ?? 0}
                 </span>
               </div>
               <div>
-                <span className="text-slate-500 block">API 5xx Since Boot</span>
-                <span className="font-mono text-base text-amber-300 tabular-nums">
+                <span className="text-[var(--snt-text-muted)] block">API 5xx Since Boot</span>
+                <span
+                  className={`font-mono text-base tabular-nums ${
+                    (systemHealth?.apiErrorCountSinceBoot ?? 0) > 0
+                      ? 'text-[var(--snt-warn-text)]'
+                      : 'text-[var(--snt-text-primary)]'
+                  }`}
+                >
                   {systemHealth?.apiErrorCountSinceBoot ?? 0}
                 </span>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 md:grid-cols-5 gap-4 text-xs border-t border-slate-800/70 pt-4">
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-4 text-xs border-t border-[var(--snt-border)] pt-4">
               <div>
-                <span className="text-slate-500 block">Synced Organizations</span>
-                <span className="font-mono text-base text-slate-100 tabular-nums">
+                <span className="text-[var(--snt-text-muted)] block">Synced Organizations</span>
+                <span className="font-mono text-base text-[var(--snt-text-primary)] tabular-nums">
                   {systemHealth?.gatewayOrgCount ?? 0}
                 </span>
               </div>
               <div>
-                <span className="text-slate-500 block">Active / Total Agents</span>
-                <span className="font-mono text-base text-slate-100 tabular-nums">
+                <span className="text-[var(--snt-text-muted)] block">Active / Total Agents</span>
+                <span className="font-mono text-base text-[var(--snt-text-primary)] tabular-nums">
                   {systemHealth?.activeAgentsCount ?? 0} / {systemHealth?.registeredAgentsCount ?? 0}
                 </span>
               </div>
               <div>
-                <span className="text-slate-500 block">Ingested Since Boot</span>
-                <span className="font-mono text-base text-blue-300 tabular-nums">
+                <span className="text-[var(--snt-text-muted)] block">Ingested Since Boot</span>
+                <span className="font-mono text-base text-[var(--snt-text-primary)] tabular-nums">
                   {systemHealth?.totalIngestedSinceBoot ?? 0}
                 </span>
               </div>
               <div>
-                <span className="text-slate-500 block">Dedupe Cache Keys</span>
-                <span className="font-mono text-base text-slate-100 tabular-nums">
+                <span className="text-[var(--snt-text-muted)] block">Dedupe Cache Keys</span>
+                <span className="font-mono text-base text-[var(--snt-text-primary)] tabular-nums">
                   {systemHealth?.dedupeCacheSize ?? 0}
                 </span>
               </div>
               <div>
-                <span className="text-slate-500 block">Failed Auth Probes</span>
-                <span className="font-mono text-base text-amber-300 tabular-nums">
+                <span className="text-[var(--snt-text-muted)] block">Failed Auth Probes</span>
+                <span
+                  className={`font-mono text-base tabular-nums ${
+                    (systemHealth?.recentFailedAuthsTotal ?? 0) > 0
+                      ? 'text-[var(--snt-warn-text)]'
+                      : 'text-[var(--snt-text-primary)]'
+                  }`}
+                >
                   {systemHealth?.recentFailedAuthsTotal ?? 0}
                 </span>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 md:grid-cols-5 gap-4 text-xs border-t border-slate-800/70 pt-4">
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-4 text-xs border-t border-[var(--snt-border)] pt-4">
               <div>
-                <span className="text-slate-500 block">Protocol Standard</span>
-                <span className="font-mono text-base text-cyan-300">
+                <span className="text-[var(--snt-text-muted)] block">Protocol Standard</span>
+                <span className="font-mono text-base text-[var(--snt-text-primary)]">
                   {systemHealth?.protocolVersion || 'SOEP-1.0'}
                 </span>
               </div>
               <div>
-                <span className="text-slate-500 block">Active Ed25519 KID</span>
-                <span className="font-mono text-sm text-slate-100 truncate block">
-                  {systemHealth?.capabilityActiveKid || '—'}
+                <span className="text-[var(--snt-text-muted)] block">Key Provider</span>
+                <span className="font-mono text-xs text-[var(--snt-text-primary)] block">
+                  {systemHealth?.keyProvider?.providerType || 'local_ed25519'} (
+                  {systemHealth?.keyProvider?.hardwareBacked ? 'HSM/KMS' : 'Software'})
+                </span>
+                <span className="font-mono text-[10px] text-[var(--snt-text-muted)] truncate block">
+                  kid={systemHealth?.capabilityActiveKid || '—'}
                 </span>
               </div>
               <div>
-                <span className="text-slate-500 block">JWKS Keys Loaded</span>
-                <span className="font-mono text-base text-slate-100 tabular-nums">
-                  {systemHealth?.capabilityKeysCount ?? 0}
+                <span className="text-[var(--snt-text-muted)] block">JWKS / Service IDs</span>
+                <span className="font-mono text-base text-[var(--snt-text-primary)] tabular-nums">
+                  {systemHealth?.capabilityKeysCount ?? 0} keys · {systemHealth?.serviceIdentitiesCount ?? 0} PEPs
                 </span>
               </div>
               <div>
-                <span className="text-slate-500 block">PEP Service Identities</span>
-                <span className="font-mono text-base text-blue-300 tabular-nums">
-                  {systemHealth?.serviceIdentitiesCount ?? 0}
-                </span>
-              </div>
-              <div>
-                <span className="text-slate-500 block">Replay Store Mode</span>
+                <span className="text-[var(--snt-text-muted)] block">Deployment Scope</span>
                 <span
                   className={`font-mono text-xs ${
-                    systemHealth?.replayStoreDistributedSafe ? 'text-emerald-400' : 'text-amber-300'
+                    systemHealth?.distributedSafeAcrossNodes
+                      ? 'text-[var(--snt-ok-text)]'
+                      : 'text-[var(--snt-warn-text)]'
                   }`}
                 >
-                  {systemHealth?.replayStoreDistributedSafe
-                    ? 'Distributed Safe'
-                    : `Single-Host (${systemHealth?.replayStoreBackend || 'atomic_file'})`}
+                  {systemHealth?.distributedSafeAcrossNodes ? 'Multi-Node Distributed' : 'Single-Node Local'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[var(--snt-text-muted)] block">Replay &amp; Audit Anchor</span>
+                <span className="font-mono text-xs text-[var(--snt-text-primary)] block">
+                  {systemHealth?.replayStoreBackend || 'atomic_file_claim_v1'}
+                </span>
+                <span className="font-mono text-[10px] text-[var(--snt-text-muted)] block">
+                  {systemHealth?.auditAnchorType || 'local_hmac_hash_chain'}
                 </span>
               </div>
             </div>
 
-            <div className="text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-800/70">
+            <div className="text-[11px] text-[var(--snt-text-muted)] flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--snt-border)]">
               <div className="flex flex-wrap items-center gap-2">
-                <Database className="w-3.5 h-3.5 text-slate-400" />
+                <Database className="w-3.5 h-3.5 text-[var(--snt-text-secondary)]" />
                 <span>Sampled: {systemHealth ? systemHealth.timestamp : 'Pending initial probe'}</span>
                 <span aria-hidden="true">·</span>
-                <Radio className="w-3.5 h-3.5 text-slate-400" />
+                <Radio className="w-3.5 h-3.5 text-[var(--snt-text-secondary)]" />
                 <span>
                   Snapshot: {systemHealth?.persistencePath || '.sentinel-runtime/gateway-state.json'}
                 </span>
@@ -303,7 +325,7 @@ export function OverviewView({
               <button
                 type="button"
                 onClick={() => onNavigate('resource-enforcement')}
-                className="text-xs text-blue-400 hover:text-blue-300 font-medium"
+                className="text-xs text-[var(--snt-text-primary)] hover:underline font-medium cursor-pointer"
               >
                 Manage Signing Keys &amp; PEPs →
               </button>
@@ -315,7 +337,7 @@ export function OverviewView({
           title={`Outbound Webhook Dead-Letter Queue (${dlqItems.length})`}
           description="Failed critical alert webhook deliveries queued for manual or backoff retry."
           headerRight={
-            <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+            <span className="font-mono text-[11px] text-[var(--snt-text-muted)] tabular-nums">
               Pending {systemHealth?.dlqPendingCount ?? 0} · Exhausted {systemHealth?.dlqExhaustedCount ?? 0}
             </span>
           }
@@ -327,15 +349,15 @@ export function OverviewView({
               description="Undelivered outbound alert webhooks appear here automatically when destination endpoints fail."
             />
           ) : (
-            <div className="divide-y divide-slate-800/70">
+            <div className="divide-y divide-[var(--snt-border)]">
               {dlqItems.map((item) => (
                 <div key={item.id} className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
                   <div className="space-y-0.5 min-w-0">
-                    <p className="font-medium text-slate-200">
+                    <p className="font-medium text-[var(--snt-text-primary)]">
                       {item.integrationName} ({item.endpointHost}) ·{' '}
-                      <span className="font-mono text-amber-300">{item.status}</span>
+                      <span className="font-mono text-[var(--snt-warn-text)]">{item.status}</span>
                     </p>
-                    <p className="font-mono text-[11px] text-slate-400 truncate">
+                    <p className="font-mono text-[11px] text-[var(--snt-text-secondary)] truncate">
                       Attempts {item.attempts}/{item.maxAttempts} · {item.lastError || item.payloadSummary}
                     </p>
                   </div>
@@ -350,7 +372,7 @@ export function OverviewView({
                         setRetryingDlqId(null);
                       }
                     }}
-                    className="px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 rounded-md"
+                    className={SNT_BTN_SECONDARY}
                   >
                     {retryingDlqId === item.id
                       ? 'Retrying...'
@@ -386,15 +408,15 @@ export function OverviewView({
             <button
               type="button"
               onClick={() => onNavigate('execution-history')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0D1322] border border-slate-800 hover:bg-slate-800 text-slate-200 rounded-md"
+              className={SNT_BTN_SECONDARY}
             >
-              <Activity className="w-3.5 h-3.5 text-cyan-400" />
+              <Activity className="w-3.5 h-3.5" />
               <span>Execution Control</span>
             </button>
             <button
               type="button"
               onClick={() => onNavigate('emergency-controls')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-red-600/20 border border-red-500/40 hover:bg-red-600/30 text-red-200 rounded-md"
+              className={SNT_BTN_CRITICAL}
             >
               <ShieldAlert className="w-3.5 h-3.5" />
               <span>Emergency Controls</span>
@@ -416,10 +438,10 @@ export function OverviewView({
       {tab === 'posture' ? (
         <div className="space-y-6">
           <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <MetricTile label="Allowed Events" value={allowedCount} tone="emerald" />
-            <MetricTile label="Held for Approval" value={heldCount} tone="amber" />
-            <MetricTile label="Blocked Operations" value={blockedCount} tone="red" />
-            <MetricTile label="Open Alerts" value={openAlerts.length} tone="blue" />
+            <MetricTile label="Allowed Events" value={allowedCount} tone="nominal" />
+            <MetricTile label="Held for Approval" value={heldCount} tone="warning" />
+            <MetricTile label="Blocked Operations" value={blockedCount} tone="critical" />
+            <MetricTile label="Open Alerts" value={openAlerts.length} tone={openAlerts.length > 0 ? 'warning' : 'default'} />
           </section>
 
           <SurfacePanel
@@ -429,31 +451,31 @@ export function OverviewView({
               <button
                 type="button"
                 onClick={() => onNavigate('security-alerts')}
-                className="text-xs text-blue-400 hover:text-blue-300 font-medium"
+                className="text-xs text-[var(--snt-text-primary)] hover:underline font-medium cursor-pointer"
               >
-                Open Security Alerts
+                Open Security Alerts →
               </button>
             }
             padded={false}
           >
             {/* Mobile cards */}
-            <div className="md:hidden divide-y divide-slate-800/70">
+            <div className="md:hidden divide-y divide-[var(--snt-border)]">
               {riskyAgents.map((agent) => (
                 <div key={agent.id} className="p-4 space-y-2 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <button
                       type="button"
                       onClick={() => onNavigate('agent-details', 'overview', agent.id)}
-                      className="font-medium text-slate-100 hover:text-blue-300 text-left"
+                      className="font-medium text-[var(--snt-text-primary)] hover:underline text-left cursor-pointer"
                     >
                       {agent.name}
                     </button>
                     <AgentStatusLabel status={agent.status} />
                   </div>
-                  <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
+                  <div className="flex items-center justify-between text-[11px] font-mono text-[var(--snt-text-secondary)]">
                     <span>{agent.environment}</span>
                     <span>
-                      Risk <strong className="text-slate-100">{agent.riskScore}/100</strong> ·{' '}
+                      Risk <strong className="text-[var(--snt-text-primary)]">{agent.riskScore}/100</strong> ·{' '}
                       {agent.keyRevoked ? 'Key Revoked' : 'Key Active'}
                     </span>
                   </div>
@@ -465,7 +487,7 @@ export function OverviewView({
             <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
-                  <tr className="border-b border-slate-800/80 text-[11px] text-slate-400 bg-[#0A0F1D]">
+                  <tr className="border-b border-[var(--snt-border)] text-[11px] text-[var(--snt-text-muted)] bg-[var(--snt-bg-table-head)]">
                     <th className="py-2.5 px-4 font-medium">Agent</th>
                     <th className="py-2.5 px-4 font-medium">Environment</th>
                     <th className="py-2.5 px-4 font-medium">Status</th>
@@ -474,25 +496,25 @@ export function OverviewView({
                     <th className="py-2.5 px-4 font-medium text-right">Inspect</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/60">
+                <tbody className="divide-y divide-[var(--snt-border)]">
                   {riskyAgents.map((agent) => (
-                    <tr key={agent.id} className="hover:bg-slate-800/25">
-                      <td className="py-2.5 px-4 font-medium text-slate-100">{agent.name}</td>
-                      <td className="py-2.5 px-4 font-mono text-slate-400">{agent.environment}</td>
+                    <tr key={agent.id} className="hover:bg-[var(--snt-bg-hover)] transition-colors">
+                      <td className="py-2.5 px-4 font-medium text-[var(--snt-text-primary)]">{agent.name}</td>
+                      <td className="py-2.5 px-4 font-mono text-[var(--snt-text-secondary)]">{agent.environment}</td>
                       <td className="py-2.5 px-4">
                         <AgentStatusLabel status={agent.status} />
                       </td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-100">
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[var(--snt-text-primary)]">
                         {agent.riskScore}/100
                       </td>
-                      <td className="py-2.5 px-4 text-right font-mono text-slate-300">
+                      <td className="py-2.5 px-4 text-right font-mono text-[var(--snt-text-secondary)]">
                         {agent.keyRevoked ? 'Revoked' : 'Valid'}
                       </td>
                       <td className="py-2.5 px-4 text-right">
                         <button
                           type="button"
                           onClick={() => onNavigate('agent-details', 'overview', agent.id)}
-                          className="text-blue-400 hover:text-blue-300 font-medium"
+                          className="text-[var(--snt-text-primary)] hover:underline font-medium cursor-pointer"
                         >
                           Profile
                         </button>
@@ -519,25 +541,25 @@ export function OverviewView({
               label="Active Agents"
               value={metrics.activeAgents}
               hint="Authorized to execute"
-              tone="emerald"
+              tone="nominal"
             />
             <MetricTile
               label="Suspended / Revoked"
               value={metrics.suspendedAgents}
               hint="Paused, blocked, revoked"
-              tone="amber"
+              tone={metrics.suspendedAgents > 0 ? 'warning' : 'default'}
             />
             <MetricTile
               label="Pending Approvals"
               value={metrics.pendingApprovals}
               hint="Awaiting sign-off"
-              tone="blue"
+              tone={metrics.pendingApprovals > 0 ? 'warning' : 'default'}
             />
             <MetricTile
               label="High / Critical Alerts"
               value={metrics.criticalAlerts}
               hint="Unresolved risk flags"
-              tone="red"
+              tone={metrics.criticalAlerts > 0 ? 'critical' : 'default'}
             />
             <MetricTile
               label="Est. Operational Cost"
@@ -547,29 +569,29 @@ export function OverviewView({
           </section>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-            <section className="lg:col-span-7 bg-[#0D1322] border border-slate-800/80 rounded-lg p-5 flex flex-col justify-between space-y-4">
+            <section className="lg:col-span-7 bg-[var(--snt-bg-surface)] border border-[var(--snt-border)] rounded-md p-5 flex flex-col justify-between space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <h3 className="font-display text-sm font-semibold text-slate-100">
+                  <h3 className="font-display text-sm font-semibold text-[var(--snt-text-primary)]">
                     Execution &amp; Enforcement Trends
                   </h3>
-                  <p className="text-xs text-slate-400">
+                  <p className="text-xs text-[var(--snt-text-secondary)]">
                     Permitted vs. held or blocked calls across recent hours
                   </p>
                 </div>
-                <div className="flex items-center gap-4 text-xs text-slate-400">
+                <div className="flex items-center gap-4 text-xs text-[var(--snt-text-secondary)]">
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-xs bg-blue-500 inline-block" />
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[var(--snt-chart-primary)] inline-block" />
                     Allowed
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-xs bg-amber-500 inline-block" />
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[var(--snt-warn-text)] inline-block" />
                     Held / Blocked
                   </span>
                 </div>
               </div>
 
-              <div className="h-44 flex items-end gap-3 pt-4 border-b border-slate-800/80 pb-2">
+              <div className="h-44 flex items-end gap-3 pt-4 border-b border-[var(--snt-border)] pb-2">
                 {executionBuckets.buckets.map((bucket) => {
                   const allowedPct = Math.round((bucket.allowed / executionBuckets.maxVal) * 100);
                   const flaggedPct = Math.round((bucket.flagged / executionBuckets.maxVal) * 100);
@@ -581,39 +603,39 @@ export function OverviewView({
                       <div className="w-full max-w-[44px] flex flex-col justify-end gap-0.5 h-32">
                         {bucket.flagged > 0 && (
                           <div
-                            className="w-full bg-amber-500/85 rounded-t-xs transition-all"
+                            className="w-full bg-[var(--snt-warn-text)] rounded-t-xs transition-all"
                             style={{ height: `${Math.max(10, flaggedPct)}%` }}
                             title={`${bucket.flagged} held or blocked`}
                           />
                         )}
                         {bucket.allowed > 0 && (
                           <div
-                            className="w-full bg-blue-500/85 rounded-xs transition-all"
+                            className="w-full bg-[var(--snt-chart-primary)] rounded-xs transition-all"
                             style={{ height: `${Math.max(10, allowedPct)}%` }}
                             title={`${bucket.allowed} allowed`}
                           />
                         )}
                         {bucket.allowed === 0 && bucket.flagged === 0 && (
-                          <div className="w-full bg-slate-800/60 h-1 rounded-xs" />
+                          <div className="w-full bg-[var(--snt-chart-track)] h-1 rounded-xs" />
                         )}
                       </div>
-                      <span className="text-[11px] font-mono text-slate-500">{bucket.label}</span>
+                      <span className="text-[11px] font-mono text-[var(--snt-text-muted)]">{bucket.label}</span>
                     </div>
                   );
                 })}
               </div>
 
-              <div className="flex items-center justify-between text-xs text-slate-400">
+              <div className="flex items-center justify-between text-xs text-[var(--snt-text-secondary)]">
                 <span>
                   Tracked events:{' '}
-                  <strong className="font-mono text-slate-200 tabular-nums">
+                  <strong className="font-mono text-[var(--snt-text-primary)] tabular-nums">
                     {workspace.events.length}
                   </strong>
                 </span>
                 <button
                   type="button"
                   onClick={() => onNavigate('usage-analytics', 'cost')}
-                  className="inline-flex items-center gap-1 text-blue-400 hover:text-blue-300 font-medium"
+                  className="inline-flex items-center gap-1 text-[var(--snt-text-primary)] hover:underline font-medium cursor-pointer"
                 >
                   <span>Inspect cost intelligence</span>
                   <ArrowUpRight className="w-3.5 h-3.5" />
@@ -621,34 +643,34 @@ export function OverviewView({
               </div>
             </section>
 
-            <section className="lg:col-span-5 bg-[#0D1322] border border-slate-800/80 rounded-lg p-5 flex flex-col justify-between space-y-4">
+            <section className="lg:col-span-5 bg-[var(--snt-bg-surface)] border border-[var(--snt-border)] rounded-md p-5 flex flex-col justify-between space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <div>
-                  <h3 className="font-display text-sm font-semibold text-slate-100">
+                  <h3 className="font-display text-sm font-semibold text-[var(--snt-text-primary)]">
                     Pending Approval Queue
                   </h3>
-                  <p className="text-xs text-slate-400">
+                  <p className="text-xs text-[var(--snt-text-secondary)]">
                     Operations held for human sign-off
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => onNavigate('approval-queue', 'queue')}
-                  className="text-xs text-blue-400 hover:text-blue-300 font-medium whitespace-nowrap"
+                  className="text-xs text-[var(--snt-text-primary)] hover:underline font-medium whitespace-nowrap cursor-pointer"
                 >
-                  Open workflow
+                  Open workflow →
                 </button>
               </div>
 
               {pendingList.length === 0 ? (
-                <div className="flex-1 flex flex-col items-center justify-center text-center py-8 border-t border-slate-800/70">
-                  <p className="text-sm text-slate-300 font-medium">No pending approvals</p>
-                  <p className="text-xs text-slate-500 mt-1">
+                <div className="flex-1 flex flex-col items-center justify-center text-center py-8 border-t border-[var(--snt-border)]">
+                  <p className="text-sm text-[var(--snt-text-primary)] font-medium">No pending approvals</p>
+                  <p className="text-xs text-[var(--snt-text-muted)] mt-1">
                     Protected agent actions requiring sign-off will appear here.
                   </p>
                 </div>
               ) : (
-                <div className="divide-y divide-slate-800/80 flex-1">
+                <div className="divide-y divide-[var(--snt-border)] flex-1">
                   {pendingList.map((item) => (
                     <div
                       key={item.id}
@@ -659,15 +681,19 @@ export function OverviewView({
                           <button
                             type="button"
                             onClick={() => onNavigate('agent-details', 'overview', item.agentId)}
-                            className="text-xs font-medium text-slate-100 hover:text-blue-300 truncate"
+                            className="text-xs font-medium text-[var(--snt-text-primary)] hover:underline truncate cursor-pointer"
                           >
                             {item.agentName}
                           </button>
-                          <span className="text-slate-600" aria-hidden="true">·</span>
+                          <span className="text-[var(--snt-text-muted)]" aria-hidden="true">·</span>
                           <RiskLevelLabel level={item.riskLevel} />
                         </div>
-                        <p className="text-xs font-mono text-blue-300 truncate">{item.toolName}</p>
-                        <p className="text-[11px] text-slate-400 truncate">{item.targetResource}</p>
+                        <p className="text-xs font-mono text-[var(--snt-text-primary)] truncate">
+                          {item.toolName}
+                        </p>
+                        <p className="text-[11px] text-[var(--snt-text-secondary)] truncate">
+                          {item.targetResource}
+                        </p>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
@@ -675,7 +701,7 @@ export function OverviewView({
                           disabled={busyId === item.id}
                           onClick={() => handleQuickDecision(item.id, 'approved')}
                           aria-label={`Approve ${item.toolName} for ${item.agentName}`}
-                          className="p-1.5 rounded bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 border border-emerald-500/30 transition-colors disabled:opacity-50"
+                          className={`${SNT_BTN_NOMINAL} !px-2 !py-1.5`}
                         >
                           <Check className="w-3.5 h-3.5" />
                         </button>
@@ -684,7 +710,7 @@ export function OverviewView({
                           disabled={busyId === item.id}
                           onClick={() => handleQuickDecision(item.id, 'rejected')}
                           aria-label={`Reject ${item.toolName} for ${item.agentName}`}
-                          className="p-1.5 rounded bg-red-600/20 hover:bg-red-600/35 text-red-300 border border-red-500/30 transition-colors disabled:opacity-50"
+                          className={`${SNT_BTN_CRITICAL} !px-2 !py-1.5`}
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>
@@ -705,7 +731,7 @@ export function OverviewView({
                   <button
                     type="button"
                     onClick={() => onNavigate('security-alerts')}
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-red-400 hover:text-red-300"
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--snt-crit-text)] hover:underline cursor-pointer"
                   >
                     <ShieldAlert className="w-3.5 h-3.5" />
                     <span>Inspect {metrics.criticalAlerts} alerts</span>
@@ -714,9 +740,9 @@ export function OverviewView({
                 <button
                   type="button"
                   onClick={() => onNavigate('activity-monitor')}
-                  className="text-xs text-blue-400 hover:text-blue-300 font-medium whitespace-nowrap"
+                  className="text-xs text-[var(--snt-text-primary)] hover:underline font-medium whitespace-nowrap cursor-pointer"
                 >
-                  Live Gateway
+                  Live Gateway →
                 </button>
               </div>
             }
@@ -730,20 +756,20 @@ export function OverviewView({
             ) : (
               <>
                 {/* Mobile stacked rows */}
-                <div className="md:hidden divide-y divide-slate-800/70">
+                <div className="md:hidden divide-y divide-[var(--snt-border)]">
                   {recentEvents.map((evt) => (
                     <div key={evt.id} className="p-4 space-y-1.5 text-xs">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium text-slate-100">{evt.agentName}</span>
+                        <span className="font-medium text-[var(--snt-text-primary)]">{evt.agentName}</span>
                         <DecisionLabel decision={evt.decision} />
                       </div>
-                      <p className="font-mono text-blue-300 truncate">{evt.toolName}</p>
-                      <p className="font-mono text-[11px] text-slate-400 truncate">
+                      <p className="font-mono text-[var(--snt-text-primary)] truncate">{evt.toolName}</p>
+                      <p className="font-mono text-[11px] text-[var(--snt-text-secondary)] truncate">
                         {evt.targetResource}
                       </p>
                       <div className="flex items-center justify-between pt-1">
                         <RiskLevelLabel level={evt.riskLevel} />
-                        <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                        <span className="font-mono text-[11px] text-[var(--snt-text-muted)] tabular-nums">
                           ${evt.estimatedCostUsd.toFixed(4)} · {formatRelativeTime(evt.createdAtMs)}
                         </span>
                       </div>
@@ -755,7 +781,7 @@ export function OverviewView({
                 <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
-                      <tr className="border-b border-slate-800/80 text-[11px] font-medium text-slate-400 bg-[#0A0F1D]">
+                      <tr className="border-b border-[var(--snt-border)] text-[11px] font-medium text-[var(--snt-text-muted)] bg-[var(--snt-bg-table-head)]">
                         <th className="py-2.5 px-4">Agent</th>
                         <th className="py-2.5 px-4">Tool / Action</th>
                         <th className="py-2.5 px-4">Target Resource</th>
@@ -765,22 +791,22 @@ export function OverviewView({
                         <th className="py-2.5 px-4 text-right">Time</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800/60 text-xs">
+                    <tbody className="divide-y divide-[var(--snt-border)] text-xs">
                       {recentEvents.map((evt) => (
-                        <tr key={evt.id} className="hover:bg-slate-800/25 transition-colors">
-                          <td className="py-2.5 px-4 font-medium text-slate-200 whitespace-nowrap">
+                        <tr key={evt.id} className="hover:bg-[var(--snt-bg-hover)] transition-colors">
+                          <td className="py-2.5 px-4 font-medium text-[var(--snt-text-primary)] whitespace-nowrap">
                             <button
                               type="button"
                               onClick={() => onNavigate('agent-details', 'overview', evt.agentId)}
-                              className="hover:text-blue-300 text-left"
+                              className="hover:underline text-left cursor-pointer"
                             >
                               {evt.agentName}
                             </button>
                           </td>
-                          <td className="py-2.5 px-4 font-mono text-blue-300 whitespace-nowrap">
+                          <td className="py-2.5 px-4 font-mono text-[var(--snt-text-primary)] whitespace-nowrap">
                             {evt.toolName}
                           </td>
-                          <td className="py-2.5 px-4 font-mono text-slate-400 max-w-[240px] truncate">
+                          <td className="py-2.5 px-4 font-mono text-[var(--snt-text-secondary)] max-w-[240px] truncate">
                             {evt.targetResource}
                           </td>
                           <td className="py-2.5 px-4 whitespace-nowrap">
@@ -789,10 +815,10 @@ export function OverviewView({
                           <td className="py-2.5 px-4 whitespace-nowrap">
                             <DecisionLabel decision={evt.decision} />
                           </td>
-                          <td className="py-2.5 px-4 text-right font-mono text-slate-300 tabular-nums whitespace-nowrap">
+                          <td className="py-2.5 px-4 text-right font-mono text-[var(--snt-text-secondary)] tabular-nums whitespace-nowrap">
                             ${evt.estimatedCostUsd.toFixed(4)}
                           </td>
-                          <td className="py-2.5 px-4 text-right font-mono text-slate-500 tabular-nums whitespace-nowrap">
+                          <td className="py-2.5 px-4 text-right font-mono text-[var(--snt-text-muted)] tabular-nums whitespace-nowrap">
                             {formatRelativeTime(evt.createdAtMs)}
                           </td>
                         </tr>

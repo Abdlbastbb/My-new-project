@@ -19,11 +19,17 @@ import {
   type ChainVerificationResult,
   type RiskLevel,
 } from '../lib/sentinelEngine';
-import { useSentinel } from '../lib/sentinelStore';
+import { useSentinel, type AuditAnchorStatusSnapshot } from '../lib/sentinelStore';
 import {
+  CopyableCode,
   EmptyState,
   MetricTile,
   PageHeader,
+  SNT_BTN_NOMINAL,
+  SNT_BTN_PRIMARY,
+  SNT_BTN_SECONDARY,
+  SNT_INPUT_CLASS,
+  SNT_SELECT_CLASS,
   SegmentedTabs,
   SurfacePanel,
 } from './SentinelPrimitives';
@@ -36,7 +42,7 @@ function resolveAuditTab(hint?: string): AuditTab {
 }
 
 export function AuditLogsView({ initialTab }: { initialTab?: string }) {
-  const { workspace, verifyAuditIntegrity } = useSentinel();
+  const { workspace, verifyAuditIntegrity, refreshInfrastructureStatus } = useSentinel();
   const [activeTab, setActiveTab] = useState<AuditTab>(() => resolveAuditTab(initialTab));
   const [search, setSearch] = useState('');
   const [targetFilter, setTargetFilter] = useState('all');
@@ -45,10 +51,19 @@ export function AuditLogsView({ initialTab }: { initialTab?: string }) {
   const [toDate, setToDate] = useState('');
   const [verification, setVerification] = useState<ChainVerificationResult | null>(null);
   const [verifying, setVerifying] = useState(false);
+  const [anchorStatus, setAnchorStatus] = useState<AuditAnchorStatusSnapshot | null>(null);
 
   useEffect(() => {
     setActiveTab(resolveAuditTab(initialTab));
   }, [initialTab]);
+
+  useEffect(() => {
+    refreshInfrastructureStatus()
+      .then((res) => {
+        if (res?.auditAnchorStatus) setAnchorStatus(res.auditAnchorStatus);
+      })
+      .catch(() => {});
+  }, [refreshInfrastructureStatus]);
 
   const filteredLogs = useMemo(() => {
     if (!workspace) return [];
@@ -141,24 +156,16 @@ export function AuditLogsView({ initialTab }: { initialTab?: string }) {
               type="button"
               disabled={verifying}
               onClick={handleVerifyChain}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 border border-emerald-500/40 rounded-md"
+              className={SNT_BTN_NOMINAL}
             >
               <ShieldCheck className="w-3.5 h-3.5" />
               <span>{verifying ? 'Verifying...' : 'Verify Hash Chain'}</span>
             </button>
-            <button
-              type="button"
-              onClick={handleAuditCsv}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md"
-            >
+            <button type="button" onClick={handleAuditCsv} className={SNT_BTN_SECONDARY}>
               <Download className="w-3.5 h-3.5" />
               <span>Export CSV</span>
             </button>
-            <button
-              type="button"
-              onClick={handleAuditPdf}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white rounded-md"
-            >
+            <button type="button" onClick={handleAuditPdf} className={SNT_BTN_PRIMARY}>
               <FileText className="w-3.5 h-3.5" />
               <span>Export PDF</span>
             </button>
@@ -175,37 +182,38 @@ export function AuditLogsView({ initialTab }: { initialTab?: string }) {
         <MetricTile
           label="High / Critical Events"
           value={highSeverityLogs.length}
-          tone={highSeverityLogs.length > 0 ? 'amber' : 'default'}
+          tone={highSeverityLogs.length > 0 ? 'warning' : 'default'}
           hint="Security & emergency actions"
         />
         <MetricTile
           label="Active Agents"
           value={activeAgents}
-          tone="emerald"
+          tone="nominal"
           hint={`${openAlerts} open alert(s)`}
         />
         <MetricTile
           label="Restricted Fleet"
           value={blockedAgents}
-          tone={blockedAgents > 0 ? 'red' : 'default'}
+          tone={blockedAgents > 0 ? 'critical' : 'default'}
           hint="Paused, blocked, or revoked"
         />
       </div>
 
       {verification && (
         <div
-          className={`rounded-lg border p-4 space-y-2 text-xs ${
+          role={verification.valid ? 'status' : 'alert'}
+          className={`rounded-md border p-4 space-y-2 text-xs ${
             verification.valid
-              ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
-              : 'bg-red-500/10 border-red-500/35 text-red-200'
+              ? 'bg-[var(--snt-ok-bg)] border-[var(--snt-ok-border)] text-[var(--snt-ok-text)]'
+              : 'bg-[var(--snt-crit-bg)] border-[var(--snt-crit-border)] text-[var(--snt-crit-text)]'
           }`}
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 font-semibold">
               {verification.valid ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
               ) : (
-                <ShieldAlert className="w-4 h-4 text-red-400 shrink-0" />
+                <ShieldAlert className="w-4 h-4 shrink-0" aria-hidden="true" />
               )}
               <span>
                 {verification.valid
@@ -216,17 +224,24 @@ export function AuditLogsView({ initialTab }: { initialTab?: string }) {
             <button
               type="button"
               onClick={handleExportVerificationReport}
-              className="px-3 py-1.5 text-xs font-medium bg-[#070B14] border border-slate-700 hover:border-slate-500 text-slate-200 rounded"
+              className={`${SNT_BTN_SECONDARY} !py-1.5`}
             >
               Export Verification Report (JSON)
             </button>
           </div>
-          <p className="font-mono text-[11px] text-slate-300">
+          <p className="font-mono text-[11px] text-[var(--snt-text-secondary)]">
             Genesis: {verification.genesisHash.slice(0, 16)}… · Head:{' '}
-            {verification.headHash ? `${verification.headHash.slice(0, 16)}…` : '—'}
+            {verification.headHash ? `${verification.headHash.slice(0, 16)}…` : '—'} · Anchor:{' '}
+            {anchorStatus?.anchorType || 'local_hmac_hash_chain'} (immutableWORM=
+            {String(anchorStatus?.immutableWormBacked ?? false)})
           </p>
+          {anchorStatus?.limitationNote && (
+            <p className="text-[11px] text-[var(--snt-text-muted)]">
+              {anchorStatus.limitationNote}
+            </p>
+          )}
           {verification.brokenLinks.length > 0 && (
-            <ul className="font-mono text-[11px] text-red-300 list-disc list-inside">
+            <ul className="font-mono text-[11px] text-[var(--snt-crit-text)] list-disc list-inside">
               {verification.brokenLinks.map((b) => (
                 <li key={b.logId}>
                   #{b.index} ({b.logId}): {b.reason}
@@ -251,20 +266,20 @@ export function AuditLogsView({ initialTab }: { initialTab?: string }) {
         <div className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
             <div className="relative md:col-span-2">
-              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-3.5 h-3.5 text-[var(--snt-text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search actor, action, target ID, or summary..."
-                className="w-full pl-9 pr-3 py-2 text-xs bg-[#0D1322] border border-slate-800 rounded-md text-slate-100 placeholder-slate-500 focus:outline-none focus:border-blue-500"
+                className={`${SNT_INPUT_CLASS} pl-9`}
               />
             </div>
             <select
               value={targetFilter}
               onChange={(e) => setTargetFilter(e.target.value)}
               aria-label="Filter by target domain"
-              className="px-3 py-2 text-xs bg-[#0D1322] border border-slate-800 rounded-md text-slate-200 focus:outline-none focus:border-blue-500"
+              className={SNT_SELECT_CLASS}
             >
               <option value="all">All Domains</option>
               <option value="agent">Agent Operations</option>
@@ -279,7 +294,7 @@ export function AuditLogsView({ initialTab }: { initialTab?: string }) {
               value={severityFilter}
               onChange={(e) => setSeverityFilter(e.target.value as 'all' | RiskLevel)}
               aria-label="Filter by severity"
-              className="px-3 py-2 text-xs bg-[#0D1322] border border-slate-800 rounded-md text-slate-200 focus:outline-none focus:border-blue-500"
+              className={SNT_SELECT_CLASS}
             >
               <option value="all">All Severities</option>
               <option value="CRITICAL">CRITICAL</option>
@@ -293,21 +308,25 @@ export function AuditLogsView({ initialTab }: { initialTab?: string }) {
                 value={fromDate}
                 onChange={(e) => setFromDate(e.target.value)}
                 aria-label="From date"
-                className="w-1/2 px-2 py-2 text-[11px] bg-[#0D1322] border border-slate-800 rounded-md text-slate-300"
+                className={`${SNT_INPUT_CLASS} w-1/2 !px-2 text-[11px]`}
               />
               <input
                 type="date"
                 value={toDate}
                 onChange={(e) => setToDate(e.target.value)}
                 aria-label="To date"
-                className="w-1/2 px-2 py-2 text-[11px] bg-[#0D1322] border border-slate-800 rounded-md text-slate-300"
+                className={`${SNT_INPUT_CLASS} w-1/2 !px-2 text-[11px]`}
               />
             </div>
           </div>
 
           <SurfacePanel
             title={`Hash-Chained Audit Trail (${filteredLogs.length})`}
-            description="For regulatory WORM compliance, pair exported archives with external object-lock storage."
+            description={
+              anchorStatus
+                ? `Anchor: ${anchorStatus.anchorType} (externalWormConfigured=${String(anchorStatus.externalWormConfigured)}). Pair exported archives with external WORM object-lock storage for regulatory immutability.`
+                : 'For regulatory WORM compliance, pair exported archives with external object-lock storage.'
+            }
             padded={false}
           >
             {filteredLogs.length === 0 ? (
@@ -317,31 +336,40 @@ export function AuditLogsView({ initialTab }: { initialTab?: string }) {
               />
             ) : (
               <>
-                <div className="md:hidden divide-y divide-slate-800/70">
+                <div className="md:hidden divide-y divide-[var(--snt-border)]">
                   {filteredLogs.map((log) => (
                     <div key={log.id} className="p-4 space-y-2 text-xs">
                       <div className="flex items-center justify-between gap-2">
                         <RiskLevelLabel level={log.severity} />
-                        <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-                          {new Date(log.createdAtMs).toISOString().replace('T', ' ').slice(0, 19)} UTC
+                        <span className="font-mono text-[11px] text-[var(--snt-text-muted)] tabular-nums">
+                          {new Date(log.createdAtMs).toISOString().replace('T', ' ').slice(0, 19)}{' '}
+                          UTC
                         </span>
                       </div>
-                      <p className="font-mono text-cyan-300">{log.action}</p>
-                      <p className="text-slate-300 leading-relaxed">{log.summary}</p>
-                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                      <p className="font-mono text-[var(--snt-text-primary)]">{log.action}</p>
+                      <p className="text-[var(--snt-text-secondary)] leading-relaxed">
+                        {log.summary}
+                      </p>
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--snt-text-muted)]">
                         <span className="truncate">{log.actorEmail}</span>
-                        <span className="font-mono text-slate-500 shrink-0">
-                          {log.entryHash ? log.entryHash.slice(0, 12) : '—'}
-                        </span>
+                        {log.entryHash ? (
+                          <CopyableCode
+                            value={log.entryHash}
+                            displayValue={log.entryHash.slice(0, 12)}
+                            label={`Copy hash for ${log.action}`}
+                          />
+                        ) : (
+                          <span className="font-mono">—</span>
+                        )}
                       </div>
                     </div>
                   ))}
                 </div>
 
                 <div className="hidden md:block overflow-x-auto">
-                  <table className="w-full text-left text-xs">
+                  <table className="w-full text-left text-xs border-collapse">
                     <thead>
-                      <tr className="border-b border-slate-800 text-slate-400 bg-[#0A0F1D]">
+                      <tr className="border-b border-[var(--snt-border)] text-[11px] text-[var(--snt-text-muted)] bg-[var(--snt-bg-table-head)]">
                         <th className="py-3 px-4 font-medium">Timestamp (UTC)</th>
                         <th className="py-3 px-4 font-medium">Severity</th>
                         <th className="py-3 px-4 font-medium">Actor</th>
@@ -350,22 +378,37 @@ export function AuditLogsView({ initialTab }: { initialTab?: string }) {
                         <th className="py-3 px-4 font-medium">SHA-256 Chain</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800/70">
+                    <tbody className="divide-y divide-[var(--snt-border)]">
                       {filteredLogs.map((log) => (
-                        <tr key={log.id} className="hover:bg-slate-800/20">
-                          <td className="py-3 px-4 font-mono text-[11px] text-slate-400 whitespace-nowrap tabular-nums">
+                        <tr
+                          key={log.id}
+                          className="hover:bg-[var(--snt-bg-hover)] transition-colors"
+                        >
+                          <td className="py-3 px-4 font-mono text-[11px] text-[var(--snt-text-muted)] whitespace-nowrap tabular-nums">
                             {new Date(log.createdAtMs).toISOString().replace('T', ' ').slice(0, 19)}
                           </td>
                           <td className="py-3 px-4">
                             <RiskLevelLabel level={log.severity} />
                           </td>
-                          <td className="py-3 px-4 text-slate-200">{log.actorEmail}</td>
-                          <td className="py-3 px-4 font-mono text-cyan-300 whitespace-nowrap">
+                          <td className="py-3 px-4 text-[var(--snt-text-primary)]">
+                            {log.actorEmail}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-[var(--snt-text-primary)] whitespace-nowrap">
                             {log.action}
                           </td>
-                          <td className="py-3 px-4 text-slate-300 max-w-md">{log.summary}</td>
-                          <td className="py-3 px-4 font-mono text-[11px] text-slate-500">
-                            {log.entryHash ? log.entryHash.slice(0, 12) : '—'}
+                          <td className="py-3 px-4 text-[var(--snt-text-secondary)] max-w-md">
+                            {log.summary}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-[11px] text-[var(--snt-text-muted)] whitespace-nowrap">
+                            {log.entryHash ? (
+                              <CopyableCode
+                                value={log.entryHash}
+                                displayValue={log.entryHash.slice(0, 12)}
+                                label={`Copy SHA-256 hash ${log.entryHash.slice(0, 12)}`}
+                              />
+                            ) : (
+                              <span>—</span>
+                            )}
                           </td>
                         </tr>
                       ))}
@@ -386,14 +429,15 @@ export function AuditLogsView({ initialTab }: { initialTab?: string }) {
               description={`${highSeverityLogs.length} high/critical & emergency records`}
             >
               <div className="space-y-4">
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  Executive summary of agent containments, emergency kill-switch interventions, blocked attempts, and critical escalations.
+                <p className="text-xs text-[var(--snt-text-secondary)] leading-relaxed">
+                  Executive summary of agent containments, emergency kill-switch interventions,
+                  blocked attempts, and critical escalations.
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
                     onClick={() => exportAuditLogsCsv(workspace.organization.slug, highSeverityLogs)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md"
+                    className={SNT_BTN_SECONDARY}
                   >
                     <Download className="w-3.5 h-3.5" />
                     <span>Incident CSV</span>
@@ -411,7 +455,7 @@ export function AuditLogsView({ initialTab }: { initialTab?: string }) {
                         pendingApprovals,
                       })
                     }
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white rounded-md"
+                    className={SNT_BTN_PRIMARY}
                   >
                     <FileText className="w-3.5 h-3.5" />
                     <span>Incident PDF</span>
@@ -425,14 +469,17 @@ export function AuditLogsView({ initialTab }: { initialTab?: string }) {
               description={`${workspace.auditLogs.length} immutable governance records`}
             >
               <div className="space-y-4">
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  Complete actor attribution, policy governance changes, approval decisions, and SHA-256 chain hashes in formula-safe CSV or PDF.
+                <p className="text-xs text-[var(--snt-text-secondary)] leading-relaxed">
+                  Complete actor attribution, policy governance changes, approval decisions, and
+                  SHA-256 chain hashes in formula-safe CSV or PDF.
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={() => exportAuditLogsCsv(workspace.organization.slug, workspace.auditLogs)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md"
+                    onClick={() =>
+                      exportAuditLogsCsv(workspace.organization.slug, workspace.auditLogs)
+                    }
+                    className={SNT_BTN_SECONDARY}
                   >
                     <Download className="w-3.5 h-3.5" />
                     <span>Audit CSV</span>
@@ -450,7 +497,7 @@ export function AuditLogsView({ initialTab }: { initialTab?: string }) {
                         pendingApprovals,
                       })
                     }
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white rounded-md"
+                    className={SNT_BTN_PRIMARY}
                   >
                     <FileText className="w-3.5 h-3.5" />
                     <span>Audit PDF</span>
@@ -464,14 +511,17 @@ export function AuditLogsView({ initialTab }: { initialTab?: string }) {
               description={`${costSummaries.length} registered fleet agents`}
             >
               <div className="space-y-4">
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  Agent token consumption, weighted latency, failure rates, estimated USD spend against budget caps, and anomaly flags.
+                <p className="text-xs text-[var(--snt-text-secondary)] leading-relaxed">
+                  Agent token consumption, weighted latency, failure rates, estimated USD spend
+                  against budget caps, and anomaly flags.
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={() => exportCostReportCsv(workspace.organization.slug, costSummaries)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md"
+                    onClick={() =>
+                      exportCostReportCsv(workspace.organization.slug, costSummaries)
+                    }
+                    className={SNT_BTN_SECONDARY}
                   >
                     <Download className="w-3.5 h-3.5" />
                     <span>Cost CSV</span>
@@ -486,7 +536,7 @@ export function AuditLogsView({ initialTab }: { initialTab?: string }) {
                         summaries: costSummaries,
                       })
                     }
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white rounded-md"
+                    className={SNT_BTN_PRIMARY}
                   >
                     <FileCheck2 className="w-3.5 h-3.5" />
                     <span>Cost PDF</span>
@@ -507,41 +557,47 @@ export function AuditLogsView({ initialTab }: { initialTab?: string }) {
               />
             ) : (
               <>
-                <div className="md:hidden divide-y divide-slate-800/70">
+                <div className="md:hidden divide-y divide-[var(--snt-border)]">
                   {highSeverityLogs.slice(0, 12).map((log) => (
                     <div key={log.id} className="p-4 space-y-1.5 text-xs">
                       <div className="flex items-center justify-between gap-2">
                         <RiskLevelLabel level={log.severity} />
-                        <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-                          {new Date(log.createdAtMs).toISOString().replace('T', ' ').slice(0, 19)} UTC
+                        <span className="font-mono text-[11px] text-[var(--snt-text-muted)] tabular-nums">
+                          {new Date(log.createdAtMs).toISOString().replace('T', ' ').slice(0, 19)}{' '}
+                          UTC
                         </span>
                       </div>
-                      <p className="font-mono text-cyan-300">{log.action}</p>
-                      <p className="text-slate-300">{log.summary}</p>
+                      <p className="font-mono text-[var(--snt-text-primary)]">{log.action}</p>
+                      <p className="text-[var(--snt-text-secondary)]">{log.summary}</p>
                     </div>
                   ))}
                 </div>
                 <div className="hidden md:block overflow-x-auto">
-                  <table className="w-full text-left text-xs">
+                  <table className="w-full text-left text-xs border-collapse">
                     <thead>
-                      <tr className="border-b border-slate-800 text-slate-400 bg-[#0A0F1D]">
+                      <tr className="border-b border-[var(--snt-border)] text-[11px] text-[var(--snt-text-muted)] bg-[var(--snt-bg-table-head)]">
                         <th className="py-3 px-4 font-medium">Timestamp</th>
                         <th className="py-3 px-4 font-medium">Severity</th>
                         <th className="py-3 px-4 font-medium">Action</th>
                         <th className="py-3 px-4 font-medium">Summary</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800/70">
+                    <tbody className="divide-y divide-[var(--snt-border)]">
                       {highSeverityLogs.slice(0, 12).map((log) => (
-                        <tr key={log.id}>
-                          <td className="py-3 px-4 font-mono text-[11px] text-slate-400 whitespace-nowrap">
-                            {new Date(log.createdAtMs).toISOString().replace('T', ' ').slice(0, 19)} UTC
+                        <tr key={log.id} className="hover:bg-[var(--snt-bg-hover)]">
+                          <td className="py-3 px-4 font-mono text-[11px] text-[var(--snt-text-muted)] whitespace-nowrap">
+                            {new Date(log.createdAtMs).toISOString().replace('T', ' ').slice(0, 19)}{' '}
+                            UTC
                           </td>
                           <td className="py-3 px-4">
                             <RiskLevelLabel level={log.severity} />
                           </td>
-                          <td className="py-3 px-4 font-mono text-cyan-300">{log.action}</td>
-                          <td className="py-3 px-4 text-slate-300">{log.summary}</td>
+                          <td className="py-3 px-4 font-mono text-[var(--snt-text-primary)]">
+                            {log.action}
+                          </td>
+                          <td className="py-3 px-4 text-[var(--snt-text-secondary)]">
+                            {log.summary}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
