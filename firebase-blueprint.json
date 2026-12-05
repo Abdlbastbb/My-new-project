@@ -78,6 +78,7 @@
         "allowedToolPatterns": { "type": "array" },
         "allowedResourcePatterns": { "type": "array" },
         "deniedToolPatterns": { "type": "array" },
+        "allowedPermissions": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -101,6 +102,9 @@
         "resourcePattern": { "type": "string", "maxLength": 200 },
         "toolPattern": { "type": "string", "maxLength": 120 },
         "allowedHoursUtc": { "type": "string", "maxLength": 20 },
+        "allowedEnvironments": { "type": "array" },
+        "allowedIpPrefixes": { "type": "array" },
+        "requiredPermissions": { "type": "array" },
         "version": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -199,7 +203,7 @@
         "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "actorEmail": { "type": "string", "minLength": 1, "maxLength": 200 },
         "action": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "targetType": { "type": "string", "enum": ["agent", "policy", "approval", "alert", "organization", "integration", "emergency", "auth", "billing"] },
+        "targetType": { "type": "string", "enum": ["agent", "policy", "approval", "alert", "organization", "integration", "emergency", "auth", "billing", "incident", "security_response"] },
         "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "severity": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL", "Low", "Medium", "High", "Critical"] },
         "summary": { "type": "string", "minLength": 1, "maxLength": 400 },

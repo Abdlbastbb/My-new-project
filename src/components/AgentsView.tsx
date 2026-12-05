@@ -34,7 +34,6 @@ import {
   PageHeader,
   SegmentedTabs,
   SNT_BTN_CRITICAL,
-  SNT_BTN_NOMINAL,
   SNT_BTN_PRIMARY,
   SNT_BTN_SECONDARY,
   SNT_BTN_WARNING,
@@ -100,6 +99,7 @@ export function AgentsView({
   const [capAllowedTools, setCapAllowedTools] = useState('*');
   const [capAllowedResources, setCapAllowedResources] = useState('*');
   const [capDeniedTools, setCapDeniedTools] = useState('');
+  const [capAllowedPermissions, setCapAllowedPermissions] = useState('');
   const [capExpiryPreset, setCapExpiryPreset] = useState<'none' | '24h' | '7d' | '30d' | 'keep'>('none');
   const [capSaving, setCapSaving] = useState(false);
   const [capStatus, setCapStatus] = useState<{ ok: boolean; message: string } | null>(null);
@@ -178,6 +178,7 @@ export function AgentsView({
     setCapAllowedTools(activeAgent.allowedToolPatterns?.join(', ') || '*');
     setCapAllowedResources(activeAgent.allowedResourcePatterns?.join(', ') || '*');
     setCapDeniedTools(activeAgent.deniedToolPatterns?.join(', ') || '');
+    setCapAllowedPermissions(activeAgent.allowedPermissions?.join(', ') || '');
     setCapExpiryPreset(activeAgent.credentialExpiresAtMs ? 'keep' : 'none');
     setCapStatus(null);
   }, [activeAgent?.id]);
@@ -234,7 +235,7 @@ export function AgentsView({
         <p className="text-xs text-[var(--snt-text-secondary)]">
           Store this secret securely. SENTINEL only persists its SHA-256 hash after issuance.
         </p>
-        <code className="block text-xs font-mono bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-sm px-3 py-1.5 text-[var(--snt-ok-text)] break-all">
+        <code className="block text-xs font-mono bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-sm px-3 py-1.5 text-[var(--snt-text-primary)] break-all">
           {lastIssuedKey.plaintextKey}
         </code>
       </div>
@@ -562,6 +563,23 @@ const result = await sentinel.executeProtectedAction(
                     </div>
                   </div>
 
+                  <div>
+                    <label
+                      htmlFor="cap-allowed-perms"
+                      className="block text-[11px] text-[var(--snt-text-secondary)] mb-1"
+                    >
+                      Granted Permission Scopes (optional — matched against policy requiredPermissions)
+                    </label>
+                    <input
+                      id="cap-allowed-perms"
+                      type="text"
+                      value={capAllowedPermissions}
+                      onChange={(e) => setCapAllowedPermissions(e.target.value)}
+                      placeholder="e.g. treasury:read, treasury:transfer (leave blank for unrestricted)"
+                      className={`${SNT_INPUT_CLASS} font-mono`}
+                    />
+                  </div>
+
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                     <div className="flex items-center gap-2">
                       <label htmlFor="cap-expiry" className="text-[11px] text-[var(--snt-text-secondary)]">
@@ -610,11 +628,13 @@ const result = await sentinel.executeProtectedAction(
                                   : capExpiryPreset === '30d'
                                     ? now + 30 * 24 * 3_600_000
                                     : null;
+                          const perms = parseList(capAllowedPermissions);
                           await updateAgentCapabilities(activeAgent.id, {
                             allowedCategories: capCategoryRestricted ? capCategories : undefined,
                             allowedToolPatterns: parseList(capAllowedTools),
                             allowedResourcePatterns: parseList(capAllowedResources),
                             deniedToolPatterns: parseList(capDeniedTools),
+                            allowedPermissions: perms.length > 0 ? perms : undefined,
                             credentialExpiresAtMs: nextExpiry,
                           });
                           setCapStatus({
@@ -672,7 +692,7 @@ const result = await sentinel.executeProtectedAction(
                       <button
                         type="button"
                         onClick={() => togglePolicy(pol.id, !pol.enabled)}
-                        className={pol.enabled ? SNT_BTN_NOMINAL : SNT_BTN_SECONDARY}
+                        className={SNT_BTN_SECONDARY}
                       >
                         {pol.enabled ? 'Enabled' : 'Disabled'}
                       </button>
@@ -734,7 +754,7 @@ const result = await sentinel.executeProtectedAction(
                     Session Testing Key (In-Memory Sandbox Only)
                   </p>
                   <div className="flex items-center gap-2">
-                    <code className="flex-1 bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-sm px-3 py-2 font-mono text-[var(--snt-ok-text)] break-all">
+                    <code className="flex-1 bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-sm px-3 py-2 font-mono text-[var(--snt-text-primary)] break-all">
                       {sessionKey}
                     </code>
                     <button
@@ -984,7 +1004,7 @@ const result = await sentinel.executeProtectedAction(
                     <button
                       type="button"
                       onClick={() => authorizedRestoreAgent(activeAgent.id, restoreReason)}
-                      className={SNT_BTN_NOMINAL}
+                      className={SNT_BTN_PRIMARY}
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       <span>Authorized Restore to ACTIVE</span>
@@ -1066,7 +1086,7 @@ const result = await sentinel.executeProtectedAction(
       />
 
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <MetricTile label="Active Agents" value={activeCount} tone="nominal" />
+        <MetricTile label="Active Agents" value={activeCount} />
         <MetricTile
           label="Paused Agents"
           value={pausedCount}
@@ -1197,7 +1217,7 @@ const result = await sentinel.executeProtectedAction(
                         type="button"
                         disabled={agent.keyRevoked}
                         onClick={() => setAgentStatus(agent.id, 'ACTIVE', 'Resumed by administrator')}
-                        className={`${SNT_BTN_NOMINAL} !px-2.5 !py-1 text-[11px]`}
+                        className={`${SNT_BTN_SECONDARY} !px-2.5 !py-1 text-[11px]`}
                       >
                         <PlayCircle className="w-3 h-3" />
                         <span>Resume</span>
@@ -1293,7 +1313,7 @@ const result = await sentinel.executeProtectedAction(
                                 setAgentStatus(agent.id, 'ACTIVE', 'Resumed by administrator')
                               }
                               aria-label={`Resume ${agent.name}`}
-                              className={`${SNT_BTN_NOMINAL} !px-2 !py-1 text-[11px]`}
+                              className={`${SNT_BTN_SECONDARY} !px-2 !py-1 text-[11px]`}
                             >
                               <PlayCircle className="w-3 h-3" />
                               <span>Resume</span>

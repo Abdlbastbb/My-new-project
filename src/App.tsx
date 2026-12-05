@@ -14,7 +14,7 @@ import { PermissionsView } from './components/PermissionsView';
 import { ResourceEnforcementView } from './components/ResourceEnforcementView';
 import { SecurityCenterView } from './components/SecurityCenterView';
 import { SentinelBrandLockup } from './components/SentinelBrand';
-import { SNT_BTN_PRIMARY, TableSkeleton } from './components/SentinelPrimitives';
+import { InlineNotice, SNT_BTN_PRIMARY, TableSkeleton } from './components/SentinelPrimitives';
 import { SettingsView } from './components/SettingsView';
 import {
   ALL_NAV_ENTRIES,
@@ -51,15 +51,34 @@ function getInitialTheme(): 'dark' | 'light' {
   }
 }
 
+function isCanonicalRootPath(pathname: string): boolean {
+  return pathname === '/' || pathname === '/index.html';
+}
+
 function SentinelShell() {
-  const { mode, user, userRole, workspace, loadingData, logout } = useSentinel();
+  const { mode, serverDemoAuthEnabled, user, userRole, workspace, loadingData, logout } =
+    useSentinel();
+  const [notFoundPath, setNotFoundPath] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return isCanonicalRootPath(window.location.pathname) ? null : window.location.pathname;
+  });
   const [initialNav] = useState(resolveInitialNavFromUrl);
   const [activeTab, setActiveTab] = useState<CanonicalNavId>(initialNav.tab);
   const [subTabHint, setSubTabHint] = useState<string | undefined>(initialNav.subTab);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [theme, setTheme] = useState<'dark' | 'light'>(getInitialTheme);
+  const [sandboxNoticeDismissed, setSandboxNoticeDismissed] = useState(false);
   const mainRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const p = window.location.pathname;
+      setNotFoundPath(isCanonicalRootPath(p) ? null : p);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -73,6 +92,55 @@ function SentinelShell() {
   }, [theme]);
 
   const toggleTheme = () => setTheme((t) => (t === 'dark' ? 'light' : 'dark'));
+
+  if (notFoundPath) {
+    return (
+      <div className="min-h-screen bg-[var(--snt-bg-canvas)] text-[var(--snt-text-primary)] flex items-center justify-center p-6">
+        <div className="max-w-lg w-full bg-[var(--snt-bg-surface)] border border-[var(--snt-border-strong)] rounded-md p-6 lg:p-8 space-y-5">
+          <div className="flex items-center justify-between gap-4 border-b border-[var(--snt-border)] pb-4">
+            <SentinelBrandLockup size="md" />
+            <span className="font-mono text-xs text-[var(--snt-text-muted)]">HTTP 404</span>
+          </div>
+          <div className="space-y-2">
+            <p className="text-[11px] font-mono uppercase tracking-[0.12em] text-[var(--snt-text-muted)]">
+              Unrecognized Route
+            </p>
+            <h1 className="font-display text-xl font-semibold text-[var(--snt-text-primary)]">
+              Requested control-plane path was not found.
+            </h1>
+            <p className="text-xs text-[var(--snt-text-secondary)] leading-relaxed">
+              The path{' '}
+              <code className="font-mono text-[var(--snt-text-primary)] bg-[var(--snt-bg-inset)] px-1.5 py-0.5 rounded-sm border border-[var(--snt-border)]">
+                {notFoundPath}
+              </code>{' '}
+              does not correspond to an active SENTINEL view. Unknown{' '}
+              <code className="font-mono text-[var(--snt-text-primary)]">/api/*</code> routes return JSON 404 directly.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                window.history.replaceState({}, '', '/');
+                setNotFoundPath(null);
+              }}
+              className={SNT_BTN_PRIMARY}
+            >
+              Return to Control Plane
+            </button>
+            <a
+              href="/.well-known/security.txt"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-xs font-mono text-[var(--snt-text-secondary)] hover:text-[var(--snt-text-primary)] underline underline-offset-4"
+            >
+              /.well-known/security.txt
+            </a>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (mode === 'loading') {
     return (
@@ -243,9 +311,11 @@ function SentinelShell() {
 
           <div className="flex items-center gap-2.5 shrink-0">
             {mode === 'demo' && (
-              <span className="text-xs font-mono text-[var(--snt-warn-text)] whitespace-nowrap">
+              <span className="text-xs font-mono text-[var(--snt-text-secondary)] whitespace-nowrap">
                 <span className="sm:hidden">Sandbox</span>
-                <span className="hidden sm:inline">Local Sandbox</span>
+                <span className="hidden sm:inline">
+                  {serverDemoAuthEnabled === false ? 'Client Sandbox' : 'Local Sandbox'}
+                </span>
               </span>
             )}
             <button
@@ -278,7 +348,19 @@ function SentinelShell() {
               <TableSkeleton rows={5} />
             </div>
           ) : (
-            <div className="max-w-[1440px] mx-auto">
+            <div className="max-w-[1440px] mx-auto space-y-5">
+              {mode === 'demo' &&
+                serverDemoAuthEnabled === false &&
+                !sandboxNoticeDismissed &&
+                activeTab !== 'resource-enforcement' && (
+                  <InlineNotice
+                    tone="info"
+                    title="Client-Only Demo Sandbox"
+                    onDismiss={() => setSandboxNoticeDismissed(true)}
+                  >
+                    This server has backend demo auth disabled (<code>SENTINEL_ALLOW_DEMO_AUTH=false</code>). Workspace inspection runs against local seed state; sign in with Google or run locally with <code>SENTINEL_ALLOW_DEMO_AUTH=true</code> for live gateway mutations.
+                  </InlineNotice>
+                )}
               {(activeTab === 'executive-dashboard' || activeTab === 'system-health') && (
                 <OverviewView
                   section={activeTab}

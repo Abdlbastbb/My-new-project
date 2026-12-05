@@ -97,3 +97,11 @@ Non-reset `/gateway/sync` ignores credential mutations on existing agents and le
 
 #### Conclusion
 **Fix Verified** - Control-plane synchronization, indirect RBAC routes, outbound webhooks, and audit integrity verification all fail closed under adversarial input.
+
+---
+
+## Final Engineering & Commercialization Alignment Delta (2026-12-05)
+
+- **Firestore Blueprint & Security Rules Sync:** Synchronized `firebase-blueprint.json` and `firestore.rules` with policy constraint arrays (`allowedEnvironments`, `allowedIpPrefixes`, `requiredPermissions`), agent permission scopes (`allowedPermissions`), and incident audit target enums (`incident`, `security_response`); validated locally with `npx eslint firestore.rules` (0 warnings/errors). *(Note: Remote rules push to `gen-lang-client-0280344709` requires project-owner IAM permissions and was blocked in this session with caller permission denied.)*
+- **Monochrome Enterprise UI & Policy/Scope Parity:** Completed policy creation controls (`allowedEnvironments`, `allowedIpPrefixes`, `requiredPermissions`), Dry-Run Simulator (`sourceIp`, `requestedPermissions`), agent `allowedPermissions` editing, Support & Security Disclosure diagnostics (`SettingsView` + `AuthGate`), and unified button/KPI styles strictly under the monochrome visual system.
+- **Commercial, Threat & Due-Diligence Documentation:** Authored `/docs/threat-model.md`, `/docs/product-capability-matrix.md`, `/docs/competitive-landscape.md`, `/docs/pricing-and-onboarding.md`, `/docs/investor-and-due-diligence.md`, and corrected `/docs/known-limitations.md` item #5 to accurately reflect `server/billing/providers.ts`.

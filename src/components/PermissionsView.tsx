@@ -4,6 +4,7 @@ import {
   summarizePolicyToggleImpact,
   validateUtcWindowSpec,
   type ActionCategory,
+  type AgentEnvironment,
   type PolicyEffect,
   type PolicyRecord,
   type PolicySimulationResult,
@@ -63,6 +64,9 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
   const [resourcePattern, setResourcePattern] = useState('*');
   const [toolPattern, setToolPattern] = useState('*');
   const [allowedHoursUtc, setAllowedHoursUtc] = useState('24/7');
+  const [allowedEnvironments, setAllowedEnvironments] = useState<AgentEnvironment[]>([]);
+  const [allowedIpPrefixes, setAllowedIpPrefixes] = useState('');
+  const [requiredPermissions, setRequiredPermissions] = useState('');
   const [description, setDescription] = useState('');
   const [policyFormError, setPolicyFormError] = useState<string | null>(null);
   const [driftBanner, setDriftBanner] = useState<string | null>(null);
@@ -90,6 +94,8 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
   const [simResource, setSimResource] = useState('prod/customer_pii_records');
   const [simSummary, setSimSummary] = useState('Dry-run test export of billing customer table');
   const [simCost, setSimCost] = useState('0.18');
+  const [simSourceIp, setSimSourceIp] = useState('');
+  const [simPermissions, setSimPermissions] = useState('');
   const [simRunning, setSimRunning] = useState(false);
   const [simResult, setSimResult] = useState<PolicySimulationResult | null>(null);
 
@@ -128,6 +134,11 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
       setPolicyFormError(utcCheck.error);
       return;
     }
+    const parseCommaList = (raw: string) =>
+      raw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
     setSaving(true);
     try {
       await createPolicy({
@@ -139,6 +150,9 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
         resourcePattern: resourcePattern.trim() || '*',
         toolPattern: toolPattern.trim() || '*',
         allowedHoursUtc: allowedHoursUtc.trim() || '24/7',
+        allowedEnvironments: allowedEnvironments.length > 0 ? allowedEnvironments : undefined,
+        allowedIpPrefixes: parseCommaList(allowedIpPrefixes),
+        requiredPermissions: parseCommaList(requiredPermissions),
         description,
       });
       setName('');
@@ -146,6 +160,9 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
       setResourcePattern('*');
       setToolPattern('*');
       setAllowedHoursUtc('24/7');
+      setAllowedEnvironments([]);
+      setAllowedIpPrefixes('');
+      setRequiredPermissions('');
       setShowCreate(false);
     } finally {
       setSaving(false);
@@ -196,6 +213,10 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
     e.preventDefault();
     setSimRunning(true);
     try {
+      const requestedPermissions = simPermissions
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
       const result = await simulatePolicy({
         agentId: simAgentId || workspace.agents[0]?.id || '',
         actionCategory: simCategory,
@@ -203,6 +224,8 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
         targetResource: simResource,
         payloadSummary: simSummary,
         estimatedCostUsd: Math.max(0, Number(simCost) || 0),
+        sourceIp: simSourceIp.trim() || undefined,
+        requestedPermissions: requestedPermissions.length > 0 ? requestedPermissions : undefined,
       });
       setSimResult(result);
     } finally {
@@ -232,7 +255,7 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
       />
 
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <MetricTile label="Active Rules" value={activePolicies} tone="nominal" />
+        <MetricTile label="Active Rules" value={activePolicies} />
         <MetricTile label="Deny Rules" value={denyPolicies} tone={denyPolicies > 0 ? 'critical' : 'default'} />
         <MetricTile label="Approval Gates" value={gatedPolicies} tone={gatedPolicies > 0 ? 'warning' : 'default'} />
         <MetricTile
@@ -303,6 +326,25 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
                         {pol.actionCategory} · tool={pol.toolPattern || '*'} · res=
                         {pol.resourcePattern || '*'}
                       </p>
+                      {(pol.allowedEnvironments?.length ||
+                        pol.allowedIpPrefixes?.length ||
+                        pol.requiredPermissions?.length) ? (
+                        <p className="font-mono text-[10px] text-[var(--snt-text-muted)]">
+                          {[
+                            pol.allowedEnvironments?.length
+                              ? `env=${pol.allowedEnvironments.join('|')}`
+                              : null,
+                            pol.allowedIpPrefixes?.length
+                              ? `ip=${pol.allowedIpPrefixes.join(',')}`
+                              : null,
+                            pol.requiredPermissions?.length
+                              ? `perm=${pol.requiredPermissions.join(',')}`
+                              : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                      ) : null}
                       <div className="flex items-center justify-between pt-1">
                         <span className="font-mono text-[11px] text-[var(--snt-text-muted)]">
                           {pol.allowedHoursUtc || '24/7'} ·{' '}
@@ -364,6 +406,25 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
                             <p className="text-[10px] text-[var(--snt-text-muted)]">
                               tool={pol.toolPattern || '*'} · res={pol.resourcePattern || '*'}
                             </p>
+                            {(pol.allowedEnvironments?.length ||
+                              pol.allowedIpPrefixes?.length ||
+                              pol.requiredPermissions?.length) ? (
+                              <p className="text-[10px] text-[var(--snt-text-secondary)]">
+                                {[
+                                  pol.allowedEnvironments?.length
+                                    ? `env=${pol.allowedEnvironments.join('|')}`
+                                    : null,
+                                  pol.allowedIpPrefixes?.length
+                                    ? `ip=${pol.allowedIpPrefixes.join(',')}`
+                                    : null,
+                                  pol.requiredPermissions?.length
+                                    ? `perm=${pol.requiredPermissions.join(',')}`
+                                    : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </p>
+                            ) : null}
                           </td>
                           <td className="py-3 px-4 font-mono text-[11px] text-[var(--snt-text-secondary)]">
                             {pol.allowedHoursUtc || '24/7'}
@@ -495,14 +556,34 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
               </button>
             </form>
 
-            <input
-              type="text"
-              value={simSummary}
-              onChange={(e) => setSimSummary(e.target.value)}
-              placeholder="Simulated payload summary (sensitive credentials auto-redacted)"
-              aria-label="Simulated payload summary"
-              className={SNT_INPUT_CLASS}
-            />
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+              <div className="md:col-span-2">
+                <input
+                  type="text"
+                  value={simSummary}
+                  onChange={(e) => setSimSummary(e.target.value)}
+                  placeholder="Simulated payload summary (sensitive credentials auto-redacted)"
+                  aria-label="Simulated payload summary"
+                  className={SNT_INPUT_CLASS}
+                />
+              </div>
+              <input
+                type="text"
+                value={simSourceIp}
+                onChange={(e) => setSimSourceIp(e.target.value)}
+                placeholder="Optional Source IP (e.g. 10.0.4.12)"
+                aria-label="Simulated source IP"
+                className={`${SNT_INPUT_CLASS} font-mono`}
+              />
+              <input
+                type="text"
+                value={simPermissions}
+                onChange={(e) => setSimPermissions(e.target.value)}
+                placeholder="Optional Permissions (comma-sep)"
+                aria-label="Simulated requested permissions"
+                className={`${SNT_INPUT_CLASS} font-mono`}
+              />
+            </div>
 
             {simResult && (
               <div className="border-t border-[var(--snt-border)] pt-4 space-y-3 text-xs">
@@ -810,6 +891,68 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
                     placeholder="24/7 or 08:00-18:00"
                     className={`${SNT_INPUT_CLASS} font-mono`}
                   />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[var(--snt-text-secondary)] mb-1.5">
+                    Allowed Source IP Prefixes (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={allowedIpPrefixes}
+                    onChange={(e) => setAllowedIpPrefixes(e.target.value)}
+                    placeholder="e.g. 10.0., 192.168.1.*"
+                    className={`${SNT_INPUT_CLASS} font-mono`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[var(--snt-text-secondary)] mb-1.5">
+                    Required Agent Permissions (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={requiredPermissions}
+                    onChange={(e) => setRequiredPermissions(e.target.value)}
+                    placeholder="e.g. treasury:transfer"
+                    className={`${SNT_INPUT_CLASS} font-mono`}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <span className="block text-xs font-medium text-[var(--snt-text-secondary)] mb-1.5">
+                  Environment Restriction (leave unchecked for all)
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  {(['production', 'staging', 'sandbox'] as AgentEnvironment[]).map((env) => {
+                    const checked = allowedEnvironments.includes(env);
+                    return (
+                      <label
+                        key={env}
+                        className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-sm border font-mono text-[11px] cursor-pointer ${
+                          checked
+                            ? 'bg-[var(--snt-bg-elevated)] border-[var(--snt-text-primary)] text-[var(--snt-text-primary)]'
+                            : 'bg-[var(--snt-bg-inset)] border-[var(--snt-border)] text-[var(--snt-text-muted)]'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) =>
+                            setAllowedEnvironments((prev) =>
+                              e.target.checked
+                                ? Array.from(new Set([...prev, env]))
+                                : prev.filter((item) => item !== env)
+                            )
+                          }
+                          className="rounded border-[var(--snt-border-strong)]"
+                        />
+                        <span>{env}</span>
+                      </label>
+                    );
+                  })}
                 </div>
               </div>
 

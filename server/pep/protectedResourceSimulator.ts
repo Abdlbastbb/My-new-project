@@ -18,6 +18,7 @@ export interface TreasuryTransferRecord {
   destinationAccount: string;
   amountUsd: number;
   currency: string;
+  transactionReference?: string;
   targetResource: string;
   executionId: string;
   jti: string;
@@ -219,6 +220,10 @@ export function createProtectedResourceSimulator(opts: ProtectedResourceSimulato
       const destinationAccount = typeof body.destinationAccount === 'string' ? body.destinationAccount.trim() : '';
       const amountUsd = Number(body.amountUsd);
       const currency = typeof body.currency === 'string' && body.currency.trim() ? body.currency.trim().toUpperCase() : 'USD';
+      const transactionReference =
+        typeof body.transactionReference === 'string' && body.transactionReference.trim()
+          ? body.transactionReference.trim()
+          : undefined;
       const targetResource =
         typeof body.targetResource === 'string' && body.targetResource.trim() ? body.targetResource.trim() : undefined;
 
@@ -230,6 +235,7 @@ export function createProtectedResourceSimulator(opts: ProtectedResourceSimulato
             destinationAccount,
             amountUsd,
             currency,
+            transactionReference,
             targetResource,
             expectedAgentId: opts.expectedAgentId,
           },
@@ -252,6 +258,7 @@ export function createProtectedResourceSimulator(opts: ProtectedResourceSimulato
               destinationAccount: normalized.destinationAccount,
               amountUsd: normalized.amountUsd,
               currency: normalized.currency,
+              ...(normalized.transactionReference ? { transactionReference: normalized.transactionReference } : {}),
               targetResource: normalized.targetResource,
               executionId,
               jti: String(claims.jti || ''),

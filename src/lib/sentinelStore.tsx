@@ -480,6 +480,7 @@ export interface IntelligenceOverviewResponse {
 
 interface SentinelContextValue {
   mode: AuthMode;
+  serverDemoAuthEnabled: boolean | null;
   user: User | null;
   userRole: MemberRole;
   workspace: SentinelWorkspaceState | null;
@@ -602,6 +603,7 @@ interface SentinelContextValue {
       allowedToolPatterns?: string[];
       allowedResourcePatterns?: string[];
       deniedToolPatterns?: string[];
+      allowedPermissions?: string[];
       credentialExpiresAtMs?: number | null;
     }
   ) => Promise<void>;
@@ -615,6 +617,9 @@ interface SentinelContextValue {
     resourcePattern?: string;
     toolPattern?: string;
     allowedHoursUtc?: string;
+    allowedEnvironments?: AgentEnvironment[];
+    allowedIpPrefixes?: string[];
+    requiredPermissions?: string[];
   }) => Promise<void>;
   togglePolicy: (policyId: string, enabled: boolean) => Promise<void>;
   simulatePolicy: (input: {
@@ -624,6 +629,8 @@ interface SentinelContextValue {
     targetResource: string;
     payloadSummary: string;
     estimatedCostUsd: number;
+    sourceIp?: string;
+    requestedPermissions?: string[];
     draftPolicy?: PolicyRecord | null;
   }) => Promise<PolicySimulationResult>;
   verifyAuditIntegrity: () => Promise<ChainVerificationResult>;
@@ -728,6 +735,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     const params = new URLSearchParams(window.location.search);
     return params.get('autostart') === '1' ? 'demo' : 'loading';
   });
+  const [serverDemoAuthEnabled, setServerDemoAuthEnabled] = useState<boolean | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [workspace, setWorkspace] = useState<SentinelWorkspaceState | null>(() => {
     const params = new URLSearchParams(window.location.search);
@@ -762,6 +770,24 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
 
   const modeRef = useRef(mode);
   modeRef.current = mode;
+  const serverDemoAuthRef = useRef(serverDemoAuthEnabled);
+  serverDemoAuthRef.current = serverDemoAuthEnabled;
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/health')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { demoAuthEnabled?: boolean } | null) => {
+        if (!active) return;
+        setServerDemoAuthEnabled(Boolean(data?.demoAuthEnabled));
+      })
+      .catch(() => {
+        if (active) setServerDemoAuthEnabled(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -800,7 +826,11 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     return { 'Content-Type': 'application/json' };
   }, []);
 
+  const isBackendDemoBlocked = () =>
+    modeRef.current === 'demo' && serverDemoAuthRef.current !== true;
+
   const refreshSystemHealth = useCallback(async () => {
+    if (isBackendDemoBlocked()) return;
     try {
       const headers = await getAuthHeaders();
       const res = await fetch('/api/v1/system/health', { headers });
@@ -814,7 +844,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
   }, [getAuthHeaders]);
 
   const refreshDlq = useCallback(async () => {
-    if (!workspace) return;
+    if (!workspace || isBackendDemoBlocked()) return;
     try {
       const headers = await getAuthHeaders();
       const res = await fetch(
@@ -831,7 +861,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
   }, [workspace?.organization.id, getAuthHeaders]);
 
   const refreshGatewayExecutions = useCallback(async () => {
-    if (!workspace) return;
+    if (!workspace || isBackendDemoBlocked()) return;
     try {
       const headers = await getAuthHeaders();
       const res = await fetch(
@@ -870,9 +900,10 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     setBillingLoading(true);
     try {
       const headers = await getAuthHeaders();
+      const canReadSubscription = Boolean(workspace) && !isBackendDemoBlocked();
       const [catRes, subRes] = await Promise.all([
         fetch('/api/v1/billing/catalog'),
-        workspace
+        canReadSubscription && workspace
           ? fetch(
               `/api/v1/billing/subscription?orgId=${encodeURIComponent(workspace.organization.id)}`,
               { headers }
@@ -1125,7 +1156,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
   );
 
   const refreshIntelligence = useCallback(async () => {
-    if (!workspace) return;
+    if (!workspace || isBackendDemoBlocked()) return;
     setIntelligenceLoading(true);
     try {
       const headers = await getAuthHeaders();
@@ -1392,6 +1423,11 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (mode !== 'demo' && mode !== 'firebase') return;
+    if (mode === 'demo' && serverDemoAuthEnabled === null) return;
+    if (mode === 'demo' && serverDemoAuthEnabled === false) {
+      refreshBilling();
+      return;
+    }
     refreshSystemHealth();
     refreshDlq();
     refreshGatewayExecutions();
@@ -1406,6 +1442,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     return () => clearInterval(timer);
   }, [
     mode,
+    serverDemoAuthEnabled,
     refreshSystemHealth,
     refreshDlq,
     refreshGatewayExecutions,
@@ -1422,6 +1459,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
       approvals: ApprovalRequestRecord[],
       pricing: ModelPricingTable
     ) => {
+      if (isBackendDemoBlocked()) return;
       try {
         const headers = await getAuthHeaders();
         await fetch('/api/v1/gateway/sync', {
@@ -1446,6 +1484,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!workspace) return;
     if (mode !== 'demo' && mode !== 'firebase') return;
+    if (mode === 'demo' && serverDemoAuthEnabled !== true) return;
     syncGateway(
       workspace.organization,
       workspace.members,
@@ -1784,6 +1823,9 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
         deniedToolPatterns: Array.isArray(d.deniedToolPatterns)
           ? d.deniedToolPatterns
           : undefined,
+        allowedPermissions: Array.isArray(d.allowedPermissions)
+          ? d.allowedPermissions
+          : undefined,
         lastSeenAtMs: tsToMs(d.lastSeenAt),
         createdAtMs: tsToMs(d.createdAt),
         updatedAtMs: tsToMs(d.updatedAt),
@@ -1807,6 +1849,9 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
         resourcePattern: d.resourcePattern || '*',
         toolPattern: d.toolPattern || '*',
         allowedHoursUtc: d.allowedHoursUtc || '24/7',
+        ...(Array.isArray(d.allowedEnvironments) ? { allowedEnvironments: d.allowedEnvironments } : {}),
+        ...(Array.isArray(d.allowedIpPrefixes) ? { allowedIpPrefixes: d.allowedIpPrefixes } : {}),
+        ...(Array.isArray(d.requiredPermissions) ? { requiredPermissions: d.requiredPermissions } : {}),
         version: typeof d.version === 'number' ? d.version : 1,
         createdAtMs: tsToMs(d.createdAt),
         updatedAtMs: tsToMs(d.updatedAt),
@@ -1950,6 +1995,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
   const orgIdForStream = workspace?.organization.id ?? '';
   useEffect(() => {
     if (!orgIdForStream || (mode !== 'demo' && mode !== 'firebase')) return;
+    if (mode === 'demo' && serverDemoAuthEnabled !== true) return;
 
     let cancelled = false;
     let es: EventSource | null = null;
@@ -1965,9 +2011,11 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
       if (!ticketRes.ok) {
         if (!cancelled) {
           setSseConnected(false);
-          reconnectTimer = setTimeout(() => {
-            if (!cancelled) connect().catch(() => {});
-          }, 5000);
+          if (ticketRes.status !== 401 && ticketRes.status !== 403) {
+            reconnectTimer = setTimeout(() => {
+              if (!cancelled) connect().catch(() => {});
+            }, 5000);
+          }
         }
         return;
       }
@@ -2103,7 +2151,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
       setSseConnected(false);
       es?.close();
     };
-  }, [orgIdForStream, mode, getAuthHeaders]);
+  }, [orgIdForStream, mode, serverDemoAuthEnabled, getAuthHeaders]);
 
   const signInWithGoogle = useCallback(async () => {
     setErrorMessage(null);
@@ -2611,6 +2659,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
         allowedToolPatterns?: string[];
         allowedResourcePatterns?: string[];
         deniedToolPatterns?: string[];
+        allowedPermissions?: string[];
         credentialExpiresAtMs?: number | null;
       }
     ) => {
@@ -2632,6 +2681,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
         allowedToolPatterns?: string[];
         allowedResourcePatterns?: string[];
         deniedToolPatterns?: string[];
+        allowedPermissions?: string[];
         credentialExpiresAtMs?: number;
       };
       if (!capRes.ok) {
@@ -2651,6 +2701,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
                         allowedToolPatterns: data.allowedToolPatterns,
                         allowedResourcePatterns: data.allowedResourcePatterns,
                         deniedToolPatterns: data.deniedToolPatterns,
+                        allowedPermissions: data.allowedPermissions,
                         credentialExpiresAtMs: data.credentialExpiresAtMs,
                         updatedAtMs: Date.now(),
                       }
@@ -2668,6 +2719,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
               ? { allowedResourcePatterns: data.allowedResourcePatterns }
               : {}),
             ...(data.deniedToolPatterns !== undefined ? { deniedToolPatterns: data.deniedToolPatterns } : {}),
+            ...(data.allowedPermissions !== undefined ? { allowedPermissions: data.allowedPermissions } : {}),
             credentialExpiresAtMs:
               typeof data.credentialExpiresAtMs === 'number' && data.credentialExpiresAtMs > 0
                 ? data.credentialExpiresAtMs
@@ -2687,7 +2739,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
         agentId,
         `Updated least-privilege capability profile for "${target.name}" (categories=${
           data.allowedCategories ? data.allowedCategories.join(', ') || 'none' : 'unrestricted'
-        }, tools=${data.allowedToolPatterns?.join(', ') ?? '*'}).`,
+        }, tools=${data.allowedToolPatterns?.join(', ') ?? '*'}, permissions=${data.allowedPermissions?.join(', ') ?? 'unrestricted'}).`,
         'HIGH'
       );
     },
@@ -2705,12 +2757,27 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
       resourcePattern?: string;
       toolPattern?: string;
       allowedHoursUtc?: string;
+      allowedEnvironments?: AgentEnvironment[];
+      allowedIpPrefixes?: string[];
+      requiredPermissions?: string[];
     }) => {
       if (!workspace) return;
       const orgId = workspace.organization.id;
       const ownerUid = workspace.organization.ownerId;
       const policyId = makeId('pol');
       const now = Date.now();
+      const allowedEnvironments =
+        input.allowedEnvironments && input.allowedEnvironments.length > 0
+          ? input.allowedEnvironments
+          : undefined;
+      const allowedIpPrefixes =
+        input.allowedIpPrefixes && input.allowedIpPrefixes.length > 0
+          ? input.allowedIpPrefixes.slice(0, 50)
+          : undefined;
+      const requiredPermissions =
+        input.requiredPermissions && input.requiredPermissions.length > 0
+          ? input.requiredPermissions.slice(0, 50)
+          : undefined;
 
       const policy: PolicyRecord = {
         id: policyId,
@@ -2726,6 +2793,9 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
         resourcePattern: (input.resourcePattern || '*').trim().slice(0, 200),
         toolPattern: (input.toolPattern || '*').trim().slice(0, 120),
         allowedHoursUtc: (input.allowedHoursUtc || '24/7').trim().slice(0, 20),
+        ...(allowedEnvironments ? { allowedEnvironments } : {}),
+        ...(allowedIpPrefixes ? { allowedIpPrefixes } : {}),
+        ...(requiredPermissions ? { requiredPermissions } : {}),
         version: 1,
         createdAtMs: now,
         updatedAtMs: now,
@@ -2749,6 +2819,9 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
             resourcePattern: policy.resourcePattern,
             toolPattern: policy.toolPattern,
             allowedHoursUtc: policy.allowedHoursUtc,
+            ...(allowedEnvironments ? { allowedEnvironments } : {}),
+            ...(allowedIpPrefixes ? { allowedIpPrefixes } : {}),
+            ...(requiredPermissions ? { requiredPermissions } : {}),
             version: policy.version,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
@@ -2824,6 +2897,8 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
       targetResource: string;
       payloadSummary: string;
       estimatedCostUsd: number;
+      sourceIp?: string;
+      requestedPermissions?: string[];
       draftPolicy?: PolicyRecord | null;
     }): Promise<PolicySimulationResult> => {
       if (!workspace) throw new Error('Workspace not initialized');
@@ -2831,37 +2906,47 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
         ? [input.draftPolicy, ...workspace.policies]
         : workspace.policies;
 
-      try {
-        const headers = await getAuthHeaders();
-        const res = await fetch('/api/v1/policies/simulate', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            orgId: workspace.organization.id,
-            agentId: input.agentId,
-            actionCategory: input.actionCategory,
-            toolName: input.toolName,
-            targetResource: input.targetResource,
-            payloadSummary: input.payloadSummary,
-            estimatedCostUsd: input.estimatedCostUsd,
-            policies: targetPolicies,
-          }),
-        });
-        if (res.ok) {
-          const data = (await res.json()) as { simulation: PolicySimulationResult };
-          return data.simulation;
+      if (!isBackendDemoBlocked()) {
+        try {
+          const headers = await getAuthHeaders();
+          const res = await fetch('/api/v1/policies/simulate', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              orgId: workspace.organization.id,
+              agentId: input.agentId,
+              actionCategory: input.actionCategory,
+              toolName: input.toolName,
+              targetResource: input.targetResource,
+              payloadSummary: input.payloadSummary,
+              estimatedCostUsd: input.estimatedCostUsd,
+              ...(input.sourceIp ? { sourceIp: input.sourceIp } : {}),
+              ...(input.requestedPermissions?.length ? { requestedPermissions: input.requestedPermissions } : {}),
+              policies: targetPolicies,
+            }),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { simulation: PolicySimulationResult };
+            return data.simulation;
+          }
+        } catch {
+          // Local deterministic simulation fallback
         }
-      } catch {
-        // Local deterministic simulation fallback
       }
 
       const agent = workspace.agents.find((a) => a.id === input.agentId) ?? workspace.agents[0];
       return simulatePolicyScenario({
         agent,
         policies: targetPolicies,
+        orgId: workspace.organization.id,
         actionCategory: input.actionCategory,
         toolName: input.toolName,
         targetResource: input.targetResource,
+        requestedPermissions: input.requestedPermissions,
+        context: {
+          environment: agent?.environment,
+          ...(input.sourceIp ? { sourceIp: input.sourceIp } : {}),
+        },
         payloadSummary: input.payloadSummary,
         estimatedCostUsd: input.estimatedCostUsd,
         autoBlockThreshold: workspace.organization.autoBlockThreshold,
@@ -2956,7 +3041,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
   );
 
   const refreshInfrastructureStatus = useCallback(async (): Promise<InfrastructureStatusSnapshot | null> => {
-    if (!workspace) return null;
+    if (!workspace || isBackendDemoBlocked()) return null;
     const headers = await getAuthHeaders();
     const res = await fetch(
       `/api/v1/infrastructure/status?orgId=${encodeURIComponent(workspace.organization.id)}`,
@@ -2972,7 +3057,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
   }, [workspace, getAuthHeaders]);
 
   const refreshRevocations = useCallback(async (): Promise<RevokedCapabilityEntry[]> => {
-    if (!workspace) return [];
+    if (!workspace || isBackendDemoBlocked()) return [];
     const headers = await getAuthHeaders();
     const res = await fetch(
       `/api/v1/gateway/revocations?orgId=${encodeURIComponent(workspace.organization.id)}`,
@@ -3724,7 +3809,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
   );
 
   const listServiceIdentities = useCallback(async (): Promise<SanitizedServiceIdentity[]> => {
-    if (!workspace) return [];
+    if (!workspace || isBackendDemoBlocked()) return [];
     const headers = await getAuthHeaders();
     const res = await fetch(
       `/api/v1/service-identities?orgId=${encodeURIComponent(workspace.organization.id)}`,
@@ -4077,6 +4162,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
 
   const value: SentinelContextValue = {
     mode,
+    serverDemoAuthEnabled,
     user,
     userRole,
     workspace,

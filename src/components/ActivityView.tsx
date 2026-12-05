@@ -31,7 +31,6 @@ import {
   PageHeader,
   SNT_BTN_CRITICAL,
   SNT_BTN_GHOST,
-  SNT_BTN_NOMINAL,
   SNT_BTN_PRIMARY,
   SNT_BTN_SECONDARY,
   SNT_INPUT_CLASS,
@@ -289,7 +288,7 @@ export function ActivityView({
             <MetricTile
               label="Consumed Tokens"
               value={executionSummary.consumedCapabilities}
-              tone="nominal"
+              tone="default"
             />
             <MetricTile
               label="Expired / Revoked"
@@ -306,7 +305,7 @@ export function ActivityView({
             <MetricTile
               label="Completed"
               value={executionSummary.completed}
-              tone="nominal"
+              tone="default"
             />
             <MetricTile
               label="Rejected / Denied"
@@ -788,7 +787,7 @@ export function ActivityView({
                       type="button"
                       disabled={verifyingEvidence}
                       onClick={handleVerifyEvidenceBundle}
-                      className={`${SNT_BTN_NOMINAL} !px-2.5 !py-1 text-[11px]`}
+                      className={`${SNT_BTN_PRIMARY} !px-2.5 !py-1 text-[11px]`}
                     >
                       <ShieldCheck className="w-3 h-3" />
                       <span>

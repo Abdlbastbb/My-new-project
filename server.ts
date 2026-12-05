@@ -130,6 +130,45 @@ import {
 } from './server/identity/serviceIdentityService.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+function resolvePackageVersion(): string {
+  try {
+    const raw = fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { version?: unknown };
+    if (typeof parsed.version === 'string' && parsed.version.trim()) {
+      return parsed.version.trim();
+    }
+  } catch {
+    // Fallback if package.json cannot be read
+  }
+  return '1.0.0-rc.1';
+}
+const APP_VERSION = resolvePackageVersion();
+
+function resolveAllowedCorsOrigins(): Set<string> {
+  const allowed = new Set<string>();
+  const addOrigin = (candidate: string | undefined) => {
+    if (!candidate) return;
+    const trimmed = candidate.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+    if (!trimmed || trimmed === '*') return;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        allowed.add(parsed.origin);
+      }
+    } catch {
+      // Ignore malformed origin values
+    }
+  };
+
+  addOrigin(process.env.APP_URL);
+  const rawCors = process.env.SENTINEL_CORS_ORIGINS || '';
+  for (const part of rawCors.split(',')) {
+    addOrigin(part);
+  }
+  return allowed;
+}
+const ALLOWED_CORS_ORIGINS = resolveAllowedCorsOrigins();
+
 const rawEnvPort = Number(process.env.PORT);
 const inAiStudioProxyContainer = fs.existsSync('/app/control-plane-api');
 const PORT = process.env.SENTINEL_PORT
@@ -1203,6 +1242,9 @@ function evaluateLiveExecutionPolicyDrift(
     actionCategory: ActionCategory;
     toolName: string;
     targetResource: string;
+    resourceOwnerOrgId?: string;
+    requestedPermissions?: string[];
+    sourceIp?: string;
     payloadSummary?: string;
     estimatedCostUsd?: number;
     matchedPolicyId?: string | null;
@@ -1241,9 +1283,16 @@ function evaluateLiveExecutionPolicyDrift(
   const livePolicyCheck = evaluateGovernanceDecision({
     agent,
     policies: orgState.policies,
+    orgId: orgState.organization.id,
     actionCategory: exec.actionCategory,
     toolName: exec.toolName,
     targetResource: exec.targetResource,
+    resourceOwnerOrgId: exec.resourceOwnerOrgId,
+    requestedPermissions: exec.requestedPermissions,
+    context: {
+      environment: agent.environment,
+      ...(exec.sourceIp ? { sourceIp: exec.sourceIp } : {}),
+    },
     estimatedCostUsd: exec.estimatedCostUsd ?? 0,
     risk: liveRisk,
     nowMs: now,
@@ -1348,22 +1397,32 @@ function enqueueWebhookDlqIfConfigured(
 
 async function startServer(): Promise<void> {
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
-  app.use(
-    express.json({
-      limit: '128kb',
-      verify: (req, _res, buf) => {
-        (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
-      },
-    })
-  );
 
   app.use((req, res, next) => {
     const startNs = process.hrtime.bigint();
     const correlationId = req.header('x-correlation-id') || `cor_${crypto.randomBytes(5).toString('hex')}`;
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
     res.setHeader('x-correlation-id', correlationId);
+
+    const originHeader = req.header('origin');
+    if (originHeader && ALLOWED_CORS_ORIGINS.has(originHeader)) {
+      res.setHeader('Access-Control-Allow-Origin', originHeader);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Authorization, Content-Type, x-sentinel-api-key, x-sentinel-service-key, x-sentinel-demo-org, x-sentinel-timestamp, x-sentinel-nonce, x-sentinel-signature, x-sentinel-capability, x-correlation-id'
+      );
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    }
 
     res.on('finish', () => {
       if (req.path.startsWith('/api/')) {
@@ -1377,8 +1436,50 @@ async function startServer(): Promise<void> {
     next();
   });
 
+  app.use(
+    express.json({
+      limit: '128kb',
+      verify: (req, _res, buf) => {
+        (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+      },
+    })
+  );
+
   app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'sentinel-control-plane', timestamp: new Date().toISOString() });
+    res.json({
+      status: 'ok',
+      version: APP_VERSION,
+      service: 'sentinel-control-plane',
+      demoAuthEnabled: isDemoAuthEnabled(),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // RFC 9116 security.txt disclosure metadata
+  app.get('/.well-known/security.txt', (req, res) => {
+    const configuredContact = process.env.SENTINEL_SECURITY_CONTACT?.trim();
+    const contactLine =
+      configuredContact && configuredContact.length > 0
+        ? configuredContact
+        : 'mailto:[SECURITY_CONTACT_TO_CONFIGURE]';
+    const expiresIso = new Date(Date.now() + 180 * 86_400_000).toISOString();
+    const baseAppUrl = process.env.APP_URL?.trim().replace(/\/+$/, '');
+    const canonicalLine = baseAppUrl
+      ? `Canonical: ${baseAppUrl}/.well-known/security.txt\n`
+      : '';
+    const policyLine = baseAppUrl
+      ? `Policy: ${baseAppUrl}/docs/security-disclosure.md\n`
+      : 'Policy: See docs/security-disclosure.md in deployment repository\n';
+
+    const body =
+      `Contact: ${contactLine}\n` +
+      `Expires: ${expiresIso}\n` +
+      `Preferred-Languages: en\n` +
+      canonicalLine +
+      policyLine;
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    return res.status(200).send(body);
   });
 
   // SENTINEL Open Enforcement Protocol (SOEP 1.0) discovery manifest
@@ -2186,6 +2287,8 @@ async function startServer(): Promise<void> {
     if (nextAllowedRes !== undefined) agent.allowedResourcePatterns = nextAllowedRes;
     const nextDeniedTools = cleanPatternList(req.body?.deniedToolPatterns, 120);
     if (nextDeniedTools !== undefined) agent.deniedToolPatterns = nextDeniedTools;
+    const nextAllowedPerms = cleanPatternList(req.body?.allowedPermissions, 120);
+    if (nextAllowedPerms !== undefined) agent.allowedPermissions = nextAllowedPerms;
 
     agent.updatedAtMs = Date.now();
     await appendGatewayAuditLog(orgState, {
@@ -2212,6 +2315,7 @@ async function startServer(): Promise<void> {
       allowedToolPatterns: agent.allowedToolPatterns,
       allowedResourcePatterns: agent.allowedResourcePatterns,
       deniedToolPatterns: agent.deniedToolPatterns,
+      allowedPermissions: agent.allowedPermissions,
       credentialExpiresAtMs: agent.credentialExpiresAtMs,
     });
   });
@@ -2376,6 +2480,9 @@ async function startServer(): Promise<void> {
           actionCategory,
           toolName: approval.toolName,
           targetResource: approval.targetResource,
+          resourceOwnerOrgId: linkedExec?.resourceOwnerOrgId,
+          requestedPermissions: linkedExec?.requestedPermissions,
+          sourceIp: req.ip || undefined,
           payloadSummary: approval.justification || `${approval.toolName} on ${approval.targetResource}`,
           estimatedCostUsd: linkedExec?.estimatedCostUsd ?? 0,
           matchedPolicyId: linkedExec?.matchedPolicyId,
@@ -2536,8 +2643,13 @@ async function startServer(): Promise<void> {
             detail: `Result digest ${resultDigest.slice(0, 12)}`,
           }
         );
-        linkedExec.stateHistory.push({ state: 'EXECUTING', atMs: now, note: 'Control plane dispatch' });
-        linkedExec.stateHistory.push({ state: 'COMPLETED', atMs: now, note: `Executed with receipt ${receiptId}` });
+        linkedExec.stateHistory.push(
+          { state: 'CAPABILITY_ISSUED', atMs: now, note: `Issued capability jti=${capabilityJti}` },
+          { state: 'VERIFIED', atMs: now, note: 'Control-plane verification passed' },
+          { state: 'CONSUMED', atMs: claimRes.record.consumedAtMs, note: `Consumed jti=${capabilityJti}` },
+          { state: 'EXECUTING', atMs: now, note: 'Control plane dispatch' },
+          { state: 'COMPLETED', atMs: now, note: `Executed with receipt ${receiptId}` }
+        );
       }
       const auditRecord = await appendGatewayAuditLog(orgState, {
         actorUid: authResult.uid,
@@ -2624,12 +2736,39 @@ async function startServer(): Promise<void> {
       failedAuthCount5m: failedAuthTracker.countInWindow(`auth:${auth.clientIp}`),
     });
 
+    const resourceOwnerOrgId =
+      typeof body.resourceOwnerOrgId === 'string' && body.resourceOwnerOrgId.trim()
+        ? body.resourceOwnerOrgId.trim().slice(0, 120)
+        : undefined;
+    const requestedPermissions = Array.isArray(body.requestedPermissions)
+      ? body.requestedPermissions
+          .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+          .slice(0, 50)
+          .map((p) => p.trim().slice(0, 120))
+      : undefined;
+    const authorizationExpiresAtMs =
+      typeof body.authorizationExpiresAtMs === 'number' && Number.isFinite(body.authorizationExpiresAtMs)
+        ? body.authorizationExpiresAtMs
+        : undefined;
+    const reqEnv =
+      body.environment === 'production' || body.environment === 'staging' || body.environment === 'sandbox'
+        ? body.environment
+        : auth.agent.environment;
+
     const governance = evaluateGovernanceDecision({
       agent: auth.agent,
       policies: auth.org.policies,
+      orgId: auth.org.organization.id,
       actionCategory,
       toolName,
       targetResource,
+      resourceOwnerOrgId,
+      requestedPermissions,
+      context: {
+        sourceIp: auth.clientIp,
+        environment: reqEnv,
+        authorizationExpiresAtMs,
+      },
       estimatedCostUsd,
       risk,
       autoBlockThreshold: auth.org.organization.autoBlockThreshold,
@@ -2641,7 +2780,9 @@ async function startServer(): Promise<void> {
     return res.status(httpStatus).json({
       authorized: governance.decision === 'allowed',
       decision: governance.decision,
+      authoritativeDecision: governance.authoritativeDecision,
       reason: governance.enforcementReason,
+      explanation: governance.explanation,
       matchedPolicy: governance.matchedPolicyName,
       correlationId,
       risk,
@@ -2794,12 +2935,39 @@ async function startServer(): Promise<void> {
       baseline: auth.org.baselines.get(auth.agent.id),
     });
 
+    const resourceOwnerOrgId =
+      typeof body.resourceOwnerOrgId === 'string' && body.resourceOwnerOrgId.trim()
+        ? body.resourceOwnerOrgId.trim().slice(0, 120)
+        : undefined;
+    const requestedPermissions = Array.isArray(body.requestedPermissions)
+      ? body.requestedPermissions
+          .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+          .slice(0, 50)
+          .map((p) => p.trim().slice(0, 120))
+      : undefined;
+    const authorizationExpiresAtMs =
+      typeof body.authorizationExpiresAtMs === 'number' && Number.isFinite(body.authorizationExpiresAtMs)
+        ? body.authorizationExpiresAtMs
+        : undefined;
+    const reqEnv =
+      body.environment === 'production' || body.environment === 'staging' || body.environment === 'sandbox'
+        ? body.environment
+        : auth.agent.environment;
+
     const governance = evaluateGovernanceDecision({
       agent: auth.agent,
       policies: auth.org.policies,
+      orgId: auth.org.organization.id,
       actionCategory,
       toolName,
       targetResource,
+      resourceOwnerOrgId,
+      requestedPermissions,
+      context: {
+        sourceIp: auth.clientIp,
+        environment: reqEnv,
+        authorizationExpiresAtMs,
+      },
       estimatedCostUsd,
       risk,
       nowMs: now,
@@ -2972,6 +3140,10 @@ async function startServer(): Promise<void> {
       riskLevel: risk.riskLevel,
       matchedPolicyId: governance.matchedPolicyId,
       matchedPolicyName: governance.matchedPolicyName,
+      ...(resourceOwnerOrgId ? { resourceOwnerOrgId } : {}),
+      ...(requestedPermissions && requestedPermissions.length > 0 ? { requestedPermissions } : {}),
+      authoritativeDecision: governance.authoritativeDecision,
+      decisionExplanation: governance.explanation,
       ...(delegationCheck
         ? { delegatedBy: delegationCheck.delegatorAgentId, delegationScope: delegationCheck.scope }
         : {}),
@@ -3089,7 +3261,15 @@ async function startServer(): Promise<void> {
     scheduleRuntimePersist();
 
     const httpStatus = targetState === 'REJECTED' ? 403 : targetState === 'APPROVAL_REQUIRED' ? 202 : 200;
-    return res.status(httpStatus).json({ execution, approval, alert, event, correlationId });
+    return res.status(httpStatus).json({
+      execution,
+      approval,
+      alert,
+      event,
+      correlationId,
+      authoritativeDecision: governance.authoritativeDecision,
+      explanation: governance.explanation,
+    });
   });
 
   function syncExecutionStateFromWindowAndApproval(
@@ -3424,6 +3604,9 @@ async function startServer(): Promise<void> {
           actionCategory: exec.actionCategory,
           toolName: exec.toolName,
           targetResource: exec.targetResource,
+          resourceOwnerOrgId: exec.resourceOwnerOrgId,
+          requestedPermissions: exec.requestedPermissions,
+          sourceIp: auth.clientIp,
           payloadSummary: exec.payloadSummary,
           estimatedCostUsd: exec.estimatedCostUsd ?? 0,
           matchedPolicyId: exec.matchedPolicyId,
@@ -3502,7 +3685,10 @@ async function startServer(): Promise<void> {
           detail: `Started execution with receipt ${receipt}`,
         }
       );
-      exec.stateHistory.push({ state: 'EXECUTING', atMs: now, note: `Execution started (receipt ${receipt}, kid=${minted.kid})` });
+      exec.stateHistory.push(
+        { state: 'CAPABILITY_ISSUED', atMs: now, note: `Issued Ed25519 capability jti=${capabilityJti} (kid=${minted.kid})` },
+        { state: 'EXECUTING', atMs: now, note: `Execution started (receipt ${receipt}, kid=${minted.kid})` }
+      );
 
       if (linkedApproval) {
         auth.org.approvals.set(linkedApproval.id, {
@@ -3632,7 +3818,10 @@ async function startServer(): Promise<void> {
         if (
           sigCheck.code === 'CAPABILITY_PARAMS_MISMATCH' ||
           sigCheck.code === 'CAPABILITY_AUDIENCE_MISMATCH' ||
-          sigCheck.code === 'CAPABILITY_SCOPE_MISMATCH'
+          sigCheck.code === 'CAPABILITY_SCOPE_MISMATCH' ||
+          sigCheck.code === 'INVALID_CAPABILITY_SIGNATURE' ||
+          sigCheck.code === 'CAPABILITY_KEY_REVOKED' ||
+          sigCheck.code === 'CAPABILITY_EXPIRED'
         ) {
           await runTelemetryCorrelation({
             ctx: telemetryOrg,
@@ -3852,6 +4041,9 @@ async function startServer(): Promise<void> {
         actionCategory: exec.actionCategory,
         toolName: exec.toolName,
         targetResource: exec.targetResource,
+        resourceOwnerOrgId: exec.resourceOwnerOrgId,
+        requestedPermissions: exec.requestedPermissions,
+        sourceIp: req.ip || undefined,
         payloadSummary: exec.payloadSummary,
         estimatedCostUsd: exec.estimatedCostUsd ?? 0,
         matchedPolicyId: exec.matchedPolicyId,
@@ -3915,6 +4107,10 @@ async function startServer(): Promise<void> {
           detail: `Single-use capability jti=${claims.jti} atomically consumed (${capabilityConsumptionStore.metadata.backend})`,
         }
       );
+      exec.stateHistory.push(
+        { state: 'VERIFIED', atMs: now, note: `Capability jti=${claims.jti} signature and digest verified` },
+        { state: 'CONSUMED', atMs: claimRes.record.consumedAtMs, note: `Single-use capability jti=${claims.jti} consumed` }
+      );
 
       await appendGatewayAuditLog(orgState, {
         actorUid,
@@ -3939,6 +4135,11 @@ async function startServer(): Promise<void> {
         status: 'PASSED',
         atMs: now,
         detail: `Dry cryptographic verification passed (consume=false, kid=${kid})`,
+      });
+      exec.stateHistory.push({
+        state: 'VERIFIED',
+        atMs: now,
+        note: `Capability jti=${claims.jti} verified (consume=false)`,
       });
       await appendGatewayAuditLog(orgState, {
         actorUid,
@@ -4266,10 +4467,10 @@ async function startServer(): Promise<void> {
       matchedExec.capabilityRevokedAtMs = revokeRes.record.revokedAtMs;
       matchedExec.capabilityRevokedReason = reason;
       matchedExec.capabilityConsumptionResult = 'revoked';
-      if (canTransitionExecutionState(matchedExec.state, 'CANCELLED')) {
-        matchedExec.state = 'CANCELLED';
+      if (canTransitionExecutionState(matchedExec.state, 'REVOKED')) {
+        matchedExec.state = 'REVOKED';
         matchedExec.reason = `Capability revoked: ${reason}`;
-        matchedExec.stateHistory.push({ state: 'CANCELLED', atMs: now, note: `Capability jti=${jti} revoked` });
+        matchedExec.stateHistory.push({ state: 'REVOKED', atMs: now, note: `Capability jti=${jti} revoked` });
       }
       matchedExec.updatedAtMs = now;
     }
@@ -4713,10 +4914,22 @@ async function startServer(): Promise<void> {
     const simulation = simulatePolicyScenario({
       agent,
       policies,
+      orgId: orgState.organization.id,
       baseline: orgState.baselines.get(agent.id),
       actionCategory: actionCategoryRaw as ActionCategory,
       toolName: String(req.body?.toolName || 'custom.tool'),
       targetResource: String(req.body?.targetResource || 'app/resource'),
+      resourceOwnerOrgId: typeof req.body?.resourceOwnerOrgId === 'string' ? req.body.resourceOwnerOrgId : undefined,
+      requestedPermissions: Array.isArray(req.body?.requestedPermissions)
+        ? req.body.requestedPermissions.filter((p: unknown): p is string => typeof p === 'string')
+        : undefined,
+      context: {
+        environment:
+          req.body?.environment === 'production' || req.body?.environment === 'staging' || req.body?.environment === 'sandbox'
+            ? req.body.environment
+            : agent.environment,
+        ...(typeof req.body?.sourceIp === 'string' ? { sourceIp: req.body.sourceIp } : {}),
+      },
       payloadSummary: String(req.body?.payloadSummary || 'Policy simulation scenario'),
       estimatedCostUsd: Math.max(0, Number(req.body?.estimatedCostUsd) || 0.02),
       nowMs: typeof req.body?.nowMs === 'number' ? req.body.nowMs : Date.now(),
@@ -5042,9 +5255,14 @@ async function startServer(): Promise<void> {
     const governance = evaluateGovernanceDecision({
       agent: matchedAgent,
       policies: matchedOrg.policies,
+      orgId: matchedOrg.organization.id,
       actionCategory,
       toolName,
       targetResource,
+      context: {
+        sourceIp: clientIp,
+        environment: matchedAgent.environment,
+      },
       estimatedCostUsd,
       risk,
       nowMs: now,
@@ -6074,6 +6292,47 @@ async function startServer(): Promise<void> {
     });
   });
 
+  app.use('/api', (req, res) => {
+    return res.status(404).json({
+      code: 'NOT_FOUND',
+      error: 'API endpoint not found.',
+      path: req.originalUrl,
+    });
+  });
+
+  app.use(
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (res.headersSent) {
+        return next(err);
+      }
+      const errObj = err as { type?: string; status?: number; message?: string };
+      if (errObj?.type === 'entity.parse.failed' || (err instanceof SyntaxError && errObj?.status === 400)) {
+        return res.status(400).json({
+          code: 'INVALID_JSON_BODY',
+          error: 'Malformed JSON request body.',
+        });
+      }
+      if (errObj?.type === 'entity.too.large' || errObj?.status === 413) {
+        return res.status(413).json({
+          code: 'PAYLOAD_TOO_LARGE',
+          error: 'Request payload exceeds 128kb limit.',
+        });
+      }
+      logStructured('error', 'unhandled_express_error', {
+        error: err instanceof Error ? err.message : 'Unknown error',
+      });
+      return res.status(500).json({
+        code: 'INTERNAL_SERVER_ERROR',
+        error: 'Internal control-plane error.',
+      });
+    }
+  );
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -6089,8 +6348,14 @@ async function startServer(): Promise<void> {
     });
   }
 
+  if (process.env.NODE_ENV === 'production' && isDemoAuthEnabled()) {
+    logStructured('warn', 'demo_auth_enabled_in_production', {
+      note: 'SENTINEL_ALLOW_DEMO_AUTH is enabled while NODE_ENV=production; disable demo auth before exposing to external tenants.',
+    });
+  }
+
   const server = app.listen(PORT, '0.0.0.0', () => {
-    logStructured('info', 'server_started', { port: PORT });
+    logStructured('info', 'server_started', { port: PORT, version: APP_VERSION });
   });
 
   const gracefulShutdown = () => {

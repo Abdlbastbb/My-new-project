@@ -57,7 +57,7 @@ SENTINEL Control Plane Gateway
 
 1. `createRestApiPepGuard` — HTTP method, path, tool, resource, and body parameter binding.
 2. `createDatabaseOperationGuard` — database, table, `queryType` (`SELECT|INSERT|UPDATE|DELETE`), row limit caps, and parameterized `whereParams`.
-3. `createFinancialTransactionGuard` — source account, destination account, `amountUsd` ceiling, and currency binding.
+3. `createFinancialTransactionGuard` — source account, destination account, `amountUsd` ceiling, `currency`, and `transactionReference` binding.
 4. `createFileExportGuard` — dataset, format, row limit, and pure POSIX path confinement (`403 PATH_TRAVERSAL_BLOCKED`).
 5. `createBusinessOperationGuard` — internal workflow domain, operation, entity ID, and arguments binding.
 

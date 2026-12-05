@@ -42,6 +42,8 @@ export function ResourceEnforcementView({
   onNavigate: (target: NavSectionId, subTab?: string, agentId?: string) => void;
 }) {
   const {
+    mode,
+    serverDemoAuthEnabled,
     workspace,
     userRole,
     agentPlaintextKeys,
@@ -118,22 +120,41 @@ export function ResourceEnforcementView({
   const isAdmin = userRole === 'admin';
   const canOperate = userRole === 'admin' || userRole === 'operator';
 
+  const demoAuthBlocked = mode === 'demo' && serverDemoAuthEnabled === false;
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setErrorBanner(null);
     try {
-      const [m, j, s, infra, revs] = await Promise.all([
+      const [mRes, jRes] = await Promise.allSettled([
         fetchSoepManifest(),
         fetchCapabilityJwks(true),
-        listServiceIdentities(),
-        refreshInfrastructureStatus().catch(() => null),
-        refreshRevocations().catch(() => []),
       ]);
-      setManifest(m);
-      setJwks(j);
-      setServices(s);
-      setInfraStatus(infra);
-      setRevocations(revs);
+      if (mRes.status === 'fulfilled') setManifest(mRes.value);
+      if (jRes.status === 'fulfilled') setJwks(jRes.value);
+
+      if (mode === 'demo' && serverDemoAuthEnabled !== true) {
+        setServices([]);
+        setInfraStatus(null);
+        setRevocations([]);
+        return;
+      }
+
+      const [sRes, infraRes, revsRes] = await Promise.allSettled([
+        listServiceIdentities(),
+        refreshInfrastructureStatus(),
+        refreshRevocations(),
+      ]);
+      if (sRes.status === 'fulfilled') setServices(sRes.value);
+      if (infraRes.status === 'fulfilled') setInfraStatus(infraRes.value);
+      if (revsRes.status === 'fulfilled') setRevocations(revsRes.value);
+      if (sRes.status === 'rejected') {
+        setErrorBanner(
+          sRes.reason instanceof Error
+            ? sRes.reason.message
+            : 'Unable to query authenticated service identities.'
+        );
+      }
     } catch (err) {
       setErrorBanner(
         err instanceof Error ? err.message : 'Unable to query SOEP control-plane state.'
@@ -142,6 +163,8 @@ export function ResourceEnforcementView({
       setLoading(false);
     }
   }, [
+    mode,
+    serverDemoAuthEnabled,
     fetchSoepManifest,
     fetchCapabilityJwks,
     listServiceIdentities,
@@ -364,6 +387,12 @@ export function ResourceEnforcementView({
         }
       />
 
+      {demoAuthBlocked && (
+        <InlineNotice tone="info" title="Demo Sandbox — Read-Only Discovery Mode">
+          Backend demo authentication is disabled on this server (<code>SENTINEL_ALLOW_DEMO_AUTH=false</code>). Public SOEP-1.0 protocol discovery and Ed25519 JWKS verification keys are live; protected service-identity mutations and gateway execution probes require authenticated Google Sign-In or running locally with <code>SENTINEL_ALLOW_DEMO_AUTH=true</code>.
+        </InlineNotice>
+      )}
+
       {errorBanner && (
         <InlineNotice tone="error" onDismiss={() => setErrorBanner(null)}>
           {errorBanner}
@@ -392,7 +421,7 @@ export function ResourceEnforcementView({
           label="Active Signing Key"
           value={jwks?.activeKid ? jwks.activeKid.slice(0, 16) : '—'}
           hint={`${activeKeyCount} active · ${verifyOnlyCount} verify-only`}
-          tone="nominal"
+          tone="default"
         />
         <MetricTile
           label="PEP Service Identities"

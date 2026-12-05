@@ -5,8 +5,10 @@ import {
   type ApprovalRequestRecord,
   type ApprovalStatus,
   type AuditLogRecord,
+  type AuthoritativeAuthDecision,
   type CapabilityTokenLifecycleState,
   type ChainVerificationResult,
+  type DecisionExplanation,
   type EventType,
   type ExecutionLifecycleState,
   type ExecutionPipelineStageEntry,
@@ -90,6 +92,8 @@ export interface ProtectedActionInput {
   actionCategory: ActionCategory;
   toolName: string;
   targetResource: string;
+  resourceOwnerOrgId?: string;
+  requestedPermissions?: string[];
   operationParams?: Record<string, unknown>;
   payloadSummary?: string;
   model?: string;
@@ -105,7 +109,9 @@ export interface ProtectedActionInput {
 export interface AuthorizeActionResponse {
   authorized: boolean;
   decision: 'allowed' | 'blocked' | 'pending_approval';
+  authoritativeDecision?: AuthoritativeAuthDecision;
   reason: string;
+  explanation?: DecisionExplanation;
   matchedPolicy: string | null;
   correlationId: string;
   risk: {
@@ -126,6 +132,10 @@ export interface ExecutionGatewayRecord {
   actionCategory: ActionCategory;
   toolName: string;
   targetResource: string;
+  resourceOwnerOrgId?: string;
+  requestedPermissions?: string[];
+  authoritativeDecision?: AuthoritativeAuthDecision;
+  decisionExplanation?: DecisionExplanation;
   operationParamsDigest?: string;
   state: ExecutionLifecycleState;
   requestDigest?: string;
@@ -629,6 +639,8 @@ export class SentinelAgentClient {
         actionCategory: input.actionCategory,
         toolName: input.toolName.trim(),
         targetResource: input.targetResource.trim(),
+        ...(input.resourceOwnerOrgId ? { resourceOwnerOrgId: input.resourceOwnerOrgId.trim() } : {}),
+        ...(input.requestedPermissions ? { requestedPermissions: input.requestedPermissions } : {}),
         payloadSummary: input.payloadSummary ?? `${input.toolName} on ${input.targetResource}`,
         model: input.model,
         tokensInput: input.tokensInput ?? 0,
@@ -654,6 +666,8 @@ export class SentinelAgentClient {
       actionCategory: input.actionCategory,
       toolName: input.toolName.trim(),
       targetResource: input.targetResource.trim(),
+      ...(input.resourceOwnerOrgId ? { resourceOwnerOrgId: input.resourceOwnerOrgId.trim() } : {}),
+      ...(input.requestedPermissions ? { requestedPermissions: input.requestedPermissions } : {}),
       ...(input.operationParams ? { operationParams: input.operationParams } : {}),
       ...(input.delegation ? { delegation: input.delegation } : {}),
       payloadSummary: input.payloadSummary ?? `${input.toolName} on ${input.targetResource}`,
@@ -900,6 +914,7 @@ export class SentinelAgentClient {
       current.state === 'REJECTED' ||
       current.state === 'DENIED' ||
       current.state === 'CANCELLED' ||
+      current.state === 'REVOKED' ||
       current.state === 'EXPIRED'
     ) {
       throw new SentinelClientError(current.reason, {

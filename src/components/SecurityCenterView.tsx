@@ -34,7 +34,6 @@ import {
   PermissionDeniedNotice,
   SegmentedTabs,
   SNT_BTN_CRITICAL,
-  SNT_BTN_NOMINAL,
   SNT_BTN_PRIMARY,
   SNT_BTN_SECONDARY,
   SNT_BTN_WARNING,
@@ -406,7 +405,6 @@ export function SecurityCenterView({
             label="Auto-Block Threshold"
             value={`>= ${workspace.organization.autoBlockThreshold ?? 95}/100`}
             hint="Server-enforced limit"
-            tone="nominal"
           />
         </section>
 
@@ -1052,7 +1050,7 @@ export function SecurityCenterView({
                           authorizedRestoreAgent(agent.id, 'Authorized recovery via Emergency Controls')
                         }
                         aria-label={`Restore ${agent.name}`}
-                        className={`${SNT_BTN_NOMINAL} !px-2.5 !py-1.5 text-[11px]`}
+                        className={`${SNT_BTN_PRIMARY} !px-2.5 !py-1.5 text-[11px]`}
                       >
                         <CheckCircle2 className="w-3 h-3" />
                         <span>Authorized Restore</span>
@@ -1541,7 +1539,7 @@ export function SecurityCenterView({
                             type="button"
                             disabled={busyId === alert.id}
                             onClick={() => handleAlertUpdate(alert.id, 'resolved')}
-                            className={SNT_BTN_NOMINAL}
+                            className={SNT_BTN_PRIMARY}
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             <span>Resolve</span>
@@ -1629,7 +1627,7 @@ export function SecurityCenterView({
                           type="button"
                           disabled={!isAdmin || busyId === rsp.id}
                           onClick={() => handleApproveQueuedResponse(rsp.id, 'approved')}
-                          className={SNT_BTN_NOMINAL}
+                          className={SNT_BTN_PRIMARY}
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           <span>Approve &amp; Execute</span>

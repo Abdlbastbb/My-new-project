@@ -44,21 +44,22 @@ Used by the React Console and operator automation:
 - `POST /api/v1/agents/:agentId/status` (`operator`+) — Synchronous status transitions (`ACTIVE`, `PAUSED`, `BLOCKED`, `OFFLINE`).
 - `POST /api/v1/agents/:agentId/revoke` (`operator`+) — Revokes agent credential and marks `REVOKED`.
 - `POST /api/v1/agents/:agentId/rotate-key` (`admin`) — Rotates API key and optional `credentialExpiresInHours`.
-- `POST /api/v1/agents/:agentId/capabilities` (`admin`) — Updates least-privilege `allowedCategories`, `allowedToolPatterns`, `allowedResourcePatterns`, `deniedToolPatterns`, and `credentialExpiresAtMs`.
+- `POST /api/v1/agents/:agentId/capabilities` (`admin`) — Updates least-privilege `allowedCategories`, `allowedToolPatterns`, `allowedResourcePatterns`, `deniedToolPatterns`, `allowedPermissions`, and `credentialExpiresAtMs`.
 - `GET /api/v1/service-identities` (`viewer`+) — Lists sanitized PEP service identities (`allowedAudiences`, key prefix, status).
 - `POST /api/v1/service-identities` (`admin`) — Creates an audience-bound PEP Service Identity (`srv_*`), returning the one-time plaintext `snt_srv_*` key.
 - `POST /api/v1/service-identities/:serviceId/rotate-key` (`admin`) — Rotates Service Identity secret.
 - `POST /api/v1/service-identities/:serviceId/revoke` (`admin`) — Revokes Service Identity secret (`401 SERVICE_IDENTITY_REVOKED`).
 
 ### Protected Execution, Scoped Delegation & Capability Verification
-- `POST /api/v1/gateway/authorize` (Agent Auth) — Pre-flight PDP + risk dry check with evaluation trace.
-- `POST /api/v1/gateway/executions` (Agent Auth) — Creates tracked execution (`200 APPROVED`, `202 APPROVAL_REQUIRED`, `403 REJECTED`) with `idempotencyKey`, `requestDigest`, `audience`, `operationParams`, and optional `delegation: { delegatedBy, scope }`. Validates monotonic narrowing (`403 DELEGATION_SCOPE_EXCEEDED`).
+- `POST /api/v1/gateway/authorize` (Agent Auth) — Pre-flight PDP + risk dry check returning `authoritativeDecision` (`ALLOW | DENY | REQUIRE_APPROVAL`), structured `explanation` (`reasonCode`, `matchedRuleIds`, `summary`), and evaluation trace. Accepts `resourceOwnerOrgId`, `requestedPermissions`, `environment`, and `authorizationExpiresAtMs`.
+- `POST /api/v1/gateway/executions` (Agent Auth) — Creates tracked execution (`200 APPROVED`, `202 APPROVAL_REQUIRED`, `403 REJECTED`) with `idempotencyKey`, `requestDigest`, `audience`, `operationParams`, optional `resourceOwnerOrgId` / `requestedPermissions` / `environment`, and optional `delegation: { delegatedBy, scope }`. Validates monotonic narrowing (`403 DELEGATION_SCOPE_EXCEEDED`), returning `authoritativeDecision` and `explanation`.
 - `GET /api/v1/gateway/executions` (Agent Auth OR `viewer`+) — Lists token-redacted executions + `summary` counts. Agent keys are scoped to their own `agentId`.
 - `GET /api/v1/gateway/executions/:executionId` (Agent Auth OR `viewer`+) — Returns token-redacted execution record.
 - `POST /api/v1/gateway/executions/:executionId/start` (Agent Auth) — Acquires concurrency lock (`409 CONCURRENT_EXECUTION`), checks agent `ACTIVE`, credential expiry (`401`), post-approval tamper (`403 POST_APPROVAL_TAMPER_DETECTED`), and policy drift (`409`). Returns `executionReceipt` (`rcp_*`) and Ed25519-signed `capabilityToken` (`sentinel-cap+jwt`, `kid`, `operationParamsDigest`, `delegatedBy?`).
-- `POST /api/v1/gateway/verify-capability` (Service Identity OR Agent Auth OR `viewer`+) — Downstream PEP verifier. Checks Ed25519 signature + revoked `kid`, expiry, service audience (`403 SERVICE_AUDIENCE_DENIED`), agent `ACTIVE`, execution `EXECUTING`, `operationParamsDigest` binding (`403 CAPABILITY_PARAMS_MISMATCH`), and atomic single-use `jti` consumption (`409 CAPABILITY_REPLAY_DETECTED`). Replay/tamper rejections automatically trigger Security Intelligence correlation.
+- `POST /api/v1/gateway/verify-capability` (Service Identity OR Agent Auth OR `viewer`+) — Downstream PEP verifier. Checks Ed25519 signature + revoked `kid` + revoked `jti`, expiry, service audience (`403 SERVICE_AUDIENCE_DENIED`), agent `ACTIVE`, execution `EXECUTING`, `operationParamsDigest` binding (`403 CAPABILITY_PARAMS_MISMATCH`), live policy/context drift, and atomic single-use `jti` consumption (`409 CAPABILITY_REPLAY_DETECTED`). Replay/tamper/forgery rejections automatically trigger Security Intelligence correlation.
+- `POST /api/v1/gateway/capabilities/:jti/revoke` (`operator`+ or Issuing Agent) — Revokes an individual capability `jti` immediately and transitions any bound non-terminal execution to `REVOKED`.
 - `POST /api/v1/gateway/executions/:executionId/complete` (Agent Auth) — Transitions `EXECUTING -> COMPLETED | FAILED`, computes `resultDigest`, releases execution lock, commits canonical v2 `AUDIT_COMMIT`.
-- `POST /api/v1/gateway/executions/:executionId/cancel` (Agent Auth) — Cancels execution prior to completion and releases lock.
+- `POST /api/v1/gateway/executions/:executionId/cancel` (Agent Auth) — Cancels execution prior to completion, atomically revokes any issued `capabilityJti`, and releases lock.
 
 ### Approvals, Policies, Evidence, Intelligence & Audit
 - `POST /api/v1/approvals/:approvalId/decide` (`operator`+) — Approve or reject held execution requests.

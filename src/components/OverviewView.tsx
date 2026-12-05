@@ -17,7 +17,7 @@ import {
   PageHeader,
   SegmentedTabs,
   SNT_BTN_CRITICAL,
-  SNT_BTN_NOMINAL,
+  SNT_BTN_PRIMARY,
   SNT_BTN_SECONDARY,
   SurfacePanel,
 } from './SentinelPrimitives';
@@ -158,13 +158,12 @@ export function OverviewView({
             label="Ingestion Gateway"
             value={systemHealth ? systemHealth.status.toUpperCase() : 'CHECKING'}
             hint={systemHealth ? `Uptime ${systemHealth.uptimeSec}s` : 'Probing runtime'}
-            tone="nominal"
           />
           <MetricTile
             label="SSE Telemetry Stream"
             value={sseConnected ? 'CONNECTED' : 'RECONNECTING'}
             hint={`Active listeners: ${systemHealth?.sseConnections ?? 0}`}
-            tone={sseConnected ? 'nominal' : 'warning'}
+            tone={sseConnected ? 'default' : 'warning'}
           />
           <MetricTile
             label="Persistence Layer"
@@ -438,7 +437,7 @@ export function OverviewView({
       {tab === 'posture' ? (
         <div className="space-y-6">
           <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <MetricTile label="Allowed Events" value={allowedCount} tone="nominal" />
+            <MetricTile label="Allowed Events" value={allowedCount} />
             <MetricTile label="Held for Approval" value={heldCount} tone="warning" />
             <MetricTile label="Blocked Operations" value={blockedCount} tone="critical" />
             <MetricTile label="Open Alerts" value={openAlerts.length} tone={openAlerts.length > 0 ? 'warning' : 'default'} />
@@ -541,7 +540,6 @@ export function OverviewView({
               label="Active Agents"
               value={metrics.activeAgents}
               hint="Authorized to execute"
-              tone="nominal"
             />
             <MetricTile
               label="Suspended / Revoked"
@@ -585,7 +583,7 @@ export function OverviewView({
                     Allowed
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-xs bg-[var(--snt-warn-text)] inline-block" />
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[var(--snt-chart-secondary)] inline-block" />
                     Held / Blocked
                   </span>
                 </div>
@@ -603,7 +601,7 @@ export function OverviewView({
                       <div className="w-full max-w-[44px] flex flex-col justify-end gap-0.5 h-32">
                         {bucket.flagged > 0 && (
                           <div
-                            className="w-full bg-[var(--snt-warn-text)] rounded-t-xs transition-all"
+                            className="w-full bg-[var(--snt-chart-secondary)] rounded-t-xs transition-all"
                             style={{ height: `${Math.max(10, flaggedPct)}%` }}
                             title={`${bucket.flagged} held or blocked`}
                           />
@@ -701,7 +699,7 @@ export function OverviewView({
                           disabled={busyId === item.id}
                           onClick={() => handleQuickDecision(item.id, 'approved')}
                           aria-label={`Approve ${item.toolName} for ${item.agentName}`}
-                          className={`${SNT_BTN_NOMINAL} !px-2 !py-1.5`}
+                          className={`${SNT_BTN_PRIMARY} !px-2 !py-1.5`}
                         >
                           <Check className="w-3.5 h-3.5" />
                         </button>

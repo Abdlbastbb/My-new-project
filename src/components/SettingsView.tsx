@@ -640,6 +640,52 @@ export function SettingsView({
             </div>
           </SurfacePanel>
 
+          <SurfacePanel
+            title="Support, Security Disclosure & Diagnostics"
+            description="Operator escalation metadata and sanitized diagnostic export for technical troubleshooting."
+          >
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs text-[var(--snt-text-secondary)]">
+              <div className="space-y-1.5">
+                <p className="font-mono text-[var(--snt-text-primary)] font-medium">
+                  Security Disclosure &amp; Incident Escalation
+                </p>
+                <p className="leading-relaxed">
+                  Configure your organization security contact (e.g.{' '}
+                  <code className="font-mono text-[var(--snt-text-primary)]">
+                    /.well-known/security.txt
+                  </code>
+                  ) and signed Slack/PagerDuty alerting webhooks under Developer Platform → Webhook Endpoints before production rollout.
+                </p>
+              </div>
+              <div className="space-y-2">
+                <p className="font-mono text-[var(--snt-text-primary)] font-medium">
+                  Diagnostic &amp; Audit Handoff Bundle
+                </p>
+                <p className="leading-relaxed">
+                  Includes redacted events, policy versions, execution outcomes, and hash-chained audit records without agent secrets or plaintext API keys.
+                </p>
+                {onNavigate && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('developer-docs')}
+                      className={SNT_BTN_SECONDARY}
+                    >
+                      Open Developer Onboarding
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('api-credentials', 'webhooks')}
+                      className={SNT_BTN_SECONDARY}
+                    >
+                      Configure Alert Webhooks
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </SurfacePanel>
+
           {mode === 'demo' && (
             <SurfacePanel title="Reset Demo Sandbox State">
               <div className="flex flex-wrap items-center justify-between gap-4">

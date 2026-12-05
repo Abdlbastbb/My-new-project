@@ -25,7 +25,6 @@ import {
   InlineNotice,
   SegmentedTabs,
   SNT_BTN_CRITICAL,
-  SNT_BTN_NOMINAL,
   SNT_BTN_PRIMARY,
   SNT_BTN_SECONDARY,
   SNT_BTN_WARNING,
@@ -554,7 +553,7 @@ export function SecurityIncidentDrawer({
                             type="button"
                             disabled={busyAction !== null}
                             onClick={() => handleApproveResponse(rsp.id, 'approved')}
-                            className={`${SNT_BTN_NOMINAL} !px-2.5 !py-1 text-[11px]`}
+                            className={`${SNT_BTN_PRIMARY} !px-2.5 !py-1 text-[11px]`}
                           >
                             <CheckCircle2 className="w-3 h-3" />
                             <span>Approve &amp; Execute</span>

@@ -25,7 +25,6 @@ import {
   EmptyState,
   MetricTile,
   PageHeader,
-  SNT_BTN_NOMINAL,
   SNT_BTN_PRIMARY,
   SNT_BTN_SECONDARY,
   SNT_INPUT_CLASS,
@@ -156,7 +155,7 @@ export function AuditLogsView({ initialTab }: { initialTab?: string }) {
               type="button"
               disabled={verifying}
               onClick={handleVerifyChain}
-              className={SNT_BTN_NOMINAL}
+              className={SNT_BTN_SECONDARY}
             >
               <ShieldCheck className="w-3.5 h-3.5" />
               <span>{verifying ? 'Verifying...' : 'Verify Hash Chain'}</span>
@@ -188,7 +187,6 @@ export function AuditLogsView({ initialTab }: { initialTab?: string }) {
         <MetricTile
           label="Active Agents"
           value={activeAgents}
-          tone="nominal"
           hint={`${openAlerts} open alert(s)`}
         />
         <MetricTile
@@ -264,7 +262,7 @@ export function AuditLogsView({ initialTab }: { initialTab?: string }) {
 
       {activeTab === 'explorer' && (
         <div className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-3">
             <div className="relative md:col-span-2">
               <Search className="w-3.5 h-3.5 text-[var(--snt-text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -302,20 +300,20 @@ export function AuditLogsView({ initialTab }: { initialTab?: string }) {
               <option value="MEDIUM">MEDIUM</option>
               <option value="LOW">LOW</option>
             </select>
-            <div className="flex gap-1.5">
+            <div className="flex gap-2 md:col-span-2">
               <input
                 type="date"
                 value={fromDate}
                 onChange={(e) => setFromDate(e.target.value)}
                 aria-label="From date"
-                className={`${SNT_INPUT_CLASS} w-1/2 !px-2 text-[11px]`}
+                className={`${SNT_INPUT_CLASS} min-w-0 flex-1 !px-2.5 text-[11px]`}
               />
               <input
                 type="date"
                 value={toDate}
                 onChange={(e) => setToDate(e.target.value)}
                 aria-label="To date"
-                className={`${SNT_INPUT_CLASS} w-1/2 !px-2 text-[11px]`}
+                className={`${SNT_INPUT_CLASS} min-w-0 flex-1 !px-2.5 text-[11px]`}
               />
             </div>
           </div>

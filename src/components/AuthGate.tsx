@@ -21,7 +21,7 @@ import {
   SNT_INPUT_CLASS,
 } from './SentinelPrimitives';
 
-type PublicSection = 'overview' | 'features' | 'security' | 'pricing' | 'docs';
+type PublicSection = 'overview' | 'features' | 'security' | 'pricing' | 'docs' | 'trust';
 
 export function AuthGate({
   theme = 'dark',
@@ -55,6 +55,7 @@ export function AuthGate({
                 ['security', 'Security Guarantees'],
                 ['pricing', 'Plans'],
                 ['docs', 'API Reference'],
+                ['trust', 'Trust & Legal'],
               ] as const
             ).map(([id, label]) => {
               const active = activeSection === id;
@@ -114,6 +115,7 @@ export function AuthGate({
             ['security', 'Security'],
             ['pricing', 'Plans'],
             ['docs', 'API'],
+            ['trust', 'Trust & Legal'],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -471,6 +473,18 @@ export function AuthGate({
                 </div>
               ))}
             </div>
+
+            <div className="bg-[var(--snt-bg-surface)] border border-[var(--snt-border)] rounded-md p-4 text-xs text-[var(--snt-text-secondary)] flex flex-wrap items-center justify-between gap-3">
+              <span>
+                Self-hosted single-host evaluation and enterprise security architecture reviews are documented under{' '}
+                <code className="font-mono text-[var(--snt-text-primary)]">docs/deployment-guide.md</code>{' '}
+                and{' '}
+                <code className="font-mono text-[var(--snt-text-primary)]">docs/threat-model.md</code>.
+              </span>
+              <span className="font-mono text-[11px] text-[var(--snt-text-muted)]">
+                Security contact policy: /.well-known/security.txt
+              </span>
+            </div>
           </section>
         )}
 
@@ -504,13 +518,123 @@ Body:
 }`}</pre>
           </section>
         )}
+        {/* Trust, Legal & Disclosure */}
+        {activeSection === 'trust' && (
+          <section className="space-y-6">
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-mono uppercase tracking-[0.12em] text-[var(--snt-text-muted)]">
+                Governance &amp; Release Disclosures
+              </p>
+              <h1 className="font-display text-2xl font-semibold text-[var(--snt-text-primary)]">
+                Privacy, Evaluation Terms &amp; Security Disclosure
+              </h1>
+              <p className="text-sm text-[var(--snt-text-secondary)] max-w-3xl">
+                SENTINEL v1.0.0-rc.1 is published as a single-host control plane release candidate. Deployment operators must configure organizational legal, billing, and security contact details before onboarding third-party tenants.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+              <div className="bg-[var(--snt-bg-surface)] border border-[var(--snt-border)] rounded-md p-5 space-y-2">
+                <h2 className="font-display text-sm font-semibold text-[var(--snt-text-primary)]">
+                  Privacy &amp; Data Handling Summary
+                </h2>
+                <p className="text-[var(--snt-text-secondary)] leading-relaxed">
+                  Authenticated workspaces store Firebase UID, email, display name, RBAC role, agent credentials (SHA-256 hashes only), policies, sanitized execution payloads, and hash-chained audit records inside tenant-scoped Cloud Firestore collections.
+                </p>
+                <p className="text-[var(--snt-text-muted)] leading-relaxed">
+                  Reference document: <code className="font-mono text-[var(--snt-text-primary)]">docs/privacy-notice.md</code>. Data Controller &amp; DPO contact: <span className="font-mono text-[var(--snt-text-primary)]">[OWNER TO COMPLETE]</span>.
+                </p>
+              </div>
+
+              <div className="bg-[var(--snt-bg-surface)] border border-[var(--snt-border)] rounded-md p-5 space-y-2">
+                <h2 className="font-display text-sm font-semibold text-[var(--snt-text-primary)]">
+                  Evaluation Terms &amp; Boundaries
+                </h2>
+                <p className="text-[var(--snt-text-secondary)] leading-relaxed">
+                  Default local deployments operate on a single Node.js host with file-backed Ed25519 key rings and POSIX O_EXCL replay locks. Multi-node clusters require shared persistent KMS/HSM signing and distributed capability stores.
+                </p>
+                <p className="text-[var(--snt-text-muted)] leading-relaxed">
+                  Reference document: <code className="font-mono text-[var(--snt-text-primary)]">docs/terms-of-service.md</code>. Governing Law &amp; Legal Entity: <span className="font-mono text-[var(--snt-text-primary)]">[OWNER TO COMPLETE]</span>.
+                </p>
+              </div>
+
+              <div className="bg-[var(--snt-bg-surface)] border border-[var(--snt-border)] rounded-md p-5 space-y-2">
+                <h2 className="font-display text-sm font-semibold text-[var(--snt-text-primary)]">
+                  Vulnerability Disclosure &amp; security.txt
+                </h2>
+                <p className="text-[var(--snt-text-secondary)] leading-relaxed">
+                  Security researchers can inspect RFC 9116 disclosure metadata served directly at{' '}
+                  <a
+                    href="/.well-known/security.txt"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-mono text-[var(--snt-text-primary)] underline underline-offset-4"
+                  >
+                    /.well-known/security.txt
+                  </a>{' '}
+                  alongside SOEP discovery at{' '}
+                  <a
+                    href="/.well-known/sentinel-enforcement-protocol.json"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-mono text-[var(--snt-text-primary)] underline underline-offset-4"
+                  >
+                    /.well-known/sentinel-enforcement-protocol.json
+                  </a>
+                  .
+                </p>
+                <p className="text-[var(--snt-text-muted)] leading-relaxed">
+                  Policy guide: <code className="font-mono text-[var(--snt-text-primary)]">docs/security-disclosure.md</code>.
+                </p>
+              </div>
+
+              <div className="bg-[var(--snt-bg-surface)] border border-[var(--snt-border)] rounded-md p-5 space-y-2">
+                <h2 className="font-display text-sm font-semibold text-[var(--snt-text-primary)]">
+                  Self-Hosted Evaluation &amp; Release Notes
+                </h2>
+                <p className="text-[var(--snt-text-secondary)] leading-relaxed">
+                  No external compliance certifications or customer endorsements are claimed until formally audited and configured by the deployment owner. Review{' '}
+                  <code className="font-mono text-[var(--snt-text-primary)]">docs/release-notes.md</code> and{' '}
+                  <code className="font-mono text-[var(--snt-text-primary)]">docs/deployment-guide.md</code> prior to launch.
+                </p>
+                <p className="text-[var(--snt-text-muted)] leading-relaxed">
+                  Operator commercial/security email: <span className="font-mono text-[var(--snt-text-primary)]">[OWNER TO COMPLETE via SENTINEL_SECURITY_CONTACT]</span>.
+                </p>
+              </div>
+            </div>
+          </section>
+        )}
       </main>
 
       <footer className="border-t border-[var(--snt-border)] px-6 lg:px-10 py-4 text-xs text-[var(--snt-text-muted)] flex flex-wrap items-center justify-between gap-4">
         <span className="font-mono uppercase tracking-wider text-[11px]">
-          SENTINEL — Trust &amp; Execution Control Infrastructure
+          SENTINEL v1.0.0-rc.1 — Trust &amp; Execution Control Infrastructure
         </span>
-        <span>Multi-Tenant Isolation · Server-Side Enforcement · Cryptographic Audit</span>
+        <div className="flex flex-wrap items-center gap-4">
+          <button
+            type="button"
+            onClick={() => setActiveSection('trust')}
+            className="hover:text-[var(--snt-text-primary)] underline-offset-4 hover:underline cursor-pointer"
+          >
+            Privacy &amp; Evaluation Terms
+          </button>
+          <a
+            href="/.well-known/security.txt"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-mono hover:text-[var(--snt-text-primary)] underline-offset-4 hover:underline"
+          >
+            /.well-known/security.txt
+          </a>
+          <a
+            href="/.well-known/sentinel-enforcement-protocol.json"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-mono hover:text-[var(--snt-text-primary)] underline-offset-4 hover:underline"
+          >
+            SOEP-1.0 Manifest
+          </a>
+        </div>
       </footer>
     </div>
   );

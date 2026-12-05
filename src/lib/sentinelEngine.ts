@@ -145,6 +145,7 @@ export interface AgentRecord {
   allowedToolPatterns?: string[];
   allowedResourcePatterns?: string[];
   deniedToolPatterns?: string[];
+  allowedPermissions?: string[];
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -163,6 +164,9 @@ export interface PolicyRecord {
   resourcePattern?: string;
   toolPattern?: string;
   allowedHoursUtc?: string;
+  allowedEnvironments?: AgentEnvironment[];
+  allowedIpPrefixes?: string[];
+  requiredPermissions?: string[];
   version?: number;
   createdAtMs: number;
   updatedAtMs: number;
@@ -270,16 +274,50 @@ export interface AuditLogRecord {
   createdAtMs: number;
 }
 
+export type AuthoritativeAuthDecision = 'ALLOW' | 'DENY' | 'REQUIRE_APPROVAL';
+
+export interface DecisionExplanation {
+  decision: AuthoritativeAuthDecision;
+  legacyDecision: EventDecision;
+  summary: string;
+  organizationId?: string;
+  agentId: string;
+  agentStatus: AgentStatus;
+  actionCategory: ActionCategory;
+  toolName: string;
+  targetResource: string;
+  resourceOwnerOrgId?: string;
+  requestedPermissions: string[];
+  policyRulesEvaluated: number;
+  policyRulesMatched: string[];
+  failedChecks: string[];
+  contextEvaluated: {
+    environment: AgentEnvironment;
+    sourceIp?: string;
+    utcWindowChecked?: string;
+    ttlExpiresAtMs?: number;
+  };
+  riskAssessment: {
+    riskScore: number;
+    riskLevel: RiskLevel;
+    reasons: string[];
+  };
+}
+
 export type ExecutionLifecycleState =
   | 'REQUESTED'
   | 'VALIDATING'
   | 'APPROVAL_REQUIRED'
   | 'APPROVED'
+  | 'CAPABILITY_ISSUED'
+  | 'VERIFIED'
+  | 'CONSUMED'
   | 'EXECUTING'
   | 'COMPLETED'
   | 'FAILED'
   | 'REJECTED'
   | 'DENIED'
+  | 'REVOKED'
   | 'CANCELLED'
   | 'EXPIRED';
 
@@ -322,6 +360,10 @@ export interface ProtectedExecutionRecord {
   targetResource: string;
   payloadSummary: string;
   operationParamsDigest?: string;
+  resourceOwnerOrgId?: string;
+  requestedPermissions?: string[];
+  authoritativeDecision?: AuthoritativeAuthDecision;
+  decisionExplanation?: DecisionExplanation;
   estimatedCostUsd?: number;
   state: ExecutionLifecycleState;
   requestDigest?: string;
@@ -606,12 +648,16 @@ export const ALLOWED_EXECUTION_TRANSITIONS: Record<ExecutionLifecycleState, Exec
   REQUESTED: ['VALIDATING', 'REJECTED', 'DENIED', 'EXPIRED', 'CANCELLED'],
   VALIDATING: ['APPROVAL_REQUIRED', 'APPROVED', 'REJECTED', 'DENIED', 'EXPIRED', 'CANCELLED'],
   APPROVAL_REQUIRED: ['APPROVED', 'REJECTED', 'EXPIRED', 'CANCELLED'],
-  APPROVED: ['EXECUTING', 'REJECTED', 'EXPIRED', 'CANCELLED'],
-  EXECUTING: ['COMPLETED', 'FAILED', 'CANCELLED'],
+  APPROVED: ['CAPABILITY_ISSUED', 'EXECUTING', 'REJECTED', 'REVOKED', 'EXPIRED', 'CANCELLED'],
+  CAPABILITY_ISSUED: ['VERIFIED', 'EXECUTING', 'REVOKED', 'EXPIRED', 'CANCELLED'],
+  VERIFIED: ['CONSUMED', 'EXECUTING', 'COMPLETED', 'FAILED', 'REVOKED', 'EXPIRED', 'CANCELLED'],
+  CONSUMED: ['EXECUTING', 'COMPLETED', 'FAILED', 'REVOKED', 'CANCELLED'],
+  EXECUTING: ['VERIFIED', 'CONSUMED', 'COMPLETED', 'FAILED', 'REVOKED', 'CANCELLED'],
   COMPLETED: [],
   FAILED: [],
   REJECTED: [],
   DENIED: [],
+  REVOKED: [],
   CANCELLED: [],
   EXPIRED: [],
 };
@@ -860,12 +906,14 @@ export interface PolicyEvaluationTrace {
 
 export interface GovernanceDecisionResult {
   decision: EventDecision;
+  authoritativeDecision: AuthoritativeAuthDecision;
   matchedPolicyId: string | null;
   matchedPolicyName: string | null;
   matchedPolicyVersion?: number;
   requiresApproval: boolean;
   createAlert: boolean;
   enforcementReason: string;
+  explanation: DecisionExplanation;
   trace?: PolicyEvaluationTrace;
 }
 
@@ -983,23 +1031,31 @@ export function checkAgentCapabilityScope(
 }
 
 export function evaluateGovernanceDecision(params: {
-  agent: Pick<
-    AgentRecord,
-    | 'id'
-    | 'name'
-    | 'status'
-    | 'keyRevoked'
-    | 'environment'
-    | 'credentialExpiresAtMs'
-    | 'allowedCategories'
-    | 'allowedToolPatterns'
-    | 'allowedResourcePatterns'
-    | 'deniedToolPatterns'
-  >;
+  agent: Pick<AgentRecord, 'id' | 'name' | 'status' | 'keyRevoked' | 'environment'> &
+    Partial<
+      Pick<
+        AgentRecord,
+        | 'orgId'
+        | 'credentialExpiresAtMs'
+        | 'allowedCategories'
+        | 'allowedToolPatterns'
+        | 'allowedResourcePatterns'
+        | 'deniedToolPatterns'
+        | 'allowedPermissions'
+      >
+    >;
   policies: PolicyRecord[];
+  orgId?: string;
   actionCategory: ActionCategory;
   toolName?: string;
   targetResource?: string;
+  resourceOwnerOrgId?: string;
+  requestedPermissions?: string[];
+  context?: {
+    sourceIp?: string;
+    environment?: AgentEnvironment;
+    authorizationExpiresAtMs?: number;
+  };
   estimatedCostUsd: number;
   risk: RiskEvaluationResult;
   nowMs?: number;
@@ -1008,14 +1064,20 @@ export function evaluateGovernanceDecision(params: {
   const {
     agent,
     policies,
+    orgId = agent.orgId,
     actionCategory,
     toolName = '',
     targetResource = '',
+    resourceOwnerOrgId,
+    requestedPermissions = [],
+    context,
     estimatedCostUsd,
     risk,
     nowMs = Date.now(),
     autoBlockThreshold,
   } = params;
+
+  const effectiveEnv = context?.environment ?? agent.environment;
 
   const buildTrace = (
     candidates: PolicyCandidateTrace[],
@@ -1032,6 +1094,114 @@ export function evaluateGovernanceDecision(params: {
     reason,
   });
 
+  const toAuthDecision = (d: EventDecision): AuthoritativeAuthDecision =>
+    d === 'allowed' ? 'ALLOW' : d === 'pending_approval' ? 'REQUIRE_APPROVAL' : 'DENY';
+
+  const makeExplanation = (opts: {
+    legacyDecision: EventDecision;
+    summary: string;
+    matchedIds: string[];
+    failedChecks: string[];
+    utcWindowChecked?: string;
+  }): DecisionExplanation => ({
+    decision: toAuthDecision(opts.legacyDecision),
+    legacyDecision: opts.legacyDecision,
+    summary: opts.summary,
+    organizationId: orgId,
+    agentId: agent.id,
+    agentStatus: agent.status,
+    actionCategory,
+    toolName,
+    targetResource,
+    ...(resourceOwnerOrgId ? { resourceOwnerOrgId } : {}),
+    requestedPermissions,
+    policyRulesEvaluated: policies.length,
+    policyRulesMatched: opts.matchedIds,
+    failedChecks: opts.failedChecks,
+    contextEvaluated: {
+      environment: effectiveEnv,
+      ...(context?.sourceIp ? { sourceIp: context.sourceIp } : {}),
+      ...(opts.utcWindowChecked ? { utcWindowChecked: opts.utcWindowChecked } : {}),
+      ...(context?.authorizationExpiresAtMs ? { ttlExpiresAtMs: context.authorizationExpiresAtMs } : {}),
+    },
+    riskAssessment: {
+      riskScore: risk.riskScore,
+      riskLevel: risk.riskLevel,
+      reasons: risk.reasons,
+    },
+  });
+
+  if (context?.authorizationExpiresAtMs && context.authorizationExpiresAtMs > 0 && nowMs > context.authorizationExpiresAtMs) {
+    const reason = 'Authorization request TTL has already expired.';
+    return {
+      decision: 'blocked',
+      authoritativeDecision: 'DENY',
+      matchedPolicyId: null,
+      matchedPolicyName: 'Authorization Expiration Enforcement',
+      matchedPolicyVersion: 1,
+      requiresApproval: false,
+      createAlert: true,
+      enforcementReason: reason,
+      explanation: makeExplanation({
+        legacyDecision: 'blocked',
+        summary: reason,
+        matchedIds: [],
+        failedChecks: ['AUTHORIZATION_EXPIRED'],
+      }),
+      trace: buildTrace([], null, 'blocked', reason),
+    };
+  }
+
+  if (resourceOwnerOrgId && orgId && resourceOwnerOrgId.trim() !== orgId.trim()) {
+    const reason = `Cross-organization resource access denied: target belongs to "${resourceOwnerOrgId}", caller org is "${orgId}".`;
+    return {
+      decision: 'blocked',
+      authoritativeDecision: 'DENY',
+      matchedPolicyId: null,
+      matchedPolicyName: 'Cross-Organization Ownership Isolation',
+      matchedPolicyVersion: 1,
+      requiresApproval: false,
+      createAlert: true,
+      enforcementReason: reason,
+      explanation: makeExplanation({
+        legacyDecision: 'blocked',
+        summary: reason,
+        matchedIds: [],
+        failedChecks: ['RESOURCE_OWNERSHIP_MISMATCH'],
+      }),
+      trace: buildTrace([], null, 'blocked', reason),
+    };
+  }
+
+  if (
+    requestedPermissions.length > 0 &&
+    Array.isArray(agent.allowedPermissions)
+  ) {
+    const unauthorizedPerm = requestedPermissions.find(
+      (perm) => !agent.allowedPermissions!.some((pat) => matchGlobPattern(pat, perm))
+    );
+    if (unauthorizedPerm) {
+      const reason = `Agent "${agent.name}" lacks requested permission "${unauthorizedPerm}".`;
+      return {
+        decision: 'blocked',
+        authoritativeDecision: 'DENY',
+        matchedPolicyId: null,
+        matchedPolicyName: 'Requested Permission Scope Gate',
+        matchedPolicyVersion: 1,
+        requiresApproval: false,
+        createAlert: true,
+        enforcementReason: reason,
+        explanation: makeExplanation({
+          legacyDecision: 'blocked',
+          summary: reason,
+          matchedIds: [],
+          failedChecks: [`PERMISSION_DENIED:${unauthorizedPerm}`],
+        }),
+        trace: buildTrace([], null, 'blocked', reason),
+      };
+    }
+  }
+
   const capabilityCheck = checkAgentCapabilityScope(agent, {
     actionCategory,
     toolName,
@@ -1041,12 +1211,19 @@ export function evaluateGovernanceDecision(params: {
   if (!capabilityCheck.ok) {
     return {
       decision: 'blocked',
+      authoritativeDecision: 'DENY',
       matchedPolicyId: null,
       matchedPolicyName: capabilityCheck.policyLabel,
       matchedPolicyVersion: 1,
       requiresApproval: false,
       createAlert: true,
       enforcementReason: capabilityCheck.reason,
+      explanation: makeExplanation({
+        legacyDecision: 'blocked',
+        summary: capabilityCheck.reason,
+        matchedIds: [],
+        failedChecks: [capabilityCheck.code],
+      }),
       trace: buildTrace([], null, 'blocked', capabilityCheck.reason),
     };
   }
@@ -1054,6 +1231,7 @@ export function evaluateGovernanceDecision(params: {
   const candidateTraces: PolicyCandidateTrace[] = [];
   const applicable: PolicyRecord[] = [];
   let windowDeniedAllowPolicy: PolicyRecord | null = null;
+  let contextDeniedAllowPolicy: { policy: PolicyRecord; detail: string } | null = null;
 
   for (const p of policies) {
     const ver = p.version ?? 1;
@@ -1075,6 +1253,43 @@ export function evaluateGovernanceDecision(params: {
     if (p.resourcePattern && p.resourcePattern.trim() !== '*' && (!targetResource || !matchGlobPattern(p.resourcePattern, targetResource))) {
       candidateTraces.push({ policyId: p.id, policyName: p.name, version: ver, effect: p.effect, matched: false, skipReason: `Resource "${targetResource}" did not match "${p.resourcePattern}"` });
       continue;
+    }
+    if (Array.isArray(p.allowedEnvironments) && p.allowedEnvironments.length > 0 && !p.allowedEnvironments.includes(effectiveEnv)) {
+      const detail = `Environment "${effectiveEnv}" is outside permitted policy environments (${p.allowedEnvironments.join(', ')})`;
+      if (p.effect === 'allow') {
+        contextDeniedAllowPolicy = contextDeniedAllowPolicy ?? { policy: p, detail };
+      }
+      candidateTraces.push({ policyId: p.id, policyName: p.name, version: ver, effect: p.effect, matched: false, skipReason: detail });
+      continue;
+    }
+    if (Array.isArray(p.allowedIpPrefixes) && p.allowedIpPrefixes.length > 0) {
+      const srcIp = (context?.sourceIp || '').trim();
+      const ipMatched = Boolean(srcIp && p.allowedIpPrefixes.some((pref) => srcIp.startsWith(pref) || matchGlobPattern(pref, srcIp)));
+      if (!ipMatched) {
+        const detail = `Source IP "${srcIp || 'unknown'}" is outside policy network restriction (${p.allowedIpPrefixes.join(', ')})`;
+        if (p.effect === 'allow') {
+          contextDeniedAllowPolicy = contextDeniedAllowPolicy ?? { policy: p, detail };
+        }
+        candidateTraces.push({ policyId: p.id, policyName: p.name, version: ver, effect: p.effect, matched: false, skipReason: detail });
+        continue;
+      }
+    }
+    if (Array.isArray(p.requiredPermissions) && p.requiredPermissions.length > 0) {
+      const grantedSet = Array.isArray(agent.allowedPermissions) ? agent.allowedPermissions : null;
+      const missingPerm = p.requiredPermissions.find((reqPerm) => {
+        const hasRequested =
+          requestedPermissions.length === 0 || requestedPermissions.some((rp) => matchGlobPattern(reqPerm, rp) || rp === reqPerm);
+        const hasGranted = !grantedSet || grantedSet.some((gp) => matchGlobPattern(gp, reqPerm));
+        return !hasRequested || !hasGranted;
+      });
+      if (missingPerm) {
+        const detail = `Required permission "${missingPerm}" is missing or not granted`;
+        if (p.effect === 'allow') {
+          contextDeniedAllowPolicy = contextDeniedAllowPolicy ?? { policy: p, detail };
+        }
+        candidateTraces.push({ policyId: p.id, policyName: p.name, version: ver, effect: p.effect, matched: false, skipReason: detail });
+        continue;
+      }
     }
     if (p.allowedHoursUtc && !isWithinUtcWindow(p.allowedHoursUtc, nowMs)) {
       if (p.effect === 'allow') {
@@ -1098,6 +1313,7 @@ export function evaluateGovernanceDecision(params: {
         : applicable;
   pool.sort((a, b) => EFFECT_RANK[b.effect] - EFFECT_RANK[a.effect]);
   const primaryPolicy = pool[0] ?? null;
+  const matchedPolicyNames = applicable.map((p) => `${p.name} (v${p.version ?? 1})`);
 
   if (primaryPolicy) {
     const pVer = primaryPolicy.version ?? 1;
@@ -1105,12 +1321,20 @@ export function evaluateGovernanceDecision(params: {
       const reason = `Blocked by policy "${primaryPolicy.name}" (${actionCategory} denied).`;
       return {
         decision: 'blocked',
+        authoritativeDecision: 'DENY',
         matchedPolicyId: primaryPolicy.id,
         matchedPolicyName: primaryPolicy.name,
         matchedPolicyVersion: pVer,
         requiresApproval: false,
         createAlert: true,
         enforcementReason: reason,
+        explanation: makeExplanation({
+          legacyDecision: 'blocked',
+          summary: reason,
+          matchedIds: matchedPolicyNames,
+          failedChecks: [`POLICY_DENY:${primaryPolicy.id}`],
+          utcWindowChecked: primaryPolicy.allowedHoursUtc,
+        }),
         trace: buildTrace(candidateTraces, primaryPolicy, 'blocked', reason),
       };
     }
@@ -1119,12 +1343,20 @@ export function evaluateGovernanceDecision(params: {
       const reason = `Call cost ($${estimatedCostUsd.toFixed(4)}) exceeds policy cap ($${primaryPolicy.maxCostPerCallUsd.toFixed(2)}). Held for human approval.`;
       return {
         decision: 'pending_approval',
+        authoritativeDecision: 'REQUIRE_APPROVAL',
         matchedPolicyId: primaryPolicy.id,
         matchedPolicyName: primaryPolicy.name,
         matchedPolicyVersion: pVer,
         requiresApproval: true,
         createAlert: true,
         enforcementReason: reason,
+        explanation: makeExplanation({
+          legacyDecision: 'pending_approval',
+          summary: reason,
+          matchedIds: matchedPolicyNames,
+          failedChecks: ['COST_CAP_EXCEEDED'],
+          utcWindowChecked: primaryPolicy.allowedHoursUtc,
+        }),
         trace: buildTrace(candidateTraces, primaryPolicy, 'pending_approval', reason),
       };
     }
@@ -1133,12 +1365,20 @@ export function evaluateGovernanceDecision(params: {
       const reason = `Policy "${primaryPolicy.name}" requires administrator authorization before execution.`;
       return {
         decision: 'pending_approval',
+        authoritativeDecision: 'REQUIRE_APPROVAL',
         matchedPolicyId: primaryPolicy.id,
         matchedPolicyName: primaryPolicy.name,
         matchedPolicyVersion: pVer,
         requiresApproval: true,
         createAlert: risk.riskLevel === 'HIGH' || risk.riskLevel === 'CRITICAL',
         enforcementReason: reason,
+        explanation: makeExplanation({
+          legacyDecision: 'pending_approval',
+          summary: reason,
+          matchedIds: matchedPolicyNames,
+          failedChecks: ['HUMAN_APPROVAL_REQUIRED'],
+          utcWindowChecked: primaryPolicy.allowedHoursUtc,
+        }),
         trace: buildTrace(candidateTraces, primaryPolicy, 'pending_approval', reason),
       };
     }
@@ -1147,25 +1387,59 @@ export function evaluateGovernanceDecision(params: {
     const reason = `Blocked by policy "${windowDeniedAllowPolicy.name}": outside permitted UTC window (${windowDeniedAllowPolicy.allowedHoursUtc}).`;
     return {
       decision: 'blocked',
+      authoritativeDecision: 'DENY',
       matchedPolicyId: windowDeniedAllowPolicy.id,
       matchedPolicyName: windowDeniedAllowPolicy.name,
       matchedPolicyVersion: windowDeniedAllowPolicy.version ?? 1,
       requiresApproval: false,
       createAlert: true,
       enforcementReason: reason,
+      explanation: makeExplanation({
+        legacyDecision: 'blocked',
+        summary: reason,
+        matchedIds: [],
+        failedChecks: ['OUTSIDE_UTC_WINDOW'],
+        utcWindowChecked: windowDeniedAllowPolicy.allowedHoursUtc,
+      }),
       trace: buildTrace(candidateTraces, windowDeniedAllowPolicy, 'blocked', reason),
+    };
+  } else if (contextDeniedAllowPolicy) {
+    const reason = `Blocked by policy "${contextDeniedAllowPolicy.policy.name}": ${contextDeniedAllowPolicy.detail}.`;
+    return {
+      decision: 'blocked',
+      authoritativeDecision: 'DENY',
+      matchedPolicyId: contextDeniedAllowPolicy.policy.id,
+      matchedPolicyName: contextDeniedAllowPolicy.policy.name,
+      matchedPolicyVersion: contextDeniedAllowPolicy.policy.version ?? 1,
+      requiresApproval: false,
+      createAlert: true,
+      enforcementReason: reason,
+      explanation: makeExplanation({
+        legacyDecision: 'blocked',
+        summary: reason,
+        matchedIds: [],
+        failedChecks: ['CONTEXT_RESTRICTION_VIOLATION'],
+      }),
+      trace: buildTrace(candidateTraces, contextDeniedAllowPolicy.policy, 'blocked', reason),
     };
   } else if (FAIL_CLOSED_PROTECTED_CATEGORIES.has(actionCategory)) {
     // Fail closed when no explicit policy authorizes a sensitive/mutating category
     const reason = `Fail-closed zero-trust gate: no active policy permits protected category "${actionCategory}".`;
     return {
       decision: 'blocked',
+      authoritativeDecision: 'DENY',
       matchedPolicyId: null,
       matchedPolicyName: 'Fail-Closed Protected Category Gate',
       matchedPolicyVersion: 1,
       requiresApproval: false,
       createAlert: true,
       enforcementReason: reason,
+      explanation: makeExplanation({
+        legacyDecision: 'blocked',
+        summary: reason,
+        matchedIds: [],
+        failedChecks: ['NO_MATCHING_ALLOW_POLICY'],
+      }),
       trace: buildTrace(candidateTraces, null, 'blocked', reason),
     };
   }
@@ -1179,12 +1453,19 @@ export function evaluateGovernanceDecision(params: {
     const reason = `Risk score (${risk.riskScore}/100) exceeded organization auto-block threshold (${autoBlockThreshold}/100).`;
     return {
       decision: 'blocked',
+      authoritativeDecision: 'DENY',
       matchedPolicyId: null,
       matchedPolicyName: 'Automated Critical Risk Containment',
       matchedPolicyVersion: primaryPolicy?.version ?? 1,
       requiresApproval: false,
       createAlert: true,
       enforcementReason: reason,
+      explanation: makeExplanation({
+        legacyDecision: 'blocked',
+        summary: reason,
+        matchedIds: matchedPolicyNames,
+        failedChecks: ['RISK_AUTO_BLOCK_THRESHOLD_EXCEEDED'],
+      }),
       trace: buildTrace(candidateTraces, null, 'blocked', reason),
     };
   }
@@ -1193,12 +1474,19 @@ export function evaluateGovernanceDecision(params: {
     const reason = `Critical risk score (${risk.riskScore}/100) triggered mandatory human approval gate.`;
     return {
       decision: 'pending_approval',
+      authoritativeDecision: 'REQUIRE_APPROVAL',
       matchedPolicyId: primaryPolicy?.id ?? null,
       matchedPolicyName: primaryPolicy?.name ?? 'Zero-Trust Critical Risk Gate',
       matchedPolicyVersion: primaryPolicy?.version ?? 1,
       requiresApproval: true,
       createAlert: true,
       enforcementReason: reason,
+      explanation: makeExplanation({
+        legacyDecision: 'pending_approval',
+        summary: reason,
+        matchedIds: matchedPolicyNames,
+        failedChecks: ['CRITICAL_RISK_APPROVAL_GATE'],
+      }),
       trace: buildTrace(candidateTraces, primaryPolicy, 'pending_approval', reason),
     };
   }
@@ -1208,12 +1496,20 @@ export function evaluateGovernanceDecision(params: {
     : 'Permitted under default read/low-risk baseline policy.';
   return {
     decision: 'allowed',
+    authoritativeDecision: 'ALLOW',
     matchedPolicyId: primaryPolicy?.id ?? null,
     matchedPolicyName: primaryPolicy?.name ?? null,
     matchedPolicyVersion: primaryPolicy?.version ?? 1,
     requiresApproval: false,
     createAlert: risk.riskLevel === 'HIGH',
     enforcementReason: reason,
+    explanation: makeExplanation({
+      legacyDecision: 'allowed',
+      summary: reason,
+      matchedIds: matchedPolicyNames,
+      failedChecks: [],
+      utcWindowChecked: primaryPolicy?.allowedHoursUtc,
+    }),
     trace: buildTrace(candidateTraces, primaryPolicy, 'allowed', reason),
   };
 }
@@ -1378,12 +1674,21 @@ export function evaluateBehavioralRisk(
 }
 
 export interface PolicySimulationInput {
-  agent: Pick<AgentRecord, 'id' | 'name' | 'status' | 'keyRevoked' | 'environment' | 'riskScore'>;
+  agent: Pick<AgentRecord, 'id' | 'name' | 'status' | 'keyRevoked' | 'environment' | 'riskScore'> &
+    Partial<Pick<AgentRecord, 'orgId' | 'allowedPermissions'>>;
   policies: PolicyRecord[];
+  orgId?: string;
   baseline?: AgentBehaviorBaseline;
   actionCategory: ActionCategory;
   toolName: string;
   targetResource: string;
+  resourceOwnerOrgId?: string;
+  requestedPermissions?: string[];
+  context?: {
+    sourceIp?: string;
+    environment?: AgentEnvironment;
+    authorizationExpiresAtMs?: number;
+  };
   payloadSummary: string;
   estimatedCostUsd: number;
   nowMs?: number;
@@ -1411,9 +1716,13 @@ export function simulatePolicyScenario(input: PolicySimulationInput): PolicySimu
   const governance = evaluateGovernanceDecision({
     agent: input.agent,
     policies: input.policies,
+    orgId: input.orgId,
     actionCategory: input.actionCategory,
     toolName: input.toolName,
     targetResource: input.targetResource,
+    resourceOwnerOrgId: input.resourceOwnerOrgId,
+    requestedPermissions: input.requestedPermissions,
+    context: input.context,
     estimatedCostUsd: input.estimatedCostUsd,
     risk,
     nowMs: input.nowMs,
@@ -1947,6 +2256,7 @@ export function deriveCapabilityLifecycleState(
     exec.state === 'CANCELLED' ||
     exec.state === 'REJECTED' ||
     exec.state === 'DENIED' ||
+    exec.state === 'REVOKED' ||
     exec.state === 'FAILED' ||
     (exec.expiresAtMs > 0 && nowMs > exec.expiresAtMs)
   ) {
@@ -2007,10 +2317,11 @@ export function summarizeExecutionsLifecycle(
 
     if (exec.state === 'APPROVAL_REQUIRED') summary.pendingApproval += 1;
     else if (exec.state === 'APPROVED') summary.approvedReady += 1;
-    else if (exec.state === 'EXECUTING') summary.executing += 1;
-    else if (exec.state === 'COMPLETED') summary.completed += 1;
+    else if (exec.state === 'CAPABILITY_ISSUED' || exec.state === 'VERIFIED' || exec.state === 'CONSUMED' || exec.state === 'EXECUTING') {
+      summary.executing += 1;
+    } else if (exec.state === 'COMPLETED') summary.completed += 1;
     else if (exec.state === 'REJECTED' || exec.state === 'DENIED') summary.rejectedOrDenied += 1;
-    else if (exec.state === 'FAILED' || exec.state === 'CANCELLED' || exec.state === 'EXPIRED') {
+    else if (exec.state === 'FAILED' || exec.state === 'CANCELLED' || exec.state === 'REVOKED' || exec.state === 'EXPIRED') {
       summary.failedOrCancelledOrExpired += 1;
     }
   }

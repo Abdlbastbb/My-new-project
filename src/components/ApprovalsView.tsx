@@ -10,7 +10,6 @@ import {
   PageHeader,
   SegmentedTabs,
   SNT_BTN_CRITICAL,
-  SNT_BTN_NOMINAL,
   SNT_BTN_PRIMARY,
   SNT_BTN_SECONDARY,
   SNT_BTN_WARNING,
@@ -135,7 +134,7 @@ export function ApprovalsView({
           tone={pending.length > 0 ? 'warning' : 'default'}
         />
         <MetricTile label="Ready to Execute" value={readyToExecute.length} />
-        <MetricTile label="Completed Receipts" value={executedCount} tone="nominal" />
+        <MetricTile label="Completed Receipts" value={executedCount} />
         <MetricTile label="Total Reviews" value={workspace.approvals.length} />
       </section>
 
@@ -206,7 +205,7 @@ export function ApprovalsView({
                         type="button"
                         disabled={busyId === item.id}
                         onClick={() => handleDecision(item.id, 'approved')}
-                        className={SNT_BTN_NOMINAL}
+                        className={SNT_BTN_PRIMARY}
                       >
                         <Check className="w-3.5 h-3.5" />
                         <span>Approve Execution</span>

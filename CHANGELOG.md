@@ -1,5 +1,11 @@
 # Changelog
 
+## `v1.0.0-rc.1` — Production Release Candidate Hardening
+- **Release Metadata & Health (`package.json`, `server.ts`)**: Tagged version `1.0.0-rc.1` and exposed `version` in `GET /api/health`.
+- **HTTP Hardening, CORS & JSON Error Handling (`server.ts`, `.env.example`)**: Added explicit `SENTINEL_CORS_ORIGINS` + `APP_URL` allowlist (`Vary: Origin`), `Permissions-Policy` and `X-Permitted-Cross-Domain-Policies` headers, `GET /.well-known/security.txt` (RFC 9116), `/api/*` 404 JSON catch-all, sanitized `400`/`413`/`500` JSON error handler, and startup warning if `NODE_ENV=production` runs with demo auth enabled.
+- **Public Trust Surface, SEO & 404 Recovery (`index.html`, `AuthGate.tsx`, `App.tsx`)**: Added OpenGraph/Twitter tags, Schema.org `SoftwareApplication` JSON-LD, interactive Trust & Legal section with live `/.well-known/security.txt` and `/.well-known/sentinel-enforcement-protocol.json` links, and a custom monochrome 404 recovery screen for unrecognized non-root routes.
+- **Legal, Disclosure & Release Documentation (`docs/`)**: Added `docs/release-notes.md`, `docs/security-disclosure.md`, `docs/privacy-notice.md`, and `docs/terms-of-service.md` (with explicit `[OWNER TO COMPLETE]` operator fields) and updated `docs/README.md`.
+
 ## Current Infrastructure Advancement Release
 - **Cryptographic Key Provider & Fail-Closed KMS/HSM Contracts (`/server/crypto/keyProvider.ts`)**: Added `CryptographicKeyProvider`, `LocalEd25519KeyProvider`, and `UnconfiguredExternalKeyProvider` (`503 KMS_NOT_CONFIGURED` / `HSM_NOT_CONFIGURED` fail-closed when selected without live hardware/KMS transport).
 - **Distributed Infrastructure Abstractions (`/server/infrastructure/interfaces.ts`, `localAdapters.ts`, `GET /api/v1/infrastructure/status`)**: Added interfaces and honest single-node local adapters reporting deployment scope, subsystem capabilities, and horizontal scale requirements.

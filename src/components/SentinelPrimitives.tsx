@@ -32,7 +32,7 @@ export const SNT_BTN_WARNING =
   'inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[var(--snt-warn-bg)] hover:opacity-90 border border-[var(--snt-warn-border)] text-[var(--snt-warn-text)] rounded-md transition-colors disabled:opacity-40 whitespace-nowrap cursor-pointer disabled:cursor-not-allowed';
 
 export const SNT_BTN_NOMINAL =
-  'inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[var(--snt-ok-bg)] hover:opacity-90 border border-[var(--snt-ok-border)] text-[var(--snt-ok-text)] rounded-md transition-colors disabled:opacity-40 whitespace-nowrap cursor-pointer disabled:cursor-not-allowed';
+  'inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[var(--snt-bg-elevated)] hover:bg-[var(--snt-bg-hover)] border border-[var(--snt-border-strong)] text-[var(--snt-text-primary)] rounded-md transition-colors disabled:opacity-40 whitespace-nowrap cursor-pointer disabled:cursor-not-allowed';
 
 export function PageHeader({
   eyebrow,

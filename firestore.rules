@@ -29,7 +29,7 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerifiedUser() && request.auth.token.email == 'bwrgwbbdalbast@gmail.com';
+      return isVerifiedUser() && request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com'];
     }
 
     function isOwner(userId) {
@@ -95,7 +95,7 @@ service cloud.firestore {
 
     function isValidAgent(data) {
       return data.keys().hasAll(['id', 'orgId', 'ownerUid', 'name', 'identityCode', 'project', 'environment', 'model', 'status', 'riskScore', 'apiKeyPrefix', 'apiKeyHash', 'keyRevoked', 'description', 'totalRequests', 'estimatedCostUsd', 'lastSeenAt', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'orgId', 'ownerUid', 'name', 'identityCode', 'project', 'environment', 'model', 'status', 'riskScore', 'apiKeyPrefix', 'apiKeyHash', 'keyRevoked', 'description', 'totalRequests', 'failedRequests', 'avgLatencyMs', 'estimatedCostUsd', 'lastSeenAt', 'credentialExpiresAtMs', 'allowedCategories', 'allowedToolPatterns', 'allowedResourcePatterns', 'deniedToolPatterns', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'orgId', 'ownerUid', 'name', 'identityCode', 'project', 'environment', 'model', 'status', 'riskScore', 'apiKeyPrefix', 'apiKeyHash', 'keyRevoked', 'description', 'totalRequests', 'failedRequests', 'avgLatencyMs', 'estimatedCostUsd', 'lastSeenAt', 'credentialExpiresAtMs', 'allowedCategories', 'allowedToolPatterns', 'allowedResourcePatterns', 'deniedToolPatterns', 'allowedPermissions', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.orgId)
         && isValidId(data.ownerUid)
@@ -116,17 +116,18 @@ service cloud.firestore {
         && data.estimatedCostUsd is number && data.estimatedCostUsd >= 0
         && data.lastSeenAt is timestamp
         && (!('credentialExpiresAtMs' in data) || (data.credentialExpiresAtMs is number && data.credentialExpiresAtMs >= 0))
-        && (!('allowedCategories' in data) || (data.allowedCategories is list && data.allowedCategories.size() <= 10))
-        && (!('allowedToolPatterns' in data) || (data.allowedToolPatterns is list && data.allowedToolPatterns.size() <= 50))
-        && (!('allowedResourcePatterns' in data) || (data.allowedResourcePatterns is list && data.allowedResourcePatterns.size() <= 50))
-        && (!('deniedToolPatterns' in data) || (data.deniedToolPatterns is list && data.deniedToolPatterns.size() <= 50))
+        && (!('allowedCategories' in data) || (data.allowedCategories is list && data.allowedCategories.size() <= 10 && (data.allowedCategories.size() == 0 || data.allowedCategories[0] is string)))
+        && (!('allowedToolPatterns' in data) || (data.allowedToolPatterns is list && data.allowedToolPatterns.size() <= 50 && (data.allowedToolPatterns.size() == 0 || data.allowedToolPatterns[0] is string)))
+        && (!('allowedResourcePatterns' in data) || (data.allowedResourcePatterns is list && data.allowedResourcePatterns.size() <= 50 && (data.allowedResourcePatterns.size() == 0 || data.allowedResourcePatterns[0] is string)))
+        && (!('deniedToolPatterns' in data) || (data.deniedToolPatterns is list && data.deniedToolPatterns.size() <= 50 && (data.deniedToolPatterns.size() == 0 || data.deniedToolPatterns[0] is string)))
+        && (!('allowedPermissions' in data) || (data.allowedPermissions is list && data.allowedPermissions.size() <= 120 && (data.allowedPermissions.size() == 0 || data.allowedPermissions[0] is string)))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidPolicy(data) {
       return data.keys().hasAll(['id', 'orgId', 'ownerUid', 'name', 'targetAgentId', 'actionCategory', 'effect', 'maxCostPerCallUsd', 'enabled', 'description', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'orgId', 'ownerUid', 'name', 'targetAgentId', 'actionCategory', 'effect', 'maxCostPerCallUsd', 'enabled', 'description', 'resourcePattern', 'toolPattern', 'allowedHoursUtc', 'version', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'orgId', 'ownerUid', 'name', 'targetAgentId', 'actionCategory', 'effect', 'maxCostPerCallUsd', 'enabled', 'description', 'resourcePattern', 'toolPattern', 'allowedHoursUtc', 'allowedEnvironments', 'allowedIpPrefixes', 'requiredPermissions', 'version', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.orgId)
         && isValidId(data.ownerUid)
@@ -140,6 +141,9 @@ service cloud.firestore {
         && (!('resourcePattern' in data) || (data.resourcePattern is string && data.resourcePattern.size() <= 200))
         && (!('toolPattern' in data) || (data.toolPattern is string && data.toolPattern.size() <= 120))
         && (!('allowedHoursUtc' in data) || (data.allowedHoursUtc is string && data.allowedHoursUtc.size() <= 20))
+        && (!('allowedEnvironments' in data) || (data.allowedEnvironments is list && data.allowedEnvironments.size() <= 3 && (data.allowedEnvironments.size() == 0 || data.allowedEnvironments[0] in ['production', 'staging', 'sandbox'])))
+        && (!('allowedIpPrefixes' in data) || (data.allowedIpPrefixes is list && data.allowedIpPrefixes.size() <= 50 && (data.allowedIpPrefixes.size() == 0 || data.allowedIpPrefixes[0] is string)))
+        && (!('requiredPermissions' in data) || (data.requiredPermissions is list && data.requiredPermissions.size() <= 50 && (data.requiredPermissions.size() == 0 || data.requiredPermissions[0] is string)))
         && (!('version' in data) || (data.version is number && data.version >= 1 && data.version <= 100000))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -226,7 +230,7 @@ service cloud.firestore {
         && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 && data.actorUid == request.auth.uid
         && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 200
         && data.action is string && data.action.size() >= 1 && data.action.size() <= 80
-        && data.targetType in ['agent', 'policy', 'approval', 'alert', 'organization', 'integration', 'emergency', 'auth', 'billing']
+        && data.targetType in ['agent', 'policy', 'approval', 'alert', 'organization', 'integration', 'emergency', 'auth', 'billing', 'incident', 'security_response']
         && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
         && (!('severity' in data) || data.severity in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL', 'Low', 'Medium', 'High', 'Critical'])
         && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 400
@@ -278,7 +282,7 @@ service cloud.firestore {
     // Organizations Collection
     match /organizations/{orgId} {
       allow get: if isValidId(orgId) && (isOrgMember(orgId) || existing().ownerId == request.auth.uid || isBootstrappedAdmin());
-      allow list: if isVerifiedUser() && (resource.data.ownerId == request.auth.uid || request.auth.token.email == 'bwrgwbbdalbast@gmail.com');
+      allow list: if isVerifiedUser() && (resource.data.ownerId == request.auth.uid || request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com']);
       allow create: if isValidId(orgId) && isVerifiedUser() && isValidOrganization(incoming())
         && incoming().id == orgId
         && incoming().ownerId == request.auth.uid
@@ -297,7 +301,7 @@ service cloud.firestore {
       // Organization Members
       match /members/{memberId} {
         allow get: if isValidId(orgId) && isValidId(memberId) && (isOwner(memberId) || isOrgAdmin(orgId));
-        allow list: if isVerifiedUser() && (resource.data.uid == request.auth.uid || resource.data.ownerUid == request.auth.uid || request.auth.token.email == 'bwrgwbbdalbast@gmail.com');
+        allow list: if isVerifiedUser() && (resource.data.uid == request.auth.uid || resource.data.ownerUid == request.auth.uid || request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com']);
         allow create: if isValidId(orgId) && isValidId(memberId) && isVerifiedUser() && isValidOrgMember(incoming())
           && incoming().uid == memberId
           && incoming().createdAt == request.time
@@ -318,7 +322,7 @@ service cloud.firestore {
       // AI Agents
       match /agents/{agentId} {
         allow get: if isValidId(orgId) && isValidId(agentId) && isOrgMember(orgId);
-        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email == 'bwrgwbbdalbast@gmail.com');
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com']);
         allow create: if isValidId(orgId) && isValidId(agentId) && isOrgOperator(orgId) && isValidAgent(incoming())
           && incoming().id == agentId && incoming().orgId == orgId
           && incoming().createdAt == request.time && incoming().updatedAt == request.time;
@@ -335,21 +339,21 @@ service cloud.firestore {
       // Permission Policies
       match /policies/{policyId} {
         allow get: if isValidId(orgId) && isValidId(policyId) && isOrgMember(orgId);
-        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email == 'bwrgwbbdalbast@gmail.com');
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com']);
         allow create: if isValidId(orgId) && isValidId(policyId) && isOrgAdmin(orgId) && isValidPolicy(incoming())
           && incoming().id == policyId && incoming().orgId == orgId
           && incoming().createdAt == request.time && incoming().updatedAt == request.time;
         allow update: if isValidId(orgId) && isValidId(policyId) && isOrgAdmin(orgId) && isValidPolicy(incoming())
           && incoming().id == existing().id && incoming().orgId == existing().orgId && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'targetAgentId', 'actionCategory', 'effect', 'maxCostPerCallUsd', 'enabled', 'description', 'resourcePattern', 'toolPattern', 'allowedHoursUtc', 'version', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'targetAgentId', 'actionCategory', 'effect', 'maxCostPerCallUsd', 'enabled', 'description', 'resourcePattern', 'toolPattern', 'allowedHoursUtc', 'allowedEnvironments', 'allowedIpPrefixes', 'requiredPermissions', 'version', 'updatedAt']);
         allow delete: if isValidId(orgId) && isValidId(policyId) && isOrgAdmin(orgId);
       }
 
       // Activity Events
       match /events/{eventId} {
         allow get: if isValidId(orgId) && isValidId(eventId) && isOrgMember(orgId);
-        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email == 'bwrgwbbdalbast@gmail.com');
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com']);
         allow create: if isValidId(orgId) && isValidId(eventId) && isOrgOperator(orgId) && isValidEvent(incoming())
           && incoming().id == eventId && incoming().orgId == orgId
           && incoming().createdAt == request.time;
@@ -365,7 +369,7 @@ service cloud.firestore {
       // Approval Queue (Terminal State Locked)
       match /approvals/{approvalId} {
         allow get: if isValidId(orgId) && isValidId(approvalId) && isOrgMember(orgId);
-        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email == 'bwrgwbbdalbast@gmail.com');
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com']);
         allow create: if isValidId(orgId) && isValidId(approvalId) && isOrgOperator(orgId) && isValidApproval(incoming())
           && incoming().id == approvalId && incoming().orgId == orgId
           && incoming().status == 'pending'
@@ -406,7 +410,7 @@ service cloud.firestore {
       // Security Alerts
       match /alerts/{alertId} {
         allow get: if isValidId(orgId) && isValidId(alertId) && isOrgMember(orgId);
-        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email == 'bwrgwbbdalbast@gmail.com');
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com']);
         allow create: if isValidId(orgId) && isValidId(alertId) && isOrgOperator(orgId) && isValidAlert(incoming())
           && incoming().id == alertId && incoming().orgId == orgId
           && incoming().createdAt == request.time && incoming().updatedAt == request.time;
@@ -422,7 +426,7 @@ service cloud.firestore {
       // Immutable Audit Logs
       match /auditLogs/{logId} {
         allow get: if isValidId(orgId) && isValidId(logId) && isOrgMember(orgId);
-        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email == 'bwrgwbbdalbast@gmail.com');
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com']);
         allow create: if isValidId(orgId) && isValidId(logId) && isOrgOperator(orgId) && isValidAuditLog(incoming())
           && incoming().id == logId && incoming().orgId == orgId
           && (!('canonicalVersion' in incoming()) || incoming().canonicalVersion == 1)
@@ -439,7 +443,7 @@ service cloud.firestore {
       // Integrations
       match /integrations/{integrationId} {
         allow get: if isValidId(orgId) && isValidId(integrationId) && isOrgMember(orgId);
-        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email == 'bwrgwbbdalbast@gmail.com');
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com']);
         allow create: if isValidId(orgId) && isValidId(integrationId) && isOrgAdmin(orgId) && isValidIntegration(incoming())
           && incoming().id == integrationId && incoming().orgId == orgId
           && incoming().createdAt == request.time && incoming().updatedAt == request.time;
@@ -453,14 +457,14 @@ service cloud.firestore {
       // Server-Controlled Billing Subscriptions (Client Writes Strictly Forbidden)
       match /subscriptions/{subId} {
         allow get: if isValidId(orgId) && isValidId(subId) && isOrgMember(orgId);
-        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email == 'bwrgwbbdalbast@gmail.com');
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com']);
         allow create, update, delete: if false;
       }
 
       // Verified Billing Invoices (Client Writes Strictly Forbidden)
       match /invoices/{invoiceId} {
         allow get: if isValidId(orgId) && isValidId(invoiceId) && isOrgMember(orgId);
-        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email == 'bwrgwbbdalbast@gmail.com');
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com']);
         allow create, update, delete: if false;
       }
     }

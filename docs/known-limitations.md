@@ -18,8 +18,9 @@ This document states the exact security boundaries of the current SENTINEL imple
    - Audit logs are SHA-256 hash-chained (`canonicalVersion: 2`) and server HMAC-signed (`entryMac`), providing cryptographic tamper detection via `/api/v1/audit/verify`.
    - Default local file and Firestore storage are NOT write-once-read-many (WORM) hardware/object-lock buckets; regulatory WORM deployments must export signed logs to S3 Object Lock (Compliance Mode) or an append-only SIEM.
 
-5. **Billing / Stripe Webhook Integration Disabled**:
-   - Subscription plans (`STARTER`, `PROFESSIONAL`, `BUSINESS`, `ENTERPRISE`) govern console workspace tiering metadata; external Stripe checkout and payment webhooks are intentionally disabled in this release.
+5. **Billing Provider Credentials & Hosted Checkout Boundary**:
+   - `server/billing/providers.ts` implements `PaddleProviderAdapter`, `StripeProviderAdapter`, and `PayPalProviderAdapter` with webhook HMAC-SHA256 / signature verification, idempotent invoice/subscription projection, and `MockSandboxProviderAdapter` (strictly disabled with `403 MOCK_DISABLED_IN_PRODUCTION` when `NODE_ENV=production`).
+   - Hosted live checkout requires configuring provider API keys and webhook secrets (`PADDLE_API_KEY` / `PADDLE_WEBHOOK_SECRET`, `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET`, or `PAYPAL_CLIENT_ID` / `PAYPAL_CLIENT_SECRET`); without provider credentials configured, live checkout routes fail closed with `BillingConfigurationError`.
 
 6. **Transitive Package Advisories**:
    - Dependency tree inherits transitive `firebase-admin -> @google-cloud/firestore -> @grpc/grpc-js` packages from `package.json`; keep runtime Node TLS/gRPC packages patched through standard dependency maintenance.

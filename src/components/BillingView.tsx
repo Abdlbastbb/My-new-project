@@ -36,7 +36,6 @@ import {
   PageHeader,
   PermissionDeniedNotice,
   SNT_BTN_CRITICAL,
-  SNT_BTN_NOMINAL,
   SNT_BTN_PRIMARY,
   SNT_BTN_SECONDARY,
   SNT_BTN_WARNING,
@@ -607,7 +606,7 @@ export function BillingView({
                       type="button"
                       disabled={!isAdmin || busyAction !== null}
                       onClick={() => handleSandboxSimulate('complete_checkout', activeSess.id)}
-                      className={SNT_BTN_NOMINAL}
+                      className={SNT_BTN_PRIMARY}
                     >
                       {busyAction === 'sim_complete_checkout'
                         ? 'Dispatching Signed Webhook...'

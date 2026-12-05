@@ -200,6 +200,7 @@ export interface FinancialTransactionSpec {
   destinationAccount: string;
   amountUsd: number;
   currency?: string;
+  transactionReference?: string;
   toolName?: string;
   targetResource?: string;
   expectedAgentId?: string;
@@ -208,7 +209,7 @@ export interface FinancialTransactionSpec {
 
 /**
  * Reusable Financial Transaction PEP guard.
- * Enforces Ed25519 signature, audience, single-use JTI, and exact ledger amount/destination binding.
+ * Enforces Ed25519 signature, audience, single-use JTI, and exact ledger amount/destination/reference binding.
  */
 export function createFinancialTransactionGuard(
   pep: ProtectedResourcePepHandle,
@@ -229,6 +230,7 @@ export function createFinancialTransactionGuard(
         destinationAccount: string;
         amountUsd: number;
         currency: string;
+        transactionReference?: string;
         targetResource: string;
       };
     }) => Promise<TResult>
@@ -237,6 +239,7 @@ export function createFinancialTransactionGuard(
     const destinationAccount = spec.destinationAccount.trim();
     const amountUsd = Number(spec.amountUsd);
     const currency = (spec.currency || 'USD').trim().toUpperCase();
+    const transactionReference = spec.transactionReference?.trim() || undefined;
     if (!fromAccount || !destinationAccount || !Number.isFinite(amountUsd) || amountUsd <= 0) {
       throw new SentinelClientError('fromAccount, destinationAccount, and positive finite amountUsd are required.', {
         status: 400,
@@ -265,6 +268,7 @@ export function createFinancialTransactionGuard(
         destinationAccount,
         amountUsd,
         currency,
+        ...(transactionReference ? { transactionReference } : {}),
       },
       expectedAgentId: spec.expectedAgentId,
       consume: spec.consume ?? true,
@@ -278,6 +282,7 @@ export function createFinancialTransactionGuard(
         destinationAccount,
         amountUsd,
         currency,
+        ...(transactionReference ? { transactionReference } : {}),
         targetResource,
       },
     });
