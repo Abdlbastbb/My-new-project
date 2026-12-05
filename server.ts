@@ -2060,7 +2060,13 @@ async function startServer(): Promise<void> {
     });
     persistRuntimeSnapshotSync();
 
-    return res.json({ synced: true, orgId, agentCount: agents.length, policyCount: policies.length });
+    return res.json({
+      synced: true,
+      orgId,
+      agentCount: agents.length,
+      policyCount: policies.length,
+      approvals: Array.from(approvalsMap.values()),
+    });
   });
 
   app.post('/api/v1/events/stream-ticket', async (req, res) => {
@@ -2342,10 +2348,18 @@ async function startServer(): Promise<void> {
     if (expiredChecked.status === 'expired') {
       orgState.approvals.set(approvalId, expiredChecked);
       persistRuntimeSnapshotSync();
-      return res.status(409).json({ error: 'Approval request has expired.' });
+      return res.status(409).json({
+        error: 'Approval request has expired.',
+        code: 'APPROVAL_EXPIRED',
+        approval: expiredChecked,
+      });
     }
     if (approval.status !== 'pending') {
-      return res.status(409).json({ error: `Approval already finalized (${approval.status}).` });
+      return res.status(409).json({
+        error: `Approval already finalized (${approval.status}).`,
+        code: 'APPROVAL_ALREADY_FINALIZED',
+        approval,
+      });
     }
 
     const note = redactSensitiveData(String(req.body?.note || '').trim().slice(0, 300));

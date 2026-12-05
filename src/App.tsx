@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { LogOut, Menu, Moon, Sun, X } from 'lucide-react';
+import { LogOut, Menu, X } from 'lucide-react';
 import { ActivityView } from './components/ActivityView';
 import { AgentsView } from './components/AgentsView';
 import { AnalyticsView } from './components/AnalyticsView';
@@ -16,6 +16,7 @@ import { SecurityCenterView } from './components/SecurityCenterView';
 import { SentinelBrandLockup } from './components/SentinelBrand';
 import { InlineNotice, SNT_BTN_PRIMARY, TableSkeleton } from './components/SentinelPrimitives';
 import { SettingsView } from './components/SettingsView';
+import { classifyAppRoute, resolvePostAuthDestination } from './lib/authUtils';
 import {
   ALL_NAV_ENTRIES,
   NAV_GROUPS,
@@ -26,6 +27,9 @@ import {
 import { SentinelProvider, useSentinel } from './lib/sentinelStore';
 
 function resolveInitialNavFromUrl(): { tab: CanonicalNavId; subTab?: string } {
+  if (typeof window === 'undefined') {
+    return { tab: 'executive-dashboard', subTab: undefined };
+  }
   const params = new URLSearchParams(window.location.search);
   const nav = params.get('nav');
   if (
@@ -39,59 +43,75 @@ function resolveInitialNavFromUrl(): { tab: CanonicalNavId; subTab?: string } {
   if (nav === 'billing-invoices') {
     return { tab: 'billing-invoices', subTab: 'invoices' };
   }
+  const parsed = classifyAppRoute(window.location.pathname);
+  if (parsed.kind === 'dashboard' && parsed.navId) {
+    return { tab: parsed.navId, subTab: undefined };
+  }
   return { tab: 'executive-dashboard', subTab: undefined };
 }
 
-function getInitialTheme(): 'dark' | 'light' {
-  if (typeof window === 'undefined') return 'dark';
-  try {
-    return localStorage.getItem('sentinel-theme') === 'light' ? 'light' : 'dark';
-  } catch {
-    return 'dark';
-  }
-}
-
-function isCanonicalRootPath(pathname: string): boolean {
-  return pathname === '/' || pathname === '/index.html';
-}
-
 function SentinelShell() {
-  const { mode, serverDemoAuthEnabled, user, userRole, workspace, loadingData, logout } =
-    useSentinel();
+  const {
+    mode,
+    serverDemoAuthEnabled,
+    user,
+    userRole,
+    workspace,
+    loadingData,
+    errorMessage,
+    clearError,
+    logout,
+  } = useSentinel();
+
   const [notFoundPath, setNotFoundPath] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
-    return isCanonicalRootPath(window.location.pathname) ? null : window.location.pathname;
+    const parsed = classifyAppRoute(window.location.pathname);
+    return parsed.kind === 'not_found' ? window.location.pathname : null;
   });
   const [initialNav] = useState(resolveInitialNavFromUrl);
   const [activeTab, setActiveTab] = useState<CanonicalNavId>(initialNav.tab);
   const [subTabHint, setSubTabHint] = useState<string | undefined>(initialNav.subTab);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [theme, setTheme] = useState<'dark' | 'light'>(getInitialTheme);
   const [sandboxNoticeDismissed, setSandboxNoticeDismissed] = useState(false);
   const mainRef = useRef<HTMLElement | null>(null);
+  const prevAuthStateRef = useRef<boolean>(false);
 
   useEffect(() => {
     const handlePopState = () => {
-      const p = window.location.pathname;
-      setNotFoundPath(isCanonicalRootPath(p) ? null : p);
+      const parsed = classifyAppRoute(window.location.pathname);
+      setNotFoundPath(parsed.kind === 'not_found' ? window.location.pathname : null);
+      if (parsed.kind === 'dashboard' && parsed.navId) {
+        setActiveTab(parsed.navId);
+      }
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  useEffect(() => {
-    const root = document.documentElement;
-    if (theme === 'dark') root.classList.add('dark');
-    else root.classList.remove('dark');
-    try {
-      localStorage.setItem('sentinel-theme', theme);
-    } catch {
-      // ignore storage failure
-    }
-  }, [theme]);
+  const isAuthenticated = (mode === 'firebase' || mode === 'demo') && Boolean(workspace);
 
-  const toggleTheme = () => setTheme((t) => (t === 'dark' ? 'light' : 'dark'));
+  useEffect(() => {
+    const wasAuthed = prevAuthStateRef.current;
+    prevAuthStateRef.current = isAuthenticated;
+    if (!wasAuthed && isAuthenticated && typeof window !== 'undefined') {
+      const targetPath = resolvePostAuthDestination(window.location.pathname);
+      const parsed = classifyAppRoute(targetPath);
+      if (parsed.kind === 'dashboard' && parsed.navId) {
+        setActiveTab(parsed.navId);
+      }
+      const nextUrl = `${targetPath}${window.location.search}`;
+      if (window.location.pathname !== targetPath) {
+        window.history.replaceState({}, '', nextUrl);
+      }
+      setNotFoundPath(null);
+    } else if (wasAuthed && !isAuthenticated && mode === 'unauthenticated' && typeof window !== 'undefined') {
+      const parsed = classifyAppRoute(window.location.pathname);
+      if (parsed.kind === 'dashboard') {
+        window.history.replaceState({}, '', '/login');
+      }
+    }
+  }, [isAuthenticated, mode]);
 
   if (notFoundPath) {
     return (
@@ -121,7 +141,7 @@ function SentinelShell() {
             <button
               type="button"
               onClick={() => {
-                window.history.replaceState({}, '', '/');
+                window.history.replaceState({}, '', isAuthenticated ? '/dashboard' : '/');
                 setNotFoundPath(null);
               }}
               className={SNT_BTN_PRIMARY}
@@ -152,7 +172,9 @@ function SentinelShell() {
   }
 
   if (mode === 'unauthenticated' || !workspace) {
-    return <AuthGate theme={theme} onToggleTheme={toggleTheme} />;
+    const parsed = typeof window !== 'undefined' ? classifyAppRoute(window.location.pathname) : null;
+    const initialAuthMode = parsed?.kind === 'auth_signup' ? 'signup' : 'signin';
+    return <AuthGate initialAuthMode={initialAuthMode} />;
   }
 
   const pendingApprovals = workspace.approvals.filter((a) => a.status === 'pending').length;
@@ -277,7 +299,13 @@ function SentinelShell() {
           </div>
           <button
             type="button"
-            onClick={logout}
+            onClick={() => {
+              void logout().then(() => {
+                if (typeof window !== 'undefined') {
+                  window.history.replaceState({}, '', '/');
+                }
+              });
+            }}
             className="w-full inline-flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-medium text-[var(--snt-text-secondary)] hover:text-[var(--snt-text-primary)] bg-[var(--snt-bg-elevated)] border border-[var(--snt-border)] hover:border-[var(--snt-border-strong)] rounded-sm transition-colors cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
@@ -318,15 +346,6 @@ function SentinelShell() {
                 </span>
               </span>
             )}
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-              title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-              className="p-2 text-[var(--snt-text-secondary)] hover:text-[var(--snt-text-primary)] bg-[var(--snt-bg-surface)] border border-[var(--snt-border)] hover:border-[var(--snt-border-strong)] rounded-sm transition-colors cursor-pointer"
-            >
-              {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-            </button>
             {activeTab !== 'approval-queue' && (pendingApprovals > 0 || readyToExecute > 0) && (
               <button
                 type="button"
@@ -349,6 +368,16 @@ function SentinelShell() {
             </div>
           ) : (
             <div className="max-w-[1440px] mx-auto space-y-5">
+              {errorMessage && (
+                <InlineNotice
+                  tone="error"
+                  title="Control Plane Notice"
+                  onDismiss={clearError}
+                >
+                  {errorMessage}
+                </InlineNotice>
+              )}
+
               {mode === 'demo' &&
                 serverDemoAuthEnabled === false &&
                 !sandboxNoticeDismissed &&
@@ -361,6 +390,7 @@ function SentinelShell() {
                     This server has backend demo auth disabled (<code>SENTINEL_ALLOW_DEMO_AUTH=false</code>). Workspace inspection runs against local seed state; sign in with Google or run locally with <code>SENTINEL_ALLOW_DEMO_AUTH=true</code> for live gateway mutations.
                   </InlineNotice>
                 )}
+
               {(activeTab === 'executive-dashboard' || activeTab === 'system-health') && (
                 <OverviewView
                   section={activeTab}

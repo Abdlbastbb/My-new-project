@@ -6,10 +6,13 @@ import {
   computeRemainingTrialMs,
   createInitialSubscriptionRecord,
   evaluateSubscriptionEntitlements,
+  formatCentsAmount,
   isPlanDowngrade,
   isPlanUpgrade,
+  normalizeCurrencyCode,
 } from './billingDomain';
 import { BillingService } from '../../server/billing/billingService';
+import { getBillingConfigFromEnv } from '../../server/billing/providers';
 import type { OrganizationRecord } from './sentinelEngine';
 
 function makeOrg(id: string, plan: 'STARTER' | 'PROFESSIONAL' | 'BUSINESS' | 'ENTERPRISE' = 'STARTER'): OrganizationRecord {
@@ -153,4 +156,28 @@ test('BillingService prevents cross-organization trial abuse for the same princi
       err instanceof Error &&
       err.message.includes('already claimed a trial')
   );
+});
+
+test('Currency normalization and cents formatting fall back safely for invalid currency codes', () => {
+  assert.equal(normalizeCurrencyCode('usd'), 'USD');
+  assert.equal(normalizeCurrencyCode(' eur '), 'EUR');
+  assert.equal(normalizeCurrencyCode('2008'), 'USD');
+  assert.equal(normalizeCurrencyCode('MY_CURRENCY'), 'USD');
+  assert.equal(normalizeCurrencyCode(''), 'USD');
+  assert.equal(normalizeCurrencyCode(null), 'USD');
+  assert.equal(normalizeCurrencyCode(2008), 'USD');
+
+  assert.equal(formatCentsAmount(7900, '2008'), '$79');
+  assert.equal(formatCentsAmount(6320, 'USD'), '$63.20');
+  assert.equal(formatCentsAmount(0, 'INVALID'), '$0');
+
+  const prev = process.env.BILLING_DEFAULT_CURRENCY;
+  try {
+    process.env.BILLING_DEFAULT_CURRENCY = '2008';
+    const cfg = getBillingConfigFromEnv();
+    assert.equal(cfg.currency, 'USD');
+  } finally {
+    if (prev === undefined) delete process.env.BILLING_DEFAULT_CURRENCY;
+    else process.env.BILLING_DEFAULT_CURRENCY = prev;
+  }
 });

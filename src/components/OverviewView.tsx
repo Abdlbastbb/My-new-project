@@ -13,6 +13,7 @@ import type { NavSectionId } from '../lib/navigation';
 import { useSentinel } from '../lib/sentinelStore';
 import {
   EmptyState,
+  InlineNotice,
   MetricTile,
   PageHeader,
   SegmentedTabs,
@@ -55,6 +56,10 @@ export function OverviewView({
     initialTab === 'posture' ? 'posture' : 'overview'
   );
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [quickDecisionNotice, setQuickDecisionNotice] = useState<{
+    tone: 'warning' | 'success';
+    message: string;
+  } | null>(null);
   const [refreshingHealth, setRefreshingHealth] = useState(false);
   const [retryingDlqId, setRetryingDlqId] = useState<string | null>(null);
 
@@ -97,15 +102,16 @@ export function OverviewView({
   const executionBuckets = useMemo(() => {
     const events = workspace?.events ?? [];
     const labels = ['T-5h', 'T-4h', 'T-3h', 'T-2h', 'T-1h', 'Latest'];
-    const buckets = labels.map((label) => ({ label, allowed: 0, flagged: 0 }));
+    const buckets = labels.map((label) => ({ label, allowed: 0, held: 0, blocked: 0 }));
     const now = Date.now();
     for (const evt of events) {
       const ageHours = Math.floor(Math.max(0, now - evt.createdAtMs) / 3_600_000);
       const idx = Math.max(0, Math.min(5, 5 - Math.min(5, ageHours)));
       if (evt.decision === 'allowed') buckets[idx].allowed += 1;
-      else buckets[idx].flagged += 1;
+      else if (evt.decision === 'pending_approval') buckets[idx].held += 1;
+      else buckets[idx].blocked += 1;
     }
-    const maxVal = Math.max(1, ...buckets.map((b) => b.allowed + b.flagged));
+    const maxVal = Math.max(1, ...buckets.map((b) => b.allowed + b.held + b.blocked));
     return { buckets, maxVal };
   }, [workspace?.events]);
 
@@ -113,12 +119,28 @@ export function OverviewView({
 
   const handleQuickDecision = async (id: string, decision: 'approved' | 'rejected') => {
     setBusyId(id);
+    setQuickDecisionNotice(null);
     try {
       await decideApproval(
         id,
         decision,
         decision === 'approved' ? 'Approved from Command Center' : 'Rejected from Command Center'
       );
+      setQuickDecisionNotice({
+        tone: 'success',
+        message:
+          decision === 'approved'
+            ? 'Operation approved and moved to Ready to Execute Gate.'
+            : 'Operation rejected and blocked on gateway.',
+      });
+    } catch (err) {
+      setQuickDecisionNotice({
+        tone: 'warning',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Unable to record approval decision. Please refresh and verify queue state.',
+      });
     } finally {
       setBusyId(null);
     }
@@ -158,18 +180,19 @@ export function OverviewView({
             label="Ingestion Gateway"
             value={systemHealth ? systemHealth.status.toUpperCase() : 'CHECKING'}
             hint={systemHealth ? `Uptime ${systemHealth.uptimeSec}s` : 'Probing runtime'}
+            tone={systemHealth?.status === 'ok' ? 'nominal' : 'default'}
           />
           <MetricTile
             label="SSE Telemetry Stream"
             value={sseConnected ? 'CONNECTED' : 'RECONNECTING'}
             hint={`Active listeners: ${systemHealth?.sseConnections ?? 0}`}
-            tone={sseConnected ? 'default' : 'warning'}
+            tone={sseConnected ? 'nominal' : 'warning'}
           />
           <MetricTile
             label="Persistence Layer"
             value={mode === 'demo' ? 'LOCAL SANDBOX' : firestoreConnected ? 'FIRESTORE LIVE' : 'OFFLINE'}
             hint={mode === 'demo' ? 'In-memory evaluation + runtime file' : 'Cloud Firestore verified'}
-            tone={mode === 'demo' || firestoreConnected ? 'default' : 'critical'}
+            tone={mode === 'demo' ? 'default' : firestoreConnected ? 'nominal' : 'critical'}
           />
           <MetricTile
             label="Process Memory (RSS)"
@@ -367,6 +390,8 @@ export function OverviewView({
                       setRetryingDlqId(item.id);
                       try {
                         await retryDlqItem(item.id);
+                      } catch {
+                        // Error state is handled by store/health refresh
                       } finally {
                         setRetryingDlqId(null);
                       }
@@ -437,10 +462,26 @@ export function OverviewView({
       {tab === 'posture' ? (
         <div className="space-y-6">
           <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <MetricTile label="Allowed Events" value={allowedCount} />
-            <MetricTile label="Held for Approval" value={heldCount} tone="warning" />
-            <MetricTile label="Blocked Operations" value={blockedCount} tone="critical" />
-            <MetricTile label="Open Alerts" value={openAlerts.length} tone={openAlerts.length > 0 ? 'warning' : 'default'} />
+            <MetricTile
+              label="Allowed Events"
+              value={allowedCount}
+              tone={allowedCount > 0 ? 'nominal' : 'default'}
+            />
+            <MetricTile
+              label="Held for Approval"
+              value={heldCount}
+              tone={heldCount > 0 ? 'warning' : 'default'}
+            />
+            <MetricTile
+              label="Blocked Operations"
+              value={blockedCount}
+              tone={blockedCount > 0 ? 'critical' : 'default'}
+            />
+            <MetricTile
+              label="Open Alerts"
+              value={openAlerts.length}
+              tone={openAlerts.length > 0 ? 'warning' : 'nominal'}
+            />
           </section>
 
           <SurfacePanel
@@ -540,6 +581,7 @@ export function OverviewView({
               label="Active Agents"
               value={metrics.activeAgents}
               hint="Authorized to execute"
+              tone={metrics.activeAgents > 0 ? 'nominal' : 'default'}
             />
             <MetricTile
               label="Suspended / Revoked"
@@ -557,7 +599,7 @@ export function OverviewView({
               label="High / Critical Alerts"
               value={metrics.criticalAlerts}
               hint="Unresolved risk flags"
-              tone={metrics.criticalAlerts > 0 ? 'critical' : 'default'}
+              tone={metrics.criticalAlerts > 0 ? 'critical' : 'nominal'}
             />
             <MetricTile
               label="Est. Operational Cost"
@@ -574,46 +616,63 @@ export function OverviewView({
                     Execution &amp; Enforcement Trends
                   </h3>
                   <p className="text-xs text-[var(--snt-text-secondary)]">
-                    Permitted vs. held or blocked calls across recent hours
+                    Allowed, pending approval, and blocked calls across recent hourly windows
                   </p>
                 </div>
-                <div className="flex items-center gap-4 text-xs text-[var(--snt-text-secondary)]">
+                <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--snt-text-secondary)]">
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-xs bg-[var(--snt-chart-primary)] inline-block" />
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[var(--snt-chart-ok)] inline-block" />
                     Allowed
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-xs bg-[var(--snt-chart-secondary)] inline-block" />
-                    Held / Blocked
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[var(--snt-chart-warn)] inline-block" />
+                    Pending
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-xs bg-[var(--snt-chart-crit)] inline-block" />
+                    Blocked
                   </span>
                 </div>
               </div>
 
               <div className="h-44 flex items-end gap-3 pt-4 border-b border-[var(--snt-border)] pb-2">
                 {executionBuckets.buckets.map((bucket) => {
+                  const total = bucket.allowed + bucket.held + bucket.blocked;
                   const allowedPct = Math.round((bucket.allowed / executionBuckets.maxVal) * 100);
-                  const flaggedPct = Math.round((bucket.flagged / executionBuckets.maxVal) * 100);
+                  const heldPct = Math.round((bucket.held / executionBuckets.maxVal) * 100);
+                  const blockedPct = Math.round((bucket.blocked / executionBuckets.maxVal) * 100);
                   return (
                     <div
                       key={bucket.label}
-                      className="flex-1 flex flex-col items-center gap-2 h-full justify-end"
+                      className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end"
+                      title={`${bucket.label}: ${bucket.allowed} allowed, ${bucket.held} pending, ${bucket.blocked} blocked`}
                     >
-                      <div className="w-full max-w-[44px] flex flex-col justify-end gap-0.5 h-32">
-                        {bucket.flagged > 0 && (
+                      <span className="text-[10px] font-mono text-[var(--snt-text-muted)] tabular-nums min-h-[14px]">
+                        {total > 0 ? total : ''}
+                      </span>
+                      <div className="w-full max-w-[44px] flex flex-col justify-end gap-0.5 h-28">
+                        {bucket.blocked > 0 && (
                           <div
-                            className="w-full bg-[var(--snt-chart-secondary)] rounded-t-xs transition-all"
-                            style={{ height: `${Math.max(10, flaggedPct)}%` }}
-                            title={`${bucket.flagged} held or blocked`}
+                            className="w-full bg-[var(--snt-chart-crit)] rounded-t-xs transition-all"
+                            style={{ height: `${Math.max(8, blockedPct)}%` }}
+                            title={`${bucket.blocked} blocked`}
+                          />
+                        )}
+                        {bucket.held > 0 && (
+                          <div
+                            className="w-full bg-[var(--snt-chart-warn)] rounded-xs transition-all"
+                            style={{ height: `${Math.max(8, heldPct)}%` }}
+                            title={`${bucket.held} pending approval`}
                           />
                         )}
                         {bucket.allowed > 0 && (
                           <div
-                            className="w-full bg-[var(--snt-chart-primary)] rounded-xs transition-all"
-                            style={{ height: `${Math.max(10, allowedPct)}%` }}
+                            className="w-full bg-[var(--snt-chart-ok)] rounded-xs transition-all"
+                            style={{ height: `${Math.max(8, allowedPct)}%` }}
                             title={`${bucket.allowed} allowed`}
                           />
                         )}
-                        {bucket.allowed === 0 && bucket.flagged === 0 && (
+                        {total === 0 && (
                           <div className="w-full bg-[var(--snt-chart-track)] h-1 rounded-xs" />
                         )}
                       </div>
@@ -659,6 +718,15 @@ export function OverviewView({
                   Open workflow →
                 </button>
               </div>
+
+              {quickDecisionNotice && (
+                <InlineNotice
+                  tone={quickDecisionNotice.tone}
+                  onDismiss={() => setQuickDecisionNotice(null)}
+                >
+                  {quickDecisionNotice.message}
+                </InlineNotice>
+              )}
 
               {pendingList.length === 0 ? (
                 <div className="flex-1 flex flex-col items-center justify-center text-center py-8 border-t border-[var(--snt-border)]">

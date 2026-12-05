@@ -71,7 +71,7 @@ service cloud.firestore {
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 64 && data.slug.matches('^[a-z0-9-]+$')
         && isValidId(data.ownerId)
-        && data.plan in ['STARTER', 'PROFESSIONAL', 'BUSINESS', 'ENTERPRISE', 'Enterprise', 'Growth', 'Starter']
+        && data.plan in ['STARTER', 'PROFESSIONAL', 'COMPANY', 'BUSINESS', 'ENTERPRISE', 'Enterprise', 'Growth', 'Starter']
         && data.monthlyBudgetUsd is number && data.monthlyBudgetUsd >= 0 && data.monthlyBudgetUsd <= 10000000
         && data.rateLimitPerMinute is number && data.rateLimitPerMinute >= 1 && data.rateLimitPerMinute <= 100000
         && (!('approvalTtlMinutes' in data) || (data.approvalTtlMinutes is number && data.approvalTtlMinutes >= 1 && data.approvalTtlMinutes <= 10080))
@@ -281,7 +281,7 @@ service cloud.firestore {
 
     // Organizations Collection
     match /organizations/{orgId} {
-      allow get: if isValidId(orgId) && (isOrgMember(orgId) || existing().ownerId == request.auth.uid || isBootstrappedAdmin());
+      allow get: if isValidId(orgId) && (isOrgMember(orgId) || (resource != null && existing().ownerId == request.auth.uid) || (resource == null && isVerifiedUser()) || isBootstrappedAdmin());
       allow list: if isVerifiedUser() && (resource.data.ownerId == request.auth.uid || request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com']);
       allow create: if isValidId(orgId) && isVerifiedUser() && isValidOrganization(incoming())
         && incoming().id == orgId

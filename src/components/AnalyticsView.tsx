@@ -23,7 +23,7 @@ function resolveAnalyticsTab(hint?: string): AnalyticsTab {
 }
 
 export function AnalyticsView({ initialTab }: { initialTab?: string }) {
-  const { workspace, modelPricing, updateModelPricing } = useSentinel();
+  const { workspace, mode, modelPricing, updateModelPricing } = useSentinel();
   const [activeTab, setActiveTab] = useState<AnalyticsTab>(() => resolveAnalyticsTab(initialTab));
   const [draftPricing, setDraftPricing] = useState<ModelPricingTable>(() => ({ ...modelPricing }));
   const [pricingSaved, setPricingSaved] = useState(false);
@@ -48,6 +48,19 @@ export function AnalyticsView({ initialTab }: { initialTab?: string }) {
       map.set(evt.model, cur);
     }
     return Array.from(map.values()).sort((a, b) => b.tokens - a.tokens);
+  }, [workspace]);
+
+  const decisionMix = useMemo(() => {
+    if (!workspace) return { allowed: 0, pending: 0, blocked: 0, total: 0 };
+    let allowed = 0;
+    let pending = 0;
+    let blocked = 0;
+    for (const evt of workspace.events) {
+      if (evt.decision === 'allowed') allowed += 1;
+      else if (evt.decision === 'pending_approval') pending += 1;
+      else blocked += 1;
+    }
+    return { allowed, pending, blocked, total: workspace.events.length };
   }, [workspace]);
 
   if (!workspace) return null;
@@ -128,10 +141,12 @@ export function AnalyticsView({ initialTab }: { initialTab?: string }) {
         }
       />
 
-      <InlineNotice tone="warning" title="Telemetry Cost Estimate Notice">
-        USD figures are estimated from agent-reported token counts multiplied by the configurable
-        model rates below. They are not reconciled against direct OpenAI, Google Cloud, or
-        Anthropic billing invoices.
+      <InlineNotice
+        tone={mode === 'demo' ? 'info' : 'warning'}
+        title={mode === 'demo' ? 'Sandbox Telemetry & Cost Estimate Notice' : 'Telemetry Cost Estimate Notice'}
+      >
+        {mode === 'demo' ? 'Displaying seeded sandbox telemetry combined with live gateway test events. ' : ''}
+        USD figures are computed directly from agent-reported token counts multiplied by the configurable model rates below—never reconciled against external provider billing APIs.
       </InlineNotice>
 
       <SegmentedTabs
@@ -153,9 +168,22 @@ export function AnalyticsView({ initialTab }: { initialTab?: string }) {
         <div className="space-y-6">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="bg-[var(--snt-bg-surface)] border border-[var(--snt-border)] rounded-md p-4 space-y-2.5">
-              <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--snt-text-muted)]">
-                Estimated Event Telemetry Spend
-              </p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--snt-text-muted)]">
+                  Estimated Event Telemetry Spend
+                </p>
+                <span
+                  className={`font-mono text-[10px] uppercase ${
+                    budgetPct >= 90
+                      ? 'text-[var(--snt-crit-text)]'
+                      : budgetPct >= 75
+                        ? 'text-[var(--snt-warn-text)]'
+                        : 'text-[var(--snt-ok-text)]'
+                  }`}
+                >
+                  {budgetPct >= 90 ? 'Critical' : budgetPct >= 75 ? 'Elevated' : 'Healthy'}
+                </span>
+              </div>
               <p className="font-mono text-2xl font-semibold text-[var(--snt-text-primary)] tabular-nums">
                 ${totalCostUsd.toFixed(4)}
               </p>
@@ -168,12 +196,14 @@ export function AnalyticsView({ initialTab }: { initialTab?: string }) {
                 </div>
                 <div className="h-2 bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-sm overflow-hidden">
                   <div
-                    className={`h-full ${
-                      budgetPct > 85
-                        ? 'bg-[var(--snt-crit-text)]'
-                        : 'bg-[var(--snt-chart-primary)]'
+                    className={`h-full transition-all ${
+                      budgetPct >= 90
+                        ? 'bg-[var(--snt-chart-crit)]'
+                        : budgetPct >= 75
+                          ? 'bg-[var(--snt-chart-warn)]'
+                          : 'bg-[var(--snt-chart-ok)]'
                     }`}
-                    style={{ width: `${budgetPct}%` }}
+                    style={{ width: `${Math.max(budgetPct > 0 ? 2 : 0, budgetPct)}%` }}
                   />
                 </div>
               </div>
@@ -187,7 +217,7 @@ export function AnalyticsView({ initialTab }: { initialTab?: string }) {
             <MetricTile
               label="Spend Anomaly Flags"
               value={anomalyCount}
-              tone={anomalyCount > 0 ? 'warning' : 'default'}
+              tone={anomalyCount > 0 ? 'warning' : 'nominal'}
               hint="Flagged when > 2.1x fleet mean or > $0.75/call"
             />
           </div>
@@ -364,6 +394,72 @@ export function AnalyticsView({ initialTab }: { initialTab?: string }) {
           </div>
 
           <SurfacePanel
+            title="Enforcement Decision Mix"
+            description="Distribution of gateway authorization outcomes across all observed telemetry."
+            headerRight={
+              <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--snt-text-secondary)]">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-xs bg-[var(--snt-chart-ok)]" />
+                  Allowed ({decisionMix.allowed})
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-xs bg-[var(--snt-chart-warn)]" />
+                  Pending ({decisionMix.pending})
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-xs bg-[var(--snt-chart-crit)]" />
+                  Blocked ({decisionMix.blocked})
+                </span>
+              </div>
+            }
+          >
+            {decisionMix.total === 0 ? (
+              <EmptyState
+                title="No decision outcomes recorded"
+                description="Execute or ingest events to measure authorization distribution."
+              />
+            ) : (
+              <div className="space-y-2.5">
+                <div className="h-3 bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-sm overflow-hidden flex">
+                  {decisionMix.allowed > 0 && (
+                    <div
+                      className="h-full bg-[var(--snt-chart-ok)]"
+                      style={{ width: `${(decisionMix.allowed / decisionMix.total) * 100}%` }}
+                      title={`Allowed: ${decisionMix.allowed}`}
+                    />
+                  )}
+                  {decisionMix.pending > 0 && (
+                    <div
+                      className="h-full bg-[var(--snt-chart-warn)]"
+                      style={{ width: `${(decisionMix.pending / decisionMix.total) * 100}%` }}
+                      title={`Pending Approval: ${decisionMix.pending}`}
+                    />
+                  )}
+                  {decisionMix.blocked > 0 && (
+                    <div
+                      className="h-full bg-[var(--snt-chart-crit)]"
+                      style={{ width: `${(decisionMix.blocked / decisionMix.total) * 100}%` }}
+                      title={`Blocked: ${decisionMix.blocked}`}
+                    />
+                  )}
+                </div>
+                <div className="flex flex-wrap justify-between text-[11px] font-mono text-[var(--snt-text-muted)] tabular-nums">
+                  <span>
+                    Pass Rate: {Math.round((decisionMix.allowed / decisionMix.total) * 100)}%
+                  </span>
+                  <span>
+                    Hold / Block Rate:{' '}
+                    {Math.round(
+                      ((decisionMix.pending + decisionMix.blocked) / decisionMix.total) * 100
+                    )}
+                    %
+                  </span>
+                </div>
+              </div>
+            )}
+          </SurfacePanel>
+
+          <SurfacePanel
             title="Token Distribution by Model"
             headerRight={
               <BarChart3 className="w-4 h-4 text-[var(--snt-text-muted)]" aria-hidden="true" />
@@ -378,6 +474,8 @@ export function AnalyticsView({ initialTab }: { initialTab?: string }) {
               <div className="space-y-3.5">
                 {modelUsage.map((row) => {
                   const pct = Math.max(4, Math.round((row.tokens / maxTokens) * 100));
+                  const sharePct =
+                    totalTokens > 0 ? Math.round((row.tokens / totalTokens) * 100) : 0;
                   return (
                     <div key={row.model} className="space-y-1.5">
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -385,7 +483,7 @@ export function AnalyticsView({ initialTab }: { initialTab?: string }) {
                           {row.model}
                         </span>
                         <span className="font-mono text-[var(--snt-text-secondary)] tabular-nums">
-                          {row.calls} calls · {row.tokens.toLocaleString()} tokens · $
+                          {sharePct}% share · {row.calls} calls · {row.tokens.toLocaleString()} tokens · $
                           {row.costUsd.toFixed(4)}
                         </span>
                       </div>
@@ -410,12 +508,12 @@ export function AnalyticsView({ initialTab }: { initialTab?: string }) {
             <MetricTile
               label="Weighted Average Latency"
               value={`${avgLatencyAll} ms`}
-              tone="default"
+              tone={avgLatencyAll > 2500 ? 'warning' : 'nominal'}
             />
             <MetricTile
               label="Blocked / Error Events"
               value={blockedOrErrorCount}
-              tone={blockedOrErrorCount > 0 ? 'warning' : 'default'}
+              tone={blockedOrErrorCount > 0 ? 'critical' : 'nominal'}
             />
             <MetricTile label="Registered Fleet Size" value={workspace.agents.length} />
           </div>

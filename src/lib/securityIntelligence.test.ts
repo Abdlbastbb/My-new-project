@@ -31,7 +31,7 @@ function makeOrg(): OrganizationRecord {
     name: 'Test Org',
     slug: 'test-org',
     ownerId: 'uid_admin',
-    plan: 'BUSINESS',
+    plan: 'COMPANY',
     monthlyBudgetUsd: 1000,
     rateLimitPerMinute: 30,
     approvalTtlMinutes: 60,

@@ -13,9 +13,11 @@ import {
   BILLING_PLANS,
   DEFAULT_ANNUAL_DISCOUNT_PCT,
   computePlanPricing,
+  formatCentsAmount,
   getBillingPlanSpec,
   isPlanDowngrade,
   isPlanUpgrade,
+  normalizeCurrencyCode,
   normalizePaymentMethodLabel,
   type BillingCadence,
   type BillingCheckoutSessionRecord,
@@ -58,12 +60,7 @@ function resolveInitialBillingTab(
 }
 
 function formatUsdCents(cents: number, currency = 'USD'): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency,
-    minimumFractionDigits: cents % 100 === 0 ? 0 : 2,
-    maximumFractionDigits: 2,
-  }).format(cents / 100);
+  return formatCentsAmount(cents, currency);
 }
 
 function formatDate(ms: number | null | undefined): string {
@@ -211,7 +208,7 @@ export function BillingView({
     capabilities?.annualDiscountPct ??
     DEFAULT_ANNUAL_DISCOUNT_PCT;
   const trialDays = billingCatalog?.trialDays ?? capabilities?.trialDays ?? 7;
-  const currency = billingCatalog?.currency ?? 'USD';
+  const currency = normalizeCurrencyCode(billingCatalog?.currency, 'USD');
   const isAdmin = userRole === 'admin';
 
   const currentPlanSpec = useMemo(

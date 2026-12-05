@@ -9,6 +9,7 @@ import {
   getBillingPlanSpec,
   isPlanDowngrade,
   isPlanUpgrade,
+  normalizeCurrencyCode,
   type BillingCadence,
   type BillingCheckoutSessionRecord,
   type BillingEventLogRecord,
@@ -148,11 +149,19 @@ export class BillingService {
     if (snap?.subscription) {
       const sessions = new Map<string, BillingCheckoutSessionRecord>();
       for (const s of snap.checkoutSessions ?? []) {
-        sessions.set(s.id, s);
+        sessions.set(s.id, {
+          ...s,
+          currency: normalizeCurrencyCode(s.currency, 'USD'),
+        });
       }
       return {
         subscription: snap.subscription,
-        invoices: Array.isArray(snap.invoices) ? snap.invoices : [],
+        invoices: Array.isArray(snap.invoices)
+          ? snap.invoices.map((inv) => ({
+              ...inv,
+              currency: normalizeCurrencyCode(inv.currency, 'USD'),
+            }))
+          : [],
         events: Array.isArray(snap.events) ? snap.events : [],
         checkoutSessions: sessions,
       };
@@ -1093,11 +1102,15 @@ export class BillingService {
   }
 
   private upsertInvoice(org: BillingHostOrgContext, invoice: BillingInvoiceRecord): void {
+    const normalized: BillingInvoiceRecord = {
+      ...invoice,
+      currency: normalizeCurrencyCode(invoice.currency, 'USD'),
+    };
     const existing = org.billing.invoices.find(
-      (i) => i.providerInvoiceId === invoice.providerInvoiceId
+      (i) => i.providerInvoiceId === normalized.providerInvoiceId
     );
     if (existing) return;
-    org.billing.invoices.unshift(invoice);
+    org.billing.invoices.unshift(normalized);
     if (org.billing.invoices.length > 200) org.billing.invoices.pop();
   }
 

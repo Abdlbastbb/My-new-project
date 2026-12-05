@@ -1396,13 +1396,24 @@ export function SecurityCenterView({
                 </div>
               ) : (
                 <div className="space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--snt-text-secondary)] pb-1">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-xs bg-[var(--snt-chart-ok)]" />
+                      Permitted
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-xs bg-[var(--snt-chart-crit)]" />
+                      Blocked / Denied
+                    </span>
+                  </div>
                   {trendBuckets.map((b) => {
                     const widthPct = Math.max(6, Math.round((b.totalEvents / trendMax) * 100));
                     const blockedPct =
                       b.totalEvents > 0 ? Math.round((b.blockedOrDenied / b.totalEvents) * 100) : 0;
+                    const allowedPct = Math.max(0, 100 - blockedPct);
                     return (
                       <div key={b.bucketStartMs} className="space-y-1">
-                        <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
+                        <div className="flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums">
                           <span className="text-[var(--snt-text-muted)]">{b.label}</span>
                           <span className="text-[var(--snt-text-secondary)]">
                             {b.totalEvents} events · {b.blockedOrDenied} blocked ({blockedPct}%) ·{' '}
@@ -1411,9 +1422,22 @@ export function SecurityCenterView({
                         </div>
                         <div className="h-2 bg-[var(--snt-chart-track)] rounded-xs overflow-hidden flex">
                           <div
-                            className="bg-[var(--snt-chart-primary)] h-full"
+                            className="h-full flex overflow-hidden"
                             style={{ width: `${widthPct}%` }}
-                          />
+                          >
+                            {allowedPct > 0 && (
+                              <div
+                                className="bg-[var(--snt-chart-ok)] h-full"
+                                style={{ width: `${allowedPct}%` }}
+                              />
+                            )}
+                            {blockedPct > 0 && (
+                              <div
+                                className="bg-[var(--snt-chart-crit)] h-full"
+                                style={{ width: `${blockedPct}%` }}
+                              />
+                            )}
+                          </div>
                         </div>
                       </div>
                     );

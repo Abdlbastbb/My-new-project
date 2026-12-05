@@ -16,13 +16,23 @@ export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired';
 export type ExecutionOutcome = 'not_applicable' | 'held' | 'executed' | 'denied';
 export type AlertStatus = 'open' | 'acknowledged' | 'resolved';
 export type MemberRole = 'admin' | 'operator' | 'viewer';
-export type SaasPlanId = 'STARTER' | 'PROFESSIONAL' | 'BUSINESS' | 'ENTERPRISE';
+export type SaasPlanId = 'STARTER' | 'PROFESSIONAL' | 'COMPANY';
+
+export function normalizeSaasPlanId(raw: unknown): SaasPlanId {
+  if (typeof raw !== 'string') return 'STARTER';
+  const upper = raw.trim().toUpperCase();
+  if (upper === 'STARTER') return 'STARTER';
+  if (upper === 'PROFESSIONAL' || upper === 'GROWTH') return 'PROFESSIONAL';
+  if (upper === 'COMPANY' || upper === 'BUSINESS' || upper === 'ENTERPRISE') return 'COMPANY';
+  return 'STARTER';
+}
 
 export interface SaasPlanSpec {
   id: SaasPlanId;
   name: string;
   audience: string;
   monthlyPriceLabel: string;
+  annualPriceLabel?: string;
   agentLimit: number;
   eventsPerMonthLabel: string;
   auditRetentionDays: number;
@@ -39,58 +49,47 @@ export const SAAS_PLANS: SaasPlanSpec[] = [
     eventsPerMonthLabel: '50,000 events / mo',
     auditRetentionDays: 30,
     features: [
-      'Up to 5 autonomous AI agents',
-      '50,000 guarded events / month',
-      'Core policy rules & behavioral risk scoring',
-      '30-day hash-chained audit retention',
-      'Up to 5 RBAC team seats · 7-day free trial',
+      'Up to 5 registered autonomous AI agents',
+      '50,000 guarded telemetry events / month',
+      'Policy rules engine & behavioral risk scoring',
+      'Ed25519 single-use capability tokens & PEP verification',
+      '30-day hash-chained audit logs & up to 5 RBAC seats',
     ],
   },
   {
     id: 'PROFESSIONAL',
     name: 'Professional',
-    audience: 'For growing engineering & AI operations teams',
-    monthlyPriceLabel: '$79 / mo',
+    audience: 'For engineering and security teams running production agents',
+    monthlyPriceLabel: '$99 / mo',
+    annualPriceLabel: '$990 / yr',
     agentLimit: 25,
     eventsPerMonthLabel: '500,000 events / mo',
     auditRetentionDays: 90,
     features: [
-      'Up to 25 autonomous AI agents',
-      '500,000 guarded events / month',
-      'Two-stage human approval workflows & TTL locks',
-      '90-day cryptographic audit & CSV/PDF exports',
-      'n8n, LangChain, OpenAI & Gemini connectors',
+      'Up to 25 registered autonomous AI agents',
+      '500,000 guarded telemetry events / month',
+      'Human-in-the-loop approval workflows & execution TTL locks',
+      'Security intelligence correlations & incident workflows',
+      '90-day server-MAC cryptographic audit explorer & CSV/PDF exports',
+      'Up to 20 RBAC team seats · n8n, LangChain, OpenAI & Gemini connectors',
     ],
   },
   {
-    id: 'BUSINESS',
-    name: 'Business',
-    audience: 'For production AI fleets requiring enterprise governance',
-    monthlyPriceLabel: '$199 / mo',
+    id: 'COMPANY',
+    name: 'Company',
+    audience: 'For multi-team organizations operating regulated AI fleets',
+    monthlyPriceLabel: '$2,400 / yr',
+    annualPriceLabel: '$2,400 / yr',
     agentLimit: 150,
     eventsPerMonthLabel: '3,000,000 events / mo',
     auditRetentionDays: 365,
     features: [
-      'Up to 150 autonomous AI agents',
-      '3,000,000 guarded events / month',
-      'Multi-agent emergency kill switch & attack-path analysis',
-      '365-day server-MAC tamper-evident audit explorer',
+      'Up to 150 registered autonomous AI agents',
+      '3,000,000 guarded telemetry events / month',
+      'Attack-path analysis & automated containment response rules',
+      'Multi-agent emergency kill switch & universal resource enforcement',
+      '365-day server-MAC audit retention & up to 100 RBAC seats',
       'Outbound signed Slack & PagerDuty alert webhooks',
-    ],
-  },
-  {
-    id: 'ENTERPRISE',
-    name: 'Enterprise',
-    audience: 'For regulated organizations with bespoke governance needs',
-    monthlyPriceLabel: 'Custom pricing',
-    agentLimit: 10000,
-    eventsPerMonthLabel: 'Unlimited volume',
-    auditRetentionDays: 2555,
-    features: [
-      'Unlimited agents & multi-environment isolation',
-      'Custom SIEM streaming & dedicated key management',
-      '7-year compliance audit retention (2,555 days)',
-      'Custom SLA, security onboarding & procurement invoicing',
     ],
   },
 ];

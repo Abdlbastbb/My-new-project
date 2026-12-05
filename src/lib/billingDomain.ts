@@ -1,4 +1,4 @@
-import type { SaasPlanId } from './sentinelEngine';
+import { normalizeSaasPlanId, type SaasPlanId } from './sentinelEngine';
 
 export type PaymentProviderId = 'paddle' | 'stripe' | 'paypal' | 'mock';
 export type BillingCadence = 'monthly' | 'annual';
@@ -17,6 +17,7 @@ export type PaymentMethodType =
   | 'visa'
   | 'mastercard'
   | 'amex'
+  | 'discover'
   | 'paypal'
   | 'google_pay'
   | 'apple_pay';
@@ -26,46 +27,61 @@ export interface BillingPlanSpec {
   name: string;
   tagline: string;
   audience: string;
-  monthlyPriceUsd: number | null; // null = custom pricing
+  monthlyPriceUsd: number | null;
+  annualPriceUsd: number | null;
+  allowedCadences: BillingCadence[];
+  defaultCadence: BillingCadence;
+  trialAllowed: boolean;
+  pricingStatus: 'proposed' | 'confirmed';
   agentLimit: number;
-  eventsPerMonthLimit: number | null; // null = unlimited
+  eventsPerMonthLimit: number | null;
   eventsPerMonthLabel: string;
   auditRetentionDays: number;
   seatLimit: number;
-  customPricingLabel?: string;
   recommended?: boolean;
   features: string[];
 }
 
-export const DEFAULT_TRIAL_DAYS = 7;
-export const DEFAULT_ANNUAL_DISCOUNT_PCT = 20;
+// Trials disabled by default on all tiers; Company trial requires Paddle trial configuration + admin approval
+export const DEFAULT_TRIAL_DAYS = 0;
+export const DEFAULT_ANNUAL_DISCOUNT_PCT = 0;
 
 export const BILLING_PLANS: BillingPlanSpec[] = [
   {
     id: 'STARTER',
     name: 'Starter',
-    tagline: 'Essential execution boundary & telemetry controls',
+    tagline: 'Execution boundary, Ed25519 capability tokens, and telemetry',
     audience: 'For individual engineers and early security deployments',
     monthlyPriceUsd: 29,
+    annualPriceUsd: null,
+    allowedCadences: ['monthly'],
+    defaultCadence: 'monthly',
+    trialAllowed: false,
+    pricingStatus: 'proposed',
     agentLimit: 5,
     eventsPerMonthLimit: 50_000,
     eventsPerMonthLabel: '50,000 events / mo',
     auditRetentionDays: 30,
     seatLimit: 5,
     features: [
-      'Up to 5 autonomous AI agents',
-      '50,000 guarded events / month',
-      'Core policy rules & behavioral risk scoring',
-      '30-day hash-chained audit retention',
-      'Up to 5 RBAC team seats',
+      'Up to 5 registered autonomous AI agents',
+      '50,000 guarded telemetry events / month',
+      'Policy rules engine & behavioral risk scoring',
+      'Ed25519 single-use capability tokens & PEP verification',
+      '30-day hash-chained audit logs · up to 5 RBAC seats',
     ],
   },
   {
     id: 'PROFESSIONAL',
     name: 'Professional',
-    tagline: 'Human-in-the-loop governance & capability enforcement',
-    audience: 'For growing engineering & AI operations teams',
-    monthlyPriceUsd: 79,
+    tagline: 'Human-in-the-loop approvals, intelligence correlations, and connectors',
+    audience: 'For engineering and security teams running production agents',
+    monthlyPriceUsd: 99,
+    annualPriceUsd: 990,
+    allowedCadences: ['monthly', 'annual'],
+    defaultCadence: 'monthly',
+    trialAllowed: false,
+    pricingStatus: 'proposed',
     agentLimit: 25,
     eventsPerMonthLimit: 500_000,
     eventsPerMonthLabel: '500,000 events / mo',
@@ -73,49 +89,37 @@ export const BILLING_PLANS: BillingPlanSpec[] = [
     seatLimit: 20,
     recommended: true,
     features: [
-      'Up to 25 autonomous AI agents',
-      '500,000 guarded events / month',
-      'Two-stage human approval workflows & TTL locks',
-      '90-day cryptographic audit & CSV/PDF exports',
-      'n8n, LangChain, OpenAI & Gemini connectors',
+      'Up to 25 registered autonomous AI agents',
+      '500,000 guarded telemetry events / month',
+      'Human-in-the-loop approval workflows & execution TTL locks',
+      'Security intelligence correlations & incident response workflows',
+      '90-day server-MAC cryptographic audit explorer & CSV/PDF exports',
+      'Up to 20 RBAC team seats · n8n, LangChain, OpenAI & Gemini connectors',
     ],
   },
   {
-    id: 'BUSINESS',
-    name: 'Business',
-    tagline: 'Multi-agent blast radius defense & automated alerting',
-    audience: 'For production AI fleets requiring enterprise governance',
-    monthlyPriceUsd: 199,
+    id: 'COMPANY',
+    name: 'Company',
+    tagline: 'Multi-agent blast radius defense, kill switch, and enterprise alerting',
+    audience: 'For multi-team organizations operating regulated AI fleets',
+    monthlyPriceUsd: null,
+    annualPriceUsd: 2400,
+    allowedCadences: ['annual'],
+    defaultCadence: 'annual',
+    trialAllowed: true, // Strictly gated on Paddle trial config + explicit admin approval
+    pricingStatus: 'proposed',
     agentLimit: 150,
     eventsPerMonthLimit: 3_000_000,
     eventsPerMonthLabel: '3,000,000 events / mo',
     auditRetentionDays: 365,
     seatLimit: 100,
     features: [
-      'Up to 150 autonomous AI agents',
-      '3,000,000 guarded events / month',
-      'Multi-agent emergency kill switch & attack-path analysis',
-      '365-day server-MAC tamper-evident audit explorer',
+      'Up to 150 registered autonomous AI agents',
+      '3,000,000 guarded telemetry events / month',
+      'Attack-path analysis & automated containment response rules',
+      'Multi-agent emergency kill switch & universal resource enforcement',
+      '365-day server-MAC audit retention · up to 100 RBAC seats',
       'Outbound signed Slack & PagerDuty alert webhooks',
-    ],
-  },
-  {
-    id: 'ENTERPRISE',
-    name: 'Enterprise',
-    tagline: 'Dedicated security posture, unlimited scale & custom SLAs',
-    audience: 'For regulated organizations with bespoke governance needs',
-    monthlyPriceUsd: null,
-    customPricingLabel: 'Custom pricing',
-    agentLimit: 10_000,
-    eventsPerMonthLimit: null,
-    eventsPerMonthLabel: 'Unlimited volume',
-    auditRetentionDays: 2555,
-    seatLimit: 1000,
-    features: [
-      'Unlimited agents & multi-environment isolation',
-      'Custom SIEM streaming & dedicated key management',
-      '7-year compliance audit retention (2,555 days)',
-      'Custom SLA, security onboarding & procurement invoicing',
     ],
   },
 ];
@@ -123,101 +127,208 @@ export const BILLING_PLANS: BillingPlanSpec[] = [
 export const PLAN_RANK: Record<SaasPlanId, number> = {
   STARTER: 1,
   PROFESSIONAL: 2,
-  BUSINESS: 3,
-  ENTERPRISE: 4,
+  COMPANY: 3,
 };
 
+export function isValidPaddlePriceId(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false;
+  return /^pri_[a-z0-9]{10,}$/i.test(raw.trim());
+}
+
 export function getBillingPlanSpec(planId: SaasPlanId | string | undefined): BillingPlanSpec {
-  const normalized = String(planId || 'STARTER').trim().toUpperCase();
-  return (
-    BILLING_PLANS.find((p) => p.id === normalized) ??
-    BILLING_PLANS[0]
-  );
+  const normalized = normalizeSaasPlanId(planId);
+  return BILLING_PLANS.find((p) => p.id === normalized) ?? BILLING_PLANS[0];
+}
+
+export function isCadenceSupportedForPlan(
+  planId: SaasPlanId | string,
+  cadence: BillingCadence
+): boolean {
+  const plan = getBillingPlanSpec(planId);
+  return plan.allowedCadences.includes(cadence);
+}
+
+export function resolvePlanCadence(
+  planId: SaasPlanId | string,
+  requested?: BillingCadence
+): BillingCadence {
+  const plan = getBillingPlanSpec(planId);
+  if (requested && plan.allowedCadences.includes(requested)) {
+    return requested;
+  }
+  return plan.defaultCadence;
 }
 
 export function computePlanPricing(
-  planId: SaasPlanId,
-  cadence: BillingCadence,
-  annualDiscountPct = DEFAULT_ANNUAL_DISCOUNT_PCT
+  planId: SaasPlanId | string,
+  cadence: BillingCadence
 ): {
   plan: BillingPlanSpec;
   cadence: BillingCadence;
+  cadenceSupported: boolean;
   isCustom: boolean;
   monthlyEquivalentCents: number | null;
   billedAmountCents: number | null;
   annualSavingsCents: number | null;
-  annualDiscountPct: number;
   displayAmount: string;
   cadenceLabel: string;
+  annualTotalLabel: string | null;
 } {
   const plan = getBillingPlanSpec(planId);
-  const clampedDiscount = Math.max(0, Math.min(50, Math.round(annualDiscountPct)));
-  if (plan.monthlyPriceUsd === null) {
+  const cadenceSupported = plan.allowedCadences.includes(cadence);
+
+  if (cadence === 'monthly') {
+    if (!cadenceSupported || plan.monthlyPriceUsd === null) {
+      return {
+        plan,
+        cadence,
+        cadenceSupported: false,
+        isCustom: false,
+        monthlyEquivalentCents: null,
+        billedAmountCents: null,
+        annualSavingsCents: null,
+        displayAmount: plan.annualPriceUsd
+          ? `$${plan.annualPriceUsd.toLocaleString('en-US')}`
+          : 'Unavailable',
+        cadenceLabel: plan.annualPriceUsd ? '/ year (annual plan only)' : 'Monthly unavailable',
+        annualTotalLabel: plan.annualPriceUsd
+          ? `$${plan.annualPriceUsd.toLocaleString('en-US')}/yr`
+          : null,
+      };
+    }
+
+    const billedAmountCents = Math.round(plan.monthlyPriceUsd * 100);
     return {
       plan,
       cadence,
-      isCustom: true,
-      monthlyEquivalentCents: null,
+      cadenceSupported: true,
+      isCustom: false,
+      monthlyEquivalentCents: billedAmountCents,
+      billedAmountCents,
+      annualSavingsCents: 0,
+      displayAmount: `$${plan.monthlyPriceUsd.toLocaleString('en-US')}`,
+      cadenceLabel: '/ month',
+      annualTotalLabel:
+        plan.annualPriceUsd !== null
+          ? `$${plan.annualPriceUsd.toLocaleString('en-US')}/yr option`
+          : null,
+    };
+  }
+
+  // Annual cadence: use exact specified annual price (no synthetic % discount math)
+  if (!cadenceSupported || plan.annualPriceUsd === null) {
+    return {
+      plan,
+      cadence,
+      cadenceSupported: false,
+      isCustom: false,
+      monthlyEquivalentCents:
+        plan.monthlyPriceUsd !== null ? Math.round(plan.monthlyPriceUsd * 100) : null,
       billedAmountCents: null,
       annualSavingsCents: null,
-      annualDiscountPct: clampedDiscount,
-      displayAmount: plan.customPricingLabel || 'Custom pricing',
-      cadenceLabel: 'Custom agreement',
+      displayAmount:
+        plan.monthlyPriceUsd !== null
+          ? `$${plan.monthlyPriceUsd.toLocaleString('en-US')}`
+          : 'Unavailable',
+      cadenceLabel:
+        plan.monthlyPriceUsd !== null ? '/ month (monthly plan only)' : 'Annual unavailable',
+      annualTotalLabel: null,
     };
   }
 
-  const baseMonthlyCents = Math.round(plan.monthlyPriceUsd * 100);
-  if (cadence === 'monthly') {
-    return {
-      plan,
-      cadence,
-      isCustom: false,
-      monthlyEquivalentCents: baseMonthlyCents,
-      billedAmountCents: baseMonthlyCents,
-      annualSavingsCents: 0,
-      annualDiscountPct: clampedDiscount,
-      displayAmount: `$${(baseMonthlyCents / 100).toFixed(0)}`,
-      cadenceLabel: '/ month',
-    };
-  }
+  const billedAmountCents = Math.round(plan.annualPriceUsd * 100);
+  const monthlyEquivalentCents = Math.round(billedAmountCents / 12);
+  const annualSavingsCents =
+    plan.monthlyPriceUsd !== null
+      ? Math.max(0, Math.round(plan.monthlyPriceUsd * 100) * 12 - billedAmountCents)
+      : 0;
 
-  const discountedMonthlyCents = Math.round(baseMonthlyCents * (1 - clampedDiscount / 100));
-  const annualTotalCents = discountedMonthlyCents * 12;
-  const annualFullCents = baseMonthlyCents * 12;
-  const monthlyDecimals = discountedMonthlyCents % 100 === 0 ? 0 : 2;
-  const annualDecimals = annualTotalCents % 100 === 0 ? 0 : 2;
-  const annualTotalFormatted = (annualTotalCents / 100).toLocaleString('en-US', {
-    minimumFractionDigits: annualDecimals,
-    maximumFractionDigits: annualDecimals,
-  });
   return {
     plan,
     cadence,
+    cadenceSupported: true,
     isCustom: false,
-    monthlyEquivalentCents: discountedMonthlyCents,
-    billedAmountCents: annualTotalCents,
-    annualSavingsCents: annualFullCents - annualTotalCents,
-    annualDiscountPct: clampedDiscount,
-    displayAmount: `$${(discountedMonthlyCents / 100).toFixed(monthlyDecimals)}`,
-    cadenceLabel: `/ mo billed annually ($${annualTotalFormatted}/yr)`,
+    monthlyEquivalentCents,
+    billedAmountCents,
+    annualSavingsCents,
+    displayAmount: `$${plan.annualPriceUsd.toLocaleString('en-US')}`,
+    cadenceLabel: '/ year',
+    annualTotalLabel: `$${plan.annualPriceUsd.toLocaleString('en-US')}/yr`,
   };
+}
+
+export interface PaddlePriceMappingEntry {
+  planId: SaasPlanId;
+  cadence: BillingCadence;
+  envVar: string;
+  configured: boolean;
+  priceIdMasked: string | null;
+  verifiedWithPaddle: boolean;
+  paddleUnitAmountCents: number | null;
+  paddleCurrency: string | null;
+  paddleTrialDays: number | null;
+  matchesProposedPrice: boolean | null;
+}
+
+export interface PayPalAvailabilityInfo {
+  enabledInGateway: boolean;
+  supportedForCurrency: boolean;
+  supportedForRegion: boolean;
+  available: boolean;
+  currency: string;
+  countryCode: string | null;
+  reason: string;
+}
+
+export interface AdminCommercialConfig {
+  pricesProposed: boolean;
+  pricesConfirmedByAdmin: boolean;
+  allRequiredPriceIdsConfigured: boolean;
+  companyTrialApprovedByAdmin: boolean;
+  companyTrialDays: number;
+  confirmedAtMs: number | null;
+  confirmedByEmail: string | null;
+  priceMappings: PaddlePriceMappingEntry[];
+  purchasingEnabled: boolean;
+  purchasingBlockedReason: string | null;
 }
 
 export interface ProviderCapabilitySnapshot {
   activeProvider: PaymentProviderId;
   providerDisplayName: string;
   configured: boolean;
+  clientTokenConfigured: boolean;
+  paddleClientToken: string | null;
   environment: 'sandbox' | 'production';
   isMockProvider: boolean;
   supportedPaymentMethods: PaymentMethodType[];
+  paypal: PayPalAvailabilityInfo;
   supportsHostedCheckout: boolean;
+  supportsInlineOverlayCheckout: boolean;
   supportsCustomerPortal: boolean;
   supportsTrialWithoutPaymentMethod: boolean;
   supportsTrialWithPaymentMethod: boolean;
   trialDays: number;
+  companyTrialDays: number;
+  companyTrialEnabled: boolean;
   annualDiscountPct: number;
   defaultTrialMode: TrialActivationMode;
+  commercial: AdminCommercialConfig;
   unconfiguredReason?: string;
+}
+
+export interface BillingTaxPreview {
+  planId: SaasPlanId;
+  cadence: BillingCadence;
+  currency: string;
+  countryCode: string;
+  subtotalCents: number;
+  taxCents: number;
+  totalCents: number;
+  taxRate: string | null;
+  taxSource: 'paddle_pricing_preview' | 'estimated_pre_tax';
+  paypalAvailable: boolean;
+  note?: string;
 }
 
 export interface OrgSubscriptionRecord {
@@ -229,6 +340,7 @@ export interface OrgSubscriptionRecord {
   provider: PaymentProviderId | null;
   providerCustomerId?: string | null;
   providerSubscriptionId?: string | null;
+  lastPaymentMethodSummary?: string | null;
   trialMode?: TrialActivationMode | null;
   trialStartedAtMs?: number | null;
   trialEndsAtMs?: number | null;
@@ -252,9 +364,12 @@ export interface BillingInvoiceRecord {
   subscriptionId?: string | null;
   planId: SaasPlanId;
   cadence: BillingCadence;
+  subtotalCents?: number;
+  taxCents?: number;
   amountCents: number;
   refundedAmountCents?: number;
   currency: string;
+  paymentMethodSummary?: string | null;
   status: 'paid' | 'failed' | 'refunded' | 'open';
   description: string;
   periodStartMs: number;
@@ -288,10 +403,13 @@ export interface BillingCheckoutSessionRecord {
   cadence: BillingCadence;
   startWithTrial: boolean;
   trialMode: TrialActivationMode;
+  subtotalCents: number;
+  taxCents: number;
   amountCents: number;
   currency: string;
   status: 'pending' | 'completed' | 'canceled' | 'failed' | 'expired';
   checkoutUrl: string;
+  paddleTransactionId?: string | null;
   isSandboxCheckout: boolean;
   createdAtMs: number;
   expiresAtMs: number;
@@ -354,11 +472,11 @@ export function computeRemainingTrialMs(
 }
 
 export function isPlanUpgrade(fromPlan: SaasPlanId, toPlan: SaasPlanId): boolean {
-  return PLAN_RANK[toPlan] > PLAN_RANK[fromPlan];
+  return PLAN_RANK[normalizeSaasPlanId(toPlan)] > PLAN_RANK[normalizeSaasPlanId(fromPlan)];
 }
 
 export function isPlanDowngrade(fromPlan: SaasPlanId, toPlan: SaasPlanId): boolean {
-  return PLAN_RANK[toPlan] < PLAN_RANK[fromPlan];
+  return PLAN_RANK[normalizeSaasPlanId(toPlan)] < PLAN_RANK[normalizeSaasPlanId(fromPlan)];
 }
 
 export function evaluateSubscriptionEntitlements(
@@ -397,7 +515,7 @@ export function evaluateSubscriptionEntitlements(
 
   if (effectiveStatus === 'expired' || effectiveStatus === 'canceled') {
     return {
-      effectivePlanId: subscription.planId,
+      effectivePlanId: normalizeSaasPlanId(subscription.planId),
       agentLimit: 0,
       eventsPerMonthLimit: 0,
       auditRetentionDays: 30,
@@ -406,7 +524,7 @@ export function evaluateSubscriptionEntitlements(
       allowsActiveEnforcement: false,
       restrictionReason:
         effectiveStatus === 'expired'
-          ? 'Your 7-day trial has expired. Upgrade to a paid plan to register or manage active agents.'
+          ? 'Your subscription trial has expired. Complete checkout on an active plan to register or manage agents.'
           : 'Your subscription is canceled. Reactivate a plan in Billing & Subscription to continue.',
     };
   }
@@ -444,15 +562,17 @@ export function createInitialSubscriptionRecord(
   nowMs = Date.now(),
   initialStatus: SubscriptionStatus = 'none'
 ): OrgSubscriptionRecord {
+  const spec = getBillingPlanSpec(planId);
   return {
     orgId,
-    planId,
+    planId: spec.id,
     pendingPlanId: null,
     status: initialStatus,
-    cadence: 'monthly',
+    cadence: spec.defaultCadence,
     provider: null,
     providerCustomerId: null,
     providerSubscriptionId: null,
+    lastPaymentMethodSummary: null,
     trialMode: null,
     trialStartedAtMs: null,
     trialEndsAtMs: null,
@@ -469,6 +589,33 @@ export function createInitialSubscriptionRecord(
   };
 }
 
+export function normalizeCurrencyCode(raw: unknown, fallback = 'USD'): string {
+  const safeFallback =
+    typeof fallback === 'string' && /^[A-Z]{3}$/.test(fallback.trim().toUpperCase())
+      ? fallback.trim().toUpperCase()
+      : 'USD';
+  if (typeof raw !== 'string') return safeFallback;
+  const candidate = raw.trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(candidate)) return safeFallback;
+  try {
+    new Intl.NumberFormat('en-US', { style: 'currency', currency: candidate });
+    return candidate;
+  } catch {
+    return safeFallback;
+  }
+}
+
+export function formatCentsAmount(cents: number, currency: unknown = 'USD'): string {
+  const safeCents = Number.isFinite(cents) ? cents : 0;
+  const safeCurrency = normalizeCurrencyCode(currency, 'USD');
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: safeCurrency,
+    minimumFractionDigits: safeCents % 100 === 0 ? 0 : 2,
+    maximumFractionDigits: 2,
+  }).format(safeCents / 100);
+}
+
 export function normalizePaymentMethodLabel(method: PaymentMethodType): string {
   switch (method) {
     case 'card':
@@ -479,6 +626,8 @@ export function normalizePaymentMethodLabel(method: PaymentMethodType): string {
       return 'Mastercard';
     case 'amex':
       return 'American Express';
+    case 'discover':
+      return 'Discover';
     case 'paypal':
       return 'PayPal';
     case 'google_pay':

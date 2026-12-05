@@ -1,5 +1,21 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  browserSessionPersistence,
+  createUserWithEmailAndPassword,
+  getAuth,
+  getRedirectResult,
+  GoogleAuthProvider,
+  inMemoryPersistence,
+  reload,
+  sendEmailVerification,
+  setPersistence,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  updateProfile,
+} from 'firebase/auth';
 import { doc, getDocFromServer, initializeFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -11,7 +27,46 @@ export const db = initializeFirestore(
 );
 export const auth = getAuth(app);
 export const googleAuthProvider = new GoogleAuthProvider();
+googleAuthProvider.addScope('email');
+googleAuthProvider.addScope('profile');
 googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
+
+let persistenceReadyPromise: Promise<void> | null = null;
+
+export function ensureAuthPersistence(): Promise<void> {
+  if (persistenceReadyPromise) return persistenceReadyPromise;
+  persistenceReadyPromise = (async () => {
+    try {
+      await setPersistence(auth, browserLocalPersistence);
+    } catch {
+      try {
+        await setPersistence(auth, browserSessionPersistence);
+      } catch {
+        try {
+          await setPersistence(auth, inMemoryPersistence);
+        } catch {
+          // Non-fatal fallback
+        }
+      }
+    }
+  })();
+  return persistenceReadyPromise;
+}
+
+// Configure persistence immediately on initialization
+void ensureAuthPersistence();
+
+export {
+  createUserWithEmailAndPassword,
+  getRedirectResult,
+  reload,
+  sendEmailVerification,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  updateProfile,
+};
 
 export const OperationType = {
   CREATE: 'create',

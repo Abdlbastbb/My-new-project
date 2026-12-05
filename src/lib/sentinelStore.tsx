@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   collection,
   deleteField,
@@ -8,7 +8,6 @@ import {
   getDocs,
   limit,
   onSnapshot,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -16,6 +15,16 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
+import {
+  applySingleApprovalReconcile,
+  reconcileWorkspaceApprovals,
+} from './approvalReconcile';
+import {
+  deriveDefaultOrgSlug,
+  extractFirebaseErrorCode,
+  mapFirebaseAuthError,
+  resolveTargetOrgId,
+} from './authUtils';
 import {
   DEMO_AGENT_KEYS,
   DEMO_ORG_ID,
@@ -25,10 +34,20 @@ import {
 import {
   OperationType,
   auth,
+  createUserWithEmailAndPassword,
   db,
+  ensureAuthPersistence,
+  getRedirectResult,
   googleAuthProvider,
   handleFirestoreError,
+  reload,
+  sendEmailVerification,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
   testFirestoreConnection,
+  updateProfile,
 } from './firebase';
 import {
   DEFAULT_MODEL_PRICING_PER_MILLION,
@@ -480,6 +499,8 @@ export interface IntelligenceOverviewResponse {
 
 interface SentinelContextValue {
   mode: AuthMode;
+  authBusy: 'google' | 'email' | 'register' | 'verify' | null;
+  pendingVerificationUser: User | null;
   serverDemoAuthEnabled: boolean | null;
   user: User | null;
   userRole: MemberRole;
@@ -505,7 +526,16 @@ interface SentinelContextValue {
   agentPlaintextKeys: Record<string, string>;
   clearLastIssuedKey: () => void;
   clearError: () => void;
-  signInWithGoogle: () => Promise<void>;
+  signInWithGoogle: (workspaceNameHint?: string) => Promise<void>;
+  signInWithEmail: (email: string, password: string) => Promise<void>;
+  signUpWithEmail: (input: {
+    email: string;
+    password: string;
+    displayName: string;
+    workspaceName?: string;
+  }) => Promise<void>;
+  resendVerificationEmail: () => Promise<void>;
+  refreshVerificationStatus: () => Promise<void>;
   enterDemoMode: (customOrgName?: string) => void;
   resetDemoMode: () => void;
   logout: () => Promise<void>;
@@ -735,6 +765,9 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     const params = new URLSearchParams(window.location.search);
     return params.get('autostart') === '1' ? 'demo' : 'loading';
   });
+  const [authBusy, setAuthBusy] = useState<'google' | 'email' | 'register' | 'verify' | null>(null);
+  const [pendingVerificationUser, setPendingVerificationUser] = useState<User | null>(null);
+  const [activeOrgId, setActiveOrgId] = useState<string | null>(null);
   const [serverDemoAuthEnabled, setServerDemoAuthEnabled] = useState<boolean | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [workspace, setWorkspace] = useState<SentinelWorkspaceState | null>(() => {
@@ -770,8 +803,12 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
 
   const modeRef = useRef(mode);
   modeRef.current = mode;
+  const authBusyRef = useRef(authBusy);
+  authBusyRef.current = authBusy;
+  const pendingWorkspaceNameRef = useRef<string | undefined>(undefined);
   const serverDemoAuthRef = useRef(serverDemoAuthEnabled);
   serverDemoAuthRef.current = serverDemoAuthEnabled;
+  const approvalsInFlightRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     let active = true;
@@ -1462,7 +1499,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
       if (isBackendDemoBlocked()) return;
       try {
         const headers = await getAuthHeaders();
-        await fetch('/api/v1/gateway/sync', {
+        const res = await fetch('/api/v1/gateway/sync', {
           method: 'POST',
           headers,
           body: JSON.stringify({
@@ -1474,6 +1511,73 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
             customPricing: pricing,
           }),
         });
+        if (!res.ok) return;
+        const data = (await res.json().catch(() => ({}))) as {
+          approvals?: ApprovalRequestRecord[];
+        };
+        if (Array.isArray(data.approvals) && data.approvals.length > 0) {
+          const serverApprovals = data.approvals;
+          if (modeRef.current === 'demo') {
+            setWorkspace((prev) => {
+              if (!prev || prev.organization.id !== org.id) return prev;
+              const reconciled = reconcileWorkspaceApprovals(
+                prev.approvals,
+                prev.events,
+                serverApprovals
+              );
+              if (!reconciled.changed) return prev;
+              return {
+                ...prev,
+                approvals: reconciled.approvals,
+                events: reconciled.events,
+              };
+            });
+          } else {
+            const reconciled = reconcileWorkspaceApprovals(
+              approvals,
+              [],
+              serverApprovals
+            );
+            if (reconciled.changed) {
+              setWorkspace((prev) => {
+                if (!prev || prev.organization.id !== org.id) return prev;
+                const liveReconciled = reconcileWorkspaceApprovals(
+                  prev.approvals,
+                  prev.events,
+                  serverApprovals
+                );
+                if (!liveReconciled.changed) return prev;
+                return {
+                  ...prev,
+                  approvals: liveReconciled.approvals,
+                  events: liveReconciled.events,
+                };
+              });
+              for (const upd of reconciled.reconciledUpdates) {
+                try {
+                  await updateDoc(doc(db, 'organizations', org.id, 'approvals', upd.approval.id), {
+                    status: upd.approval.status,
+                    executionOutcome: upd.approval.executionOutcome,
+                    decidedByUid: upd.approval.decidedByUid,
+                    decidedByEmail: upd.approval.decidedByEmail,
+                    decisionNote: upd.approval.decisionNote,
+                    ...(upd.approval.executionReceipt
+                      ? { executionReceipt: upd.approval.executionReceipt }
+                      : {}),
+                    updatedAt: serverTimestamp(),
+                  });
+                  if (upd.eventId && upd.eventDecision) {
+                    await updateDoc(doc(db, 'organizations', org.id, 'events', upd.eventId), {
+                      decision: upd.eventDecision,
+                    }).catch(() => {});
+                  }
+                } catch (err) {
+                  console.warn('Skipped Firestore approval reconciliation write:', err);
+                }
+              }
+            }
+          }
+        }
       } catch (err) {
         console.error('Gateway sync failed:', err);
       }
@@ -1504,151 +1608,229 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     syncGateway,
   ]);
 
-  const bootstrapFirebaseOrg = useCallback(async (firebaseUser: User): Promise<string> => {
-    const userRef = doc(db, 'users', firebaseUser.uid);
-    let userSnap;
-    try {
-      userSnap = await getDoc(userRef);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.GET, `users/${firebaseUser.uid}`);
-    }
-
-    const displayName =
-      firebaseUser.displayName?.trim() ||
-      firebaseUser.email?.split('@')[0] ||
-      'Security Administrator';
-    const email = firebaseUser.email || 'admin@sentinel.local';
-    let orgId = `org_${firebaseUser.uid.slice(0, 18)}`;
-
-    if (userSnap.exists()) {
-      const existingOrgId = userSnap.data().defaultOrgId;
-      if (typeof existingOrgId === 'string' && existingOrgId.length > 0) {
-        orgId = existingOrgId;
-      }
-    } else {
+  const bootstrapFirebaseOrg = useCallback(
+    async (firebaseUser: User, preferredOrgName?: string): Promise<string> => {
+      const userRef = doc(db, 'users', firebaseUser.uid);
+      let userSnap;
       try {
-        await setDoc(userRef, {
-          uid: firebaseUser.uid,
-          email,
-          displayName,
-          defaultOrgId: orgId,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        userSnap = await getDoc(userRef);
       } catch (error) {
-        handleFirestoreError(error, OperationType.CREATE, `users/${firebaseUser.uid}`);
+        handleFirestoreError(error, OperationType.GET, `users/${firebaseUser.uid}`);
       }
-    }
 
-    const orgRef = doc(db, 'organizations', orgId);
-    const orgSnap = await getDoc(orgRef);
-    if (!orgSnap.exists()) {
-      const slug = `org-${firebaseUser.uid.slice(0, 8).toLowerCase()}`;
-      try {
-        await setDoc(orgRef, {
-          id: orgId,
-          name: `${displayName} Workspace`,
-          slug,
-          ownerId: firebaseUser.uid,
-          plan: 'STARTER',
-          monthlyBudgetUsd: 1000,
-          rateLimitPerMinute: 60,
-          approvalTtlMinutes: 60,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        await setDoc(doc(db, 'organizations', orgId, 'members', firebaseUser.uid), {
-          uid: firebaseUser.uid,
-          ownerUid: firebaseUser.uid,
-          email,
-          displayName,
-          role: 'admin',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+      const displayName =
+        firebaseUser.displayName?.trim() ||
+        firebaseUser.email?.split('@')[0] ||
+        'Security Administrator';
+      const email = firebaseUser.email || 'admin@sentinel.local';
+      let orgId = resolveTargetOrgId(
+        firebaseUser.uid,
+        userSnap.exists() ? userSnap.data().defaultOrgId : undefined
+      );
 
-        const defaultPolicies: Array<{
-          id: string;
-          name: string;
-          actionCategory: ActionCategory;
-          effect: PolicyEffect;
-          maxCostPerCallUsd: number;
-          description: string;
-        }> = [
-          {
-            id: 'pol_default_fin',
-            name: 'Require Approval for Financial Mutations',
-            actionCategory: 'financial_tx',
-            effect: 'require_approval',
-            maxCostPerCallUsd: 2.0,
-            description: 'Enforces human authorization before financial or billing tool calls.',
-          },
-          {
-            id: 'pol_default_cred',
-            name: 'Deny Secret & Credential Reads',
-            actionCategory: 'credential_access',
-            effect: 'deny',
-            maxCostPerCallUsd: 0.5,
-            description: 'Blocks direct agent access to vaults, keys, and secret material.',
-          },
-        ];
-
-        for (const p of defaultPolicies) {
-          await setDoc(doc(db, 'organizations', orgId, 'policies', p.id), {
-            id: p.id,
-            orgId,
-            ownerUid: firebaseUser.uid,
-            name: p.name,
-            targetAgentId: 'all',
-            actionCategory: p.actionCategory,
-            effect: p.effect,
-            maxCostPerCallUsd: p.maxCostPerCallUsd,
-            enabled: true,
-            description: p.description,
+      if (!userSnap.exists()) {
+        try {
+          await setDoc(userRef, {
+            uid: firebaseUser.uid,
+            email,
+            displayName,
+            defaultOrgId: orgId,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.CREATE, `users/${firebaseUser.uid}`);
         }
-
-        const logId = makeId('aud');
-        const createdAtMs = Date.now();
-        const prevHash = '0'.repeat(64);
-        const entryHash = await computeAuditEntryHash(prevHash, {
-          id: logId,
-          orgId,
-          ownerUid: firebaseUser.uid,
-          actorUid: firebaseUser.uid,
-          actorEmail: email,
-          action: 'ORGANIZATION_CREATED',
-          targetType: 'organization',
-          targetId: orgId,
-          severity: 'LOW',
-          summary: `Initialized SENTINEL control center for ${displayName} Workspace.`,
-          createdAtMs,
-        });
-
-        await setDoc(doc(db, 'organizations', orgId, 'auditLogs', logId), {
-          id: logId,
-          orgId,
-          ownerUid: firebaseUser.uid,
-          actorUid: firebaseUser.uid,
-          actorEmail: email,
-          action: 'ORGANIZATION_CREATED',
-          targetType: 'organization',
-          targetId: orgId,
-          severity: 'LOW',
-          summary: `Initialized SENTINEL control center for ${displayName} Workspace.`,
-          prevHash,
-          entryHash,
-          createdAt: serverTimestamp(),
-        });
-      } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, `organizations/${orgId}`);
+      } else if (!userSnap.data().defaultOrgId) {
+        try {
+          await updateDoc(userRef, {
+            defaultOrgId: orgId,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, `users/${firebaseUser.uid}`);
+        }
       }
-    }
 
-    return orgId;
-  }, []);
+      const orgRef = doc(db, 'organizations', orgId);
+      let orgExists = false;
+      try {
+        const orgSnap = await getDoc(orgRef);
+        orgExists = orgSnap.exists();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.GET, `organizations/${orgId}`);
+      }
+
+      if (!orgExists) {
+        const orgDisplayName =
+          preferredOrgName?.trim() || `${displayName} Workspace`;
+        const slug = deriveDefaultOrgSlug(firebaseUser.uid, preferredOrgName);
+        try {
+          await setDoc(orgRef, {
+            id: orgId,
+            name: orgDisplayName.slice(0, 100),
+            slug,
+            ownerId: firebaseUser.uid,
+            plan: 'STARTER',
+            monthlyBudgetUsd: 1000,
+            rateLimitPerMinute: 60,
+            approvalTtlMinutes: 60,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          await setDoc(doc(db, 'organizations', orgId, 'members', firebaseUser.uid), {
+            uid: firebaseUser.uid,
+            ownerUid: firebaseUser.uid,
+            email,
+            displayName,
+            role: 'admin',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+
+          const defaultPolicies: Array<{
+            id: string;
+            name: string;
+            actionCategory: ActionCategory;
+            effect: PolicyEffect;
+            maxCostPerCallUsd: number;
+            description: string;
+          }> = [
+            {
+              id: 'pol_default_fin',
+              name: 'Require Approval for Financial Mutations',
+              actionCategory: 'financial_tx',
+              effect: 'require_approval',
+              maxCostPerCallUsd: 2.0,
+              description: 'Enforces human authorization before financial or billing tool calls.',
+            },
+            {
+              id: 'pol_default_cred',
+              name: 'Deny Secret & Credential Reads',
+              actionCategory: 'credential_access',
+              effect: 'deny',
+              maxCostPerCallUsd: 0.5,
+              description: 'Blocks direct agent access to vaults, keys, and secret material.',
+            },
+          ];
+
+          for (const p of defaultPolicies) {
+            await setDoc(doc(db, 'organizations', orgId, 'policies', p.id), {
+              id: p.id,
+              orgId,
+              ownerUid: firebaseUser.uid,
+              name: p.name,
+              targetAgentId: 'all',
+              actionCategory: p.actionCategory,
+              effect: p.effect,
+              maxCostPerCallUsd: p.maxCostPerCallUsd,
+              enabled: true,
+              description: p.description,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          const logId = makeId('aud');
+          const createdAtMs = Date.now();
+          const prevHash = '0'.repeat(64);
+          const entryHash = await computeAuditEntryHash(prevHash, {
+            id: logId,
+            orgId,
+            ownerUid: firebaseUser.uid,
+            actorUid: firebaseUser.uid,
+            actorEmail: email,
+            action: 'ORGANIZATION_CREATED',
+            targetType: 'organization',
+            targetId: orgId,
+            severity: 'LOW',
+            summary: `Initialized SENTINEL control center for ${orgDisplayName}.`,
+            createdAtMs,
+          });
+
+          await setDoc(doc(db, 'organizations', orgId, 'auditLogs', logId), {
+            id: logId,
+            orgId,
+            ownerUid: firebaseUser.uid,
+            actorUid: firebaseUser.uid,
+            actorEmail: email,
+            action: 'ORGANIZATION_CREATED',
+            targetType: 'organization',
+            targetId: orgId,
+            severity: 'LOW',
+            summary: `Initialized SENTINEL control center for ${orgDisplayName}.`,
+            prevHash,
+            entryHash,
+            createdAt: serverTimestamp(),
+          });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, `organizations/${orgId}`);
+        }
+      } else {
+        // Ensure member record exists for the owner even if partial bootstrap occurred previously
+        const memberRef = doc(db, 'organizations', orgId, 'members', firebaseUser.uid);
+        try {
+          const memberSnap = await getDoc(memberRef);
+          if (!memberSnap.exists()) {
+            await setDoc(memberRef, {
+              uid: firebaseUser.uid,
+              ownerUid: firebaseUser.uid,
+              email,
+              displayName,
+              role: 'admin',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch {
+          // Non-fatal if member record is already governed by tenant admin
+        }
+      }
+
+      return orgId;
+    },
+    []
+  );
+
+  const activateAuthenticatedUser = useCallback(
+    async (fbUser: User) => {
+      if (!fbUser.emailVerified) {
+        setPendingVerificationUser(fbUser);
+        setUser(null);
+        setActiveOrgId(null);
+        if (modeRef.current !== 'demo') {
+          setWorkspace(null);
+          setMode('unauthenticated');
+        }
+        return;
+      }
+
+      setPendingVerificationUser(null);
+      setMode('loading');
+      setLoadingData(true);
+      setErrorMessage(null);
+      try {
+        const resolvedOrgId = await bootstrapFirebaseOrg(
+          fbUser,
+          pendingWorkspaceNameRef.current
+        );
+        pendingWorkspaceNameRef.current = undefined;
+        setActiveOrgId(resolvedOrgId);
+        setUser(fbUser);
+        setMode('firebase');
+      } catch (err) {
+        const msg = mapFirebaseAuthError(err, window.location.hostname);
+        setErrorMessage(msg);
+        setUser(null);
+        setActiveOrgId(null);
+        setWorkspace(null);
+        setMode('unauthenticated');
+      } finally {
+        setLoadingData(false);
+      }
+    },
+    [bootstrapFirebaseOrg]
+  );
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -1656,41 +1838,52 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    const unsub = onAuthStateChanged(auth, async (fbUser) => {
-      if (!fbUser) {
-        setUser(null);
-        setMode((prev) => (prev === 'demo' ? 'demo' : 'unauthenticated'));
-        if (modeRef.current !== 'demo') {
-          setWorkspace(null);
-        }
-        return;
-      }
+    let active = true;
+    let unsub: (() => void) | null = null;
 
-      setUser(fbUser);
-      setMode('firebase');
-      setLoadingData(true);
+    (async () => {
+      await ensureAuthPersistence();
       try {
-        await bootstrapFirebaseOrg(fbUser);
+        await getRedirectResult(auth);
       } catch (err) {
-        setErrorMessage(err instanceof Error ? err.message : 'Failed to initialize workspace.');
-      } finally {
-        setLoadingData(false);
+        if (active) {
+          setErrorMessage(mapFirebaseAuthError(err, window.location.hostname));
+        }
       }
-    });
+      if (!active) return;
 
-    return () => unsub();
-  }, [bootstrapFirebaseOrg]);
+      unsub = onAuthStateChanged(auth, async (fbUser) => {
+        if (!active) return;
+        if (!fbUser) {
+          setUser(null);
+          setPendingVerificationUser(null);
+          setActiveOrgId(null);
+          setMode((prev) => (prev === 'demo' ? 'demo' : 'unauthenticated'));
+          if (modeRef.current !== 'demo') {
+            setWorkspace(null);
+          }
+          return;
+        }
+        await activateAuthenticatedUser(fbUser);
+      });
+    })();
+
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, [activateAuthenticatedUser]);
 
   useEffect(() => {
     if (mode !== 'firebase' || !user) return;
 
-    const orgId = `org_${user.uid.slice(0, 18)}`;
+    const orgId = activeOrgId || resolveTargetOrgId(user.uid);
     let active = true;
 
     const initialOrg: OrganizationRecord = {
       id: orgId,
       name: `${user.displayName || 'Enterprise'} Workspace`,
-      slug: `org-${user.uid.slice(0, 8).toLowerCase()}`,
+      slug: deriveDefaultOrgSlug(user.uid),
       ownerId: user.uid,
       plan: 'STARTER',
       monthlyBudgetUsd: 1000,
@@ -1746,32 +1939,40 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
               : prev
           );
         },
-        (err) => handleFirestoreError(err, OperationType.GET, `organizations/${orgId}`)
+        (err) => {
+          if (!active) return;
+          console.error(`Firestore org listener error (${orgId}):`, err);
+          setErrorMessage(mapFirebaseAuthError(err, window.location.hostname));
+        }
       )
     );
 
-    const subscribeList = <T,>(
+    const subscribeList = <T extends { createdAtMs?: number }>(
       subcol: string,
       mapDoc: (d: Record<string, any>) => T,
-      apply: (items: T[], prev: SentinelWorkspaceState) => SentinelWorkspaceState,
-      orderField = 'createdAt'
+      apply: (items: T[], prev: SentinelWorkspaceState) => SentinelWorkspaceState
     ) => {
+      // Single-field where query avoids missing Firestore composite index failures; sort descending client-side.
       const q = query(
         collection(db, 'organizations', orgId, subcol),
         where('ownerUid', '==', user.uid),
-        orderBy(orderField, 'desc'),
-        limit(120)
+        limit(150)
       );
       unsubs.push(
         onSnapshot(
           q,
           (snap) => {
             if (!active) return;
-            const items = snap.docs.map((docSnap) => mapDoc(docSnap.data()));
+            const items = snap.docs
+              .map((docSnap) => mapDoc(docSnap.data()))
+              .sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
             setWorkspace((prev) => (prev ? apply(items, prev) : prev));
           },
-          (err) =>
-            handleFirestoreError(err, OperationType.LIST, `organizations/${orgId}/${subcol}`)
+          (err) => {
+            if (!active) return;
+            console.error(`Firestore subcollection listener error (${subcol}):`, err);
+            setErrorMessage(mapFirebaseAuthError(err, window.location.hostname));
+          }
         )
       );
     };
@@ -1989,7 +2190,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
       active = false;
       for (const unsub of unsubs) unsub();
     };
-  }, [mode, user]);
+  }, [mode, user, activeOrgId]);
 
   // Real-time Server-Sent Events (SSE) subscription
   const orgIdForStream = workspace?.organization.id ?? '';
@@ -2153,16 +2354,120 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     };
   }, [orgIdForStream, mode, serverDemoAuthEnabled, getAuthHeaders]);
 
-  const signInWithGoogle = useCallback(async () => {
+  const signInWithGoogle = useCallback(async (workspaceNameHint?: string) => {
+    if (authBusyRef.current) return;
     setErrorMessage(null);
+    setAuthBusy('google');
+    pendingWorkspaceNameRef.current = workspaceNameHint?.trim() || undefined;
     try {
+      await ensureAuthPersistence();
       await signInWithPopup(auth, googleAuthProvider);
     } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : 'Google Sign-In failed or was cancelled.'
-      );
+      const code = extractFirebaseErrorCode(err);
+      if (code === 'auth/popup-blocked') {
+        try {
+          setErrorMessage(mapFirebaseAuthError(err, window.location.hostname));
+          await signInWithRedirect(auth, googleAuthProvider);
+          return;
+        } catch (redirectErr) {
+          setErrorMessage(mapFirebaseAuthError(redirectErr, window.location.hostname));
+          return;
+        }
+      }
+      setErrorMessage(mapFirebaseAuthError(err, window.location.hostname));
+    } finally {
+      setAuthBusy(null);
     }
   }, []);
+
+  const signInWithEmail = useCallback(async (email: string, password: string) => {
+    if (authBusyRef.current) return;
+    const cleanEmail = email.trim();
+    if (!cleanEmail || !password) {
+      setErrorMessage('Enter both email address and password.');
+      return;
+    }
+    setErrorMessage(null);
+    setAuthBusy('email');
+    try {
+      await ensureAuthPersistence();
+      const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+      if (!cred.user.emailVerified) {
+        setPendingVerificationUser(cred.user);
+      }
+    } catch (err) {
+      setErrorMessage(mapFirebaseAuthError(err, window.location.hostname));
+    } finally {
+      setAuthBusy(null);
+    }
+  }, []);
+
+  const signUpWithEmail = useCallback(
+    async (input: {
+      email: string;
+      password: string;
+      displayName: string;
+      workspaceName?: string;
+    }) => {
+      if (authBusyRef.current) return;
+      const cleanEmail = input.email.trim();
+      const cleanName = input.displayName.trim();
+      if (!cleanEmail || !input.password || !cleanName) {
+        setErrorMessage('Provide full name, work email, and password to create your workspace.');
+        return;
+      }
+      setErrorMessage(null);
+      setAuthBusy('register');
+      pendingWorkspaceNameRef.current = input.workspaceName?.trim() || `${cleanName} Workspace`;
+      try {
+        await ensureAuthPersistence();
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, input.password);
+        await updateProfile(cred.user, { displayName: cleanName });
+        await sendEmailVerification(cred.user);
+        setPendingVerificationUser(cred.user);
+      } catch (err) {
+        setErrorMessage(mapFirebaseAuthError(err, window.location.hostname));
+      } finally {
+        setAuthBusy(null);
+      }
+    },
+    []
+  );
+
+  const resendVerificationEmail = useCallback(async () => {
+    const target = auth.currentUser;
+    if (!target || authBusyRef.current) return;
+    setErrorMessage(null);
+    setAuthBusy('verify');
+    try {
+      await sendEmailVerification(target);
+    } catch (err) {
+      setErrorMessage(mapFirebaseAuthError(err, window.location.hostname));
+    } finally {
+      setAuthBusy(null);
+    }
+  }, []);
+
+  const refreshVerificationStatus = useCallback(async () => {
+    const target = auth.currentUser;
+    if (!target || authBusyRef.current) return;
+    setErrorMessage(null);
+    setAuthBusy('verify');
+    try {
+      await reload(target);
+      if (!target.emailVerified) {
+        setErrorMessage(
+          'Email verification is not detected yet. Open the verification link sent to your inbox, then retry.'
+        );
+        return;
+      }
+      await activateAuthenticatedUser(target);
+    } catch (err) {
+      setErrorMessage(mapFirebaseAuthError(err, window.location.hostname));
+    } finally {
+      setAuthBusy(null);
+    }
+  }, [activateAuthenticatedUser]);
 
   const enterDemoMode = useCallback((customOrgName?: string) => {
     setErrorMessage(null);
@@ -2212,9 +2517,13 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     setIntelligenceRecommendations([]);
     setIntelligenceResponses([]);
     setBillingStatus(null);
-    if (modeRef.current === 'firebase') {
-      await signOut(auth);
+    setPendingVerificationUser(null);
+    setActiveOrgId(null);
+    setErrorMessage(null);
+    if (auth.currentUser || modeRef.current === 'firebase') {
+      await signOut(auth).catch(() => {});
     }
+    setUser(null);
     setWorkspace(null);
     setMode('unauthenticated');
   }, []);
@@ -3157,101 +3466,164 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
   const decideApproval = useCallback(
     async (approvalId: string, decision: 'approved' | 'rejected', note: string) => {
       if (!workspace) return;
+      if (approvalsInFlightRef.current.has(approvalId)) return;
+
       const orgId = workspace.organization.id;
       const ownerUid = workspace.organization.ownerId;
       const item = workspace.approvals.find((a) => a.id === approvalId);
       if (!item) return;
+      if (item.status !== 'pending') {
+        refreshGatewayExecutions().catch(() => {});
+        throw new Error(`Approval already finalized (${item.status}). Queue updated.`);
+      }
 
-      const decidedByUid =
-        modeRef.current === 'demo' ? 'demo_admin_uid' : auth.currentUser?.uid || '';
-      const decidedByEmail =
-        modeRef.current === 'demo'
-          ? 'secops@northstar-demo.io'
-          : auth.currentUser?.email || 'admin@sentinel.local';
-      const eventDecision: 'allowed' | 'blocked' =
-        decision === 'approved' ? 'allowed' : 'blocked';
-      const executionOutcome: 'held' | 'denied' =
-        decision === 'approved' ? 'held' : 'denied';
+      approvalsInFlightRef.current.add(approvalId);
+      try {
+        const decidedByUid =
+          modeRef.current === 'demo' ? 'demo_admin_uid' : auth.currentUser?.uid || '';
+        const decidedByEmail =
+          modeRef.current === 'demo'
+            ? 'secops@northstar-demo.io'
+            : auth.currentUser?.email || 'admin@sentinel.local';
+        const eventDecision: 'allowed' | 'blocked' =
+          decision === 'approved' ? 'allowed' : 'blocked';
+        const executionOutcome: 'held' | 'denied' =
+          decision === 'approved' ? 'held' : 'denied';
 
-      const nowMs = Date.now();
-      const updatedApprovals = workspace.approvals.map((a) =>
-        a.id === approvalId
-          ? {
-              ...a,
+        const nowMs = Date.now();
+        const updatedApprovals = workspace.approvals.map((a) =>
+          a.id === approvalId
+            ? {
+                ...a,
+                status: decision,
+                executionOutcome,
+                decidedByUid,
+                decidedByEmail,
+                decisionNote: note,
+                updatedAtMs: nowMs,
+              }
+            : a
+        );
+
+        const headers = await getAuthHeaders();
+        const decideRes = await fetch(`/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ orgId, decision, note }),
+        });
+
+        if (!decideRes.ok && decideRes.status !== 404) {
+          const errBody = (await decideRes.json().catch(() => ({}))) as {
+            error?: string;
+            code?: string;
+            approval?: ApprovalRequestRecord;
+          };
+          if (decideRes.status === 409 && errBody.approval) {
+            const authApr = errBody.approval;
+            const derivedEventDecision: 'allowed' | 'blocked' =
+              authApr.status === 'approved' ? 'allowed' : 'blocked';
+
+            if (modeRef.current === 'demo') {
+              setWorkspace((prev) => {
+                if (!prev || prev.organization.id !== orgId) return prev;
+                const res = applySingleApprovalReconcile(prev.approvals, prev.events, authApr);
+                if (!res.changed) return prev;
+                return { ...prev, approvals: res.approvals, events: res.events };
+              });
+            } else {
+              setWorkspace((prev) => {
+                if (!prev || prev.organization.id !== orgId) return prev;
+                const res = applySingleApprovalReconcile(prev.approvals, prev.events, authApr);
+                if (!res.changed) return prev;
+                return { ...prev, approvals: res.approvals, events: res.events };
+              });
+              try {
+                await updateDoc(doc(db, 'organizations', orgId, 'approvals', approvalId), {
+                  status: authApr.status,
+                  executionOutcome: authApr.executionOutcome,
+                  decidedByUid: authApr.decidedByUid || '',
+                  decidedByEmail: authApr.decidedByEmail || '',
+                  decisionNote: authApr.decisionNote || '',
+                  ...(authApr.executionReceipt ? { executionReceipt: authApr.executionReceipt } : {}),
+                  updatedAt: serverTimestamp(),
+                });
+                await updateDoc(doc(db, 'organizations', orgId, 'events', item.eventId), {
+                  decision: derivedEventDecision,
+                }).catch(() => {});
+              } catch (error) {
+                handleFirestoreError(
+                  error,
+                  OperationType.UPDATE,
+                  `organizations/${orgId}/approvals/${approvalId}`
+                );
+              }
+            }
+            refreshGatewayExecutions().catch(() => {});
+            throw new Error(
+              errBody.error
+                ? `${errBody.error} Queue synchronized with gateway state.`
+                : `Approval already finalized (${authApr.status}). Queue synchronized.`
+            );
+          }
+          throw new Error(errBody.error || `Approval decision rejected by gateway (${decideRes.status}).`);
+        }
+
+        if (modeRef.current === 'demo') {
+          setWorkspace((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  approvals: updatedApprovals,
+                  events: prev.events.map((e) =>
+                    e.id === item.eventId ? { ...e, decision: eventDecision } : e
+                  ),
+                }
+              : prev
+          );
+        } else {
+          try {
+            await updateDoc(doc(db, 'organizations', orgId, 'approvals', approvalId), {
               status: decision,
               executionOutcome,
               decidedByUid,
               decidedByEmail,
               decisionNote: note,
-              updatedAtMs: nowMs,
-            }
-          : a
-      );
-
-      const headers = await getAuthHeaders();
-      const decideRes = await fetch(`/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ orgId, decision, note }),
-      });
-      if (!decideRes.ok && decideRes.status !== 404) {
-        const errBody = (await decideRes.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errBody.error || `Approval decision rejected by gateway (${decideRes.status}).`);
-      }
-
-      if (modeRef.current === 'demo') {
-        setWorkspace((prev) =>
-          prev
-            ? {
-                ...prev,
-                approvals: updatedApprovals,
-                events: prev.events.map((e) =>
-                  e.id === item.eventId ? { ...e, decision: eventDecision } : e
-                ),
-              }
-            : prev
-        );
-      } else {
-        try {
-          await updateDoc(doc(db, 'organizations', orgId, 'approvals', approvalId), {
-            status: decision,
-            executionOutcome,
-            decidedByUid,
-            decidedByEmail,
-            decisionNote: note,
-            updatedAt: serverTimestamp(),
-          });
-          await updateDoc(doc(db, 'organizations', orgId, 'events', item.eventId), {
-            decision: eventDecision,
-          });
-        } catch (error) {
-          handleFirestoreError(
-            error,
-            OperationType.UPDATE,
-            `organizations/${orgId}/approvals/${approvalId}`
-          );
+              updatedAt: serverTimestamp(),
+            });
+            await updateDoc(doc(db, 'organizations', orgId, 'events', item.eventId), {
+              decision: eventDecision,
+            });
+          } catch (error) {
+            handleFirestoreError(
+              error,
+              OperationType.UPDATE,
+              `organizations/${orgId}/approvals/${approvalId}`
+            );
+          }
         }
+
+        await syncGateway(
+          workspace.organization,
+          workspace.members,
+          workspace.agents,
+          workspace.policies,
+          updatedApprovals,
+          modelPricing
+        );
+
+        await appendAudit(
+          orgId,
+          ownerUid,
+          decision === 'approved' ? 'APPROVAL_GRANTED' : 'APPROVAL_REJECTED',
+          'approval',
+          approvalId,
+          `${decision === 'approved' ? 'Approved' : 'Rejected'} ${item.toolName} on ${item.targetResource} for ${item.agentName}. Note: ${note || 'None'}`,
+          decision === 'approved' ? 'MEDIUM' : 'HIGH'
+        );
+        refreshGatewayExecutions().catch(() => {});
+      } finally {
+        approvalsInFlightRef.current.delete(approvalId);
       }
-
-      await syncGateway(
-        workspace.organization,
-        workspace.members,
-        workspace.agents,
-        workspace.policies,
-        updatedApprovals,
-        modelPricing
-      );
-
-      await appendAudit(
-        orgId,
-        ownerUid,
-        decision === 'approved' ? 'APPROVAL_GRANTED' : 'APPROVAL_REJECTED',
-        'approval',
-        approvalId,
-        `${decision === 'approved' ? 'Approved' : 'Rejected'} ${item.toolName} on ${item.targetResource} for ${item.agentName}. Note: ${note || 'None'}`,
-        decision === 'approved' ? 'MEDIUM' : 'HIGH'
-      );
-      refreshGatewayExecutions().catch(() => {});
     },
     [workspace, modelPricing, syncGateway, appendAudit, getAuthHeaders, refreshGatewayExecutions]
   );
@@ -4162,6 +4534,8 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
 
   const value: SentinelContextValue = {
     mode,
+    authBusy,
+    pendingVerificationUser,
     serverDemoAuthEnabled,
     user,
     userRole,
@@ -4188,6 +4562,10 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     clearLastIssuedKey: () => setLastIssuedKey(null),
     clearError: () => setErrorMessage(null),
     signInWithGoogle,
+    signInWithEmail,
+    signUpWithEmail,
+    resendVerificationEmail,
+    refreshVerificationStatus,
     enterDemoMode,
     resetDemoMode,
     logout,

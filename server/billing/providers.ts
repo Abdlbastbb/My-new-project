@@ -4,6 +4,7 @@ import {
   DEFAULT_ANNUAL_DISCOUNT_PCT,
   DEFAULT_TRIAL_DAYS,
   computePlanPricing,
+  normalizeCurrencyCode,
   type BillingCadence,
   type PaymentMethodType,
   type PaymentProviderId,
@@ -467,8 +468,7 @@ export class PaddleProviderAdapter implements PaymentProviderAdapter {
         typeof data.details?.totals?.total === 'string'
           ? Number(data.details.totals.total) || undefined
           : undefined,
-      currency:
-        typeof data.currency_code === 'string' ? data.currency_code.toUpperCase() : 'USD',
+      currency: normalizeCurrencyCode(data.currency_code, 'USD'),
       currentPeriodStartMs: data.current_billing_period?.starts_at
         ? parseEpochMs(data.current_billing_period.starts_at, nowMs)
         : undefined,
@@ -753,7 +753,7 @@ export class StripeProviderAdapter implements PaymentProviderAdapter {
               : undefined,
       refundedAmountCents:
         typeof obj.amount_refunded === 'number' ? obj.amount_refunded : undefined,
-      currency: typeof obj.currency === 'string' ? obj.currency.toUpperCase() : 'USD',
+      currency: normalizeCurrencyCode(obj.currency, 'USD'),
       currentPeriodStartMs: obj.current_period_start
         ? parseEpochMs(obj.current_period_start, nowMs)
         : undefined,
@@ -1111,7 +1111,7 @@ export class MockSandboxProviderAdapter implements PaymentProviderAdapter {
       providerInvoiceId: evt.providerInvoiceId,
       amountCents: evt.amountCents,
       refundedAmountCents: evt.refundedAmountCents,
-      currency: evt.currency || 'USD',
+      currency: normalizeCurrencyCode(evt.currency, 'USD'),
       trialEndsAtMs: evt.trialEndsAtMs,
       currentPeriodStartMs: evt.currentPeriodStartMs,
       currentPeriodEndMs: evt.currentPeriodEndMs,
@@ -1170,7 +1170,7 @@ export function getBillingConfigFromEnv(): {
       ? 'payment_method_required'
       : 'no_payment_method';
 
-  const currency = (process.env.BILLING_DEFAULT_CURRENCY || 'USD').trim().toUpperCase().slice(0, 8);
+  const currency = normalizeCurrencyCode(process.env.BILLING_DEFAULT_CURRENCY, 'USD');
 
   return {
     providerId,

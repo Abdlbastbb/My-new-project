@@ -1,14 +1,14 @@
-import { useState } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import {
   Activity,
   ArrowRight,
   Check,
   FileSearch,
   KeyRound,
+  Loader2,
   Lock,
-  Moon,
+  MailCheck,
   ShieldAlert,
-  Sun,
   Terminal,
 } from 'lucide-react';
 import { SAAS_PLANS } from '../lib/sentinelEngine';
@@ -22,21 +22,67 @@ import {
 } from './SentinelPrimitives';
 
 type PublicSection = 'overview' | 'features' | 'security' | 'pricing' | 'docs' | 'trust';
+type AuthTab = 'signin' | 'signup';
 
-export function AuthGate({
-  theme = 'dark',
-  onToggleTheme,
-}: {
-  theme?: 'dark' | 'light';
-  onToggleTheme?: () => void;
-}) {
-  const { signInWithGoogle, enterDemoMode, errorMessage, clearError } = useSentinel();
+export function AuthGate({ initialAuthMode = 'signin' }: { initialAuthMode?: AuthTab }) {
+  const {
+    authBusy,
+    pendingVerificationUser,
+    signInWithGoogle,
+    signInWithEmail,
+    signUpWithEmail,
+    resendVerificationEmail,
+    refreshVerificationStatus,
+    logout,
+    enterDemoMode,
+    errorMessage,
+    clearError,
+  } = useSentinel();
+
   const [activeSection, setActiveSection] = useState<PublicSection>('overview');
+  const [authTab, setAuthTab] = useState<AuthTab>(initialAuthMode);
   const [workspaceName, setWorkspaceName] = useState('Northstar AI Operations');
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [verificationSentNote, setVerificationSentNote] = useState<string | null>(null);
+  const authPanelRef = useRef<HTMLDivElement | null>(null);
+
+  const isBusy = authBusy !== null;
+
+  const focusAuthCard = (tab: AuthTab) => {
+    setActiveSection('overview');
+    setAuthTab(tab);
+    clearError();
+    setTimeout(() => {
+      authPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 30);
+  };
+
+  const handleEmailAuthSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setVerificationSentNote(null);
+    if (authTab === 'signin') {
+      await signInWithEmail(email, password);
+    } else {
+      await signUpWithEmail({
+        email,
+        password,
+        displayName: fullName,
+        workspaceName,
+      });
+    }
+  };
+
+  const handleResendVerification = async () => {
+    setVerificationSentNote(null);
+    await resendVerificationEmail();
+    setVerificationSentNote('A fresh verification email was sent. Check your inbox and spam folder.');
+  };
 
   return (
     <div className="min-h-screen bg-[var(--snt-bg-canvas)] text-[var(--snt-text-primary)] flex flex-col justify-between">
-      {/* 3-Zone Top Bar */}
+      {/* Top Navigation Bar */}
       <header className="h-14 border-b border-[var(--snt-border)] px-4 lg:px-10 flex items-center justify-between gap-4 bg-[var(--snt-bg-canvas)] sticky top-0 z-30">
         <div className="flex items-center gap-7 min-w-0">
           <button
@@ -78,20 +124,9 @@ export function AuthGate({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          {onToggleTheme && (
-            <button
-              type="button"
-              onClick={onToggleTheme}
-              aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-              title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-              className="p-2 text-[var(--snt-text-secondary)] hover:text-[var(--snt-text-primary)] bg-[var(--snt-bg-surface)] border border-[var(--snt-border)] hover:border-[var(--snt-border-strong)] rounded-sm transition-colors cursor-pointer"
-            >
-              {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-            </button>
-          )}
           <button
             type="button"
-            onClick={signInWithGoogle}
+            onClick={() => focusAuthCard('signin')}
             className={`hidden sm:inline-flex ${SNT_BTN_SECONDARY}`}
           >
             Sign In
@@ -193,63 +228,301 @@ export function AuthGate({
               </div>
 
               {/* Access & Onboarding Panel */}
-              <div className="lg:col-span-5 bg-[var(--snt-bg-surface)] border border-[var(--snt-border-strong)] rounded-md p-6 lg:p-7 flex flex-col justify-between space-y-5">
-                <div className="space-y-1.5">
-                  <h2 className="font-display text-lg font-semibold text-[var(--snt-text-primary)]">
-                    Access Control Plane
-                  </h2>
-                  <p className="text-xs text-[var(--snt-text-secondary)] leading-relaxed">
-                    Sign in with Google for persistent Firestore multi-tenant isolation, or launch an isolated local sandbox workspace immediately.
-                  </p>
-                </div>
+              <div
+                ref={authPanelRef}
+                className="lg:col-span-5 bg-[var(--snt-bg-surface)] border border-[var(--snt-border-strong)] rounded-md p-6 lg:p-7 flex flex-col justify-between space-y-5"
+              >
+                {pendingVerificationUser ? (
+                  <div className="space-y-4">
+                    <div className="flex items-center gap-2.5">
+                      <MailCheck className="w-5 h-5 text-[var(--snt-warn-text)] shrink-0" />
+                      <div>
+                        <h2 className="font-display text-lg font-semibold text-[var(--snt-text-primary)]">
+                          Verify Your Email Address
+                        </h2>
+                        <p className="text-xs text-[var(--snt-text-secondary)]">
+                          Tenant rules require verified email ownership before workspace initialization.
+                        </p>
+                      </div>
+                    </div>
 
-                {errorMessage && (
-                  <InlineNotice tone="error" onDismiss={clearError}>
-                    {errorMessage}
-                  </InlineNotice>
+                    <div className="bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-md p-3.5 text-xs space-y-1">
+                      <span className="text-[var(--snt-text-muted)] block">Pending Principal</span>
+                      <span className="font-mono text-[var(--snt-text-primary)] break-all">
+                        {pendingVerificationUser.email}
+                      </span>
+                    </div>
+
+                    {errorMessage && (
+                      <InlineNotice tone="error" onDismiss={clearError}>
+                        {errorMessage}
+                      </InlineNotice>
+                    )}
+
+                    {verificationSentNote && (
+                      <InlineNotice tone="success" onDismiss={() => setVerificationSentNote(null)}>
+                        {verificationSentNote}
+                      </InlineNotice>
+                    )}
+
+                    <div className="space-y-2.5">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={refreshVerificationStatus}
+                        className={`w-full py-2.5 text-sm ${SNT_BTN_PRIMARY}`}
+                      >
+                        {authBusy === 'verify' ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Check className="w-4 h-4" />
+                        )}
+                        <span>I Verified My Email — Continue</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={handleResendVerification}
+                        className={`w-full py-2 text-xs ${SNT_BTN_SECONDARY}`}
+                      >
+                        Resend Verification Email
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={logout}
+                        className="w-full py-1.5 text-xs text-[var(--snt-text-muted)] hover:text-[var(--snt-text-primary)] transition-colors cursor-pointer"
+                      >
+                        Sign out and use another account
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h2 className="font-display text-lg font-semibold text-[var(--snt-text-primary)]">
+                          Access Control Plane
+                        </h2>
+                        <div
+                          role="tablist"
+                          aria-label="Authentication mode"
+                          className="inline-flex border border-[var(--snt-border)] rounded-sm bg-[var(--snt-bg-inset)] p-0.5"
+                        >
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={authTab === 'signin'}
+                            onClick={() => {
+                              setAuthTab('signin');
+                              clearError();
+                            }}
+                            className={`px-2.5 py-1 text-[11px] font-medium rounded-xs transition-colors cursor-pointer ${
+                              authTab === 'signin'
+                                ? 'bg-[var(--snt-bg-elevated)] text-[var(--snt-text-primary)]'
+                                : 'text-[var(--snt-text-muted)] hover:text-[var(--snt-text-primary)]'
+                            }`}
+                          >
+                            Sign In
+                          </button>
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={authTab === 'signup'}
+                            onClick={() => {
+                              setAuthTab('signup');
+                              clearError();
+                            }}
+                            className={`px-2.5 py-1 text-[11px] font-medium rounded-xs transition-colors cursor-pointer ${
+                              authTab === 'signup'
+                                ? 'bg-[var(--snt-bg-elevated)] text-[var(--snt-text-primary)]'
+                                : 'text-[var(--snt-text-muted)] hover:text-[var(--snt-text-primary)]'
+                            }`}
+                          >
+                            Create Account
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-xs text-[var(--snt-text-secondary)] leading-relaxed">
+                        {authTab === 'signin'
+                          ? 'Authenticate with Google or work credentials to enter your tenant control plane.'
+                          : 'Provision a new isolated SENTINEL tenant workspace with Firestore security isolation.'}
+                      </p>
+                    </div>
+
+                    {errorMessage && (
+                      <InlineNotice tone="error" onDismiss={clearError}>
+                        {errorMessage}
+                      </InlineNotice>
+                    )}
+
+                    <div className="space-y-3">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          signInWithGoogle(authTab === 'signup' ? workspaceName : undefined)
+                        }
+                        className={`w-full py-2.5 text-sm ${SNT_BTN_PRIMARY}`}
+                      >
+                        {authBusy === 'google' ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span>Connecting Google Account...</span>
+                          </>
+                        ) : (
+                          <>
+                            <span>
+                              {authTab === 'signup' ? 'Continue with Google' : 'Sign in with Google'}
+                            </span>
+                            <ArrowRight className="w-4 h-4" />
+                          </>
+                        )}
+                      </button>
+
+                      <div className="relative py-1 flex items-center">
+                        <div className="flex-grow border-t border-[var(--snt-border)]" />
+                        <span className="px-3 text-[11px] text-[var(--snt-text-muted)]">
+                          or with email credentials
+                        </span>
+                        <div className="flex-grow border-t border-[var(--snt-border)]" />
+                      </div>
+
+                      <form onSubmit={handleEmailAuthSubmit} className="space-y-2.5 text-xs">
+                        {authTab === 'signup' && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div>
+                              <label
+                                htmlFor="auth-full-name"
+                                className="block text-[11px] text-[var(--snt-text-secondary)] mb-1"
+                              >
+                                Full Name
+                              </label>
+                              <input
+                                id="auth-full-name"
+                                type="text"
+                                required
+                                autoComplete="name"
+                                placeholder="Alex Mercer"
+                                value={fullName}
+                                onChange={(e) => setFullName(e.target.value)}
+                                className={SNT_INPUT_CLASS}
+                              />
+                            </div>
+                            <div>
+                              <label
+                                htmlFor="auth-org-name"
+                                className="block text-[11px] text-[var(--snt-text-secondary)] mb-1"
+                              >
+                                Workspace Name
+                              </label>
+                              <input
+                                id="auth-org-name"
+                                type="text"
+                                required
+                                placeholder="Acme Security Ops"
+                                value={workspaceName}
+                                onChange={(e) => setWorkspaceName(e.target.value)}
+                                className={SNT_INPUT_CLASS}
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        <div>
+                          <label
+                            htmlFor="auth-email"
+                            className="block text-[11px] text-[var(--snt-text-secondary)] mb-1"
+                          >
+                            Work Email
+                          </label>
+                          <input
+                            id="auth-email"
+                            type="email"
+                            required
+                            autoComplete="email"
+                            placeholder="operator@company.com"
+                            value={email}
+                            onChange={(e) => setEmail(e.target.value)}
+                            className={SNT_INPUT_CLASS}
+                          />
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="auth-password"
+                            className="block text-[11px] text-[var(--snt-text-secondary)] mb-1"
+                          >
+                            Password
+                          </label>
+                          <input
+                            id="auth-password"
+                            type="password"
+                            required
+                            minLength={6}
+                            autoComplete={authTab === 'signin' ? 'current-password' : 'new-password'}
+                            placeholder="Minimum 6 characters"
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            className={SNT_INPUT_CLASS}
+                          />
+                        </div>
+
+                        <button
+                          type="submit"
+                          disabled={isBusy}
+                          className={`w-full py-2 text-xs ${SNT_BTN_SECONDARY}`}
+                        >
+                          {(authBusy === 'email' || authBusy === 'register') && (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          )}
+                          <span>
+                            {authTab === 'signin'
+                              ? authBusy === 'email'
+                                ? 'Signing In...'
+                                : 'Sign In with Email'
+                              : authBusy === 'register'
+                                ? 'Provisioning Account...'
+                                : 'Create Account & Workspace'}
+                          </span>
+                        </button>
+                      </form>
+
+                      <div className="border-t border-[var(--snt-border)] pt-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <label
+                            htmlFor="onboarding-org"
+                            className="text-[var(--snt-text-muted)]"
+                          >
+                            Local Evaluation Sandbox
+                          </label>
+                          <span className="font-mono text-[var(--snt-text-muted)]">No login required</span>
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            id="onboarding-org"
+                            type="text"
+                            aria-label="Sandbox Organization Name"
+                            value={workspaceName}
+                            onChange={(e) => setWorkspaceName(e.target.value)}
+                            className={SNT_INPUT_CLASS}
+                          />
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => enterDemoMode(workspaceName)}
+                            className={`${SNT_BTN_SECONDARY} shrink-0`}
+                          >
+                            <Terminal className="w-3.5 h-3.5" />
+                            <span>Enter Sandbox</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </>
                 )}
-
-                <div className="space-y-3">
-                  <button
-                    type="button"
-                    onClick={signInWithGoogle}
-                    className={`w-full py-2.5 text-sm ${SNT_BTN_PRIMARY}`}
-                  >
-                    <span>Sign in with Google</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-
-                  <div className="relative py-1 flex items-center">
-                    <div className="flex-grow border-t border-[var(--snt-border)]" />
-                    <span className="px-3 text-xs text-[var(--snt-text-muted)]">or evaluate locally</span>
-                    <div className="flex-grow border-t border-[var(--snt-border)]" />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="onboarding-org"
-                      className="block text-xs text-[var(--snt-text-secondary)]"
-                    >
-                      Sandbox Organization Name
-                    </label>
-                    <input
-                      id="onboarding-org"
-                      type="text"
-                      value={workspaceName}
-                      onChange={(e) => setWorkspaceName(e.target.value)}
-                      className={SNT_INPUT_CLASS}
-                    />
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => enterDemoMode(workspaceName)}
-                    className={`w-full py-2.5 text-sm ${SNT_BTN_SECONDARY}`}
-                  >
-                    <Terminal className="w-4 h-4" />
-                    <span>Enter Demo Sandbox</span>
-                  </button>
-                </div>
 
                 <p className="text-[11px] text-[var(--snt-text-muted)] leading-relaxed border-t border-[var(--snt-border)] pt-3">
                   Demo Sandbox runs against live Express PDP/PEP execution gates, Ed25519 capability signing, replay protection, and audit chain verification.
@@ -518,6 +791,7 @@ Body:
 }`}</pre>
           </section>
         )}
+
         {/* Trust, Legal & Disclosure */}
         {activeSection === 'trust' && (
           <section className="space-y-6">

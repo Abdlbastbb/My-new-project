@@ -78,6 +78,21 @@ export function ApprovalsView({
       if (decision === 'rejected' && pauseOnReject && agentId) {
         await setAgentStatus(agentId, 'PAUSED', `Auto-paused after rejected request ${id}`);
       }
+      setLastExecBanner({
+        ok: true,
+        message:
+          decision === 'approved'
+            ? 'Operation approved and queued in Ready to Execute Gate.'
+            : 'Operation rejected and recorded in audit trail.',
+      });
+    } catch (err) {
+      setLastExecBanner({
+        ok: false,
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Unable to apply approval decision.',
+      });
     } finally {
       setBusyId(null);
     }
@@ -109,7 +124,14 @@ export function ApprovalsView({
         actions={
           <button
             type="button"
-            onClick={() => expireApprovalsNow()}
+            onClick={() => {
+              expireApprovalsNow().catch((err) => {
+                setLastExecBanner({
+                  ok: false,
+                  message: err instanceof Error ? err.message : 'Failed to expire stale approvals.',
+                });
+              });
+            }}
             className={SNT_BTN_SECONDARY}
           >
             <Clock className="w-3.5 h-3.5" />
