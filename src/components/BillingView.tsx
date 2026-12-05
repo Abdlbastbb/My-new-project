@@ -4,50 +4,57 @@ import {
   Calendar,
   CheckCircle2,
   CreditCard,
+  Download,
   ExternalLink,
   FileText,
+  Globe,
   RefreshCw,
   ShieldCheck,
+  X,
 } from 'lucide-react';
 import {
   BILLING_PLANS,
-  DEFAULT_ANNUAL_DISCOUNT_PCT,
   computePlanPricing,
   formatCentsAmount,
   getBillingPlanSpec,
+  isCadenceSupportedForPlan,
   isPlanDowngrade,
   isPlanUpgrade,
   normalizeCurrencyCode,
   normalizePaymentMethodLabel,
+  resolvePlanCadence,
   type BillingCadence,
   type BillingCheckoutSessionRecord,
   type BillingInvoiceRecord,
+  type BillingTaxPreview,
+  type PaddlePriceMappingEntry,
+  type PaddleReadinessState,
   type SubscriptionStatus,
 } from '../lib/billingDomain';
 import type { NavSectionId } from '../lib/navigation';
+import { openPaddleOverlayCheckout } from '../lib/paddleClient';
 import type { SaasPlanId } from '../lib/sentinelEngine';
 import { useSentinel } from '../lib/sentinelStore';
-import {
-  ConfirmActionDialog,
-  CopyableCode,
-  DetailDrawer,
-  EmptyState,
-  FilterButtonGroup,
-  InlineNotice,
-  MetricTile,
-  PageHeader,
-  PermissionDeniedNotice,
-  SNT_BTN_CRITICAL,
-  SNT_BTN_PRIMARY,
-  SNT_BTN_SECONDARY,
-  SNT_BTN_WARNING,
-  SNT_INPUT_CLASS,
-  SegmentedTabs,
-  SurfacePanel,
-} from './SentinelPrimitives';
 import { formatRelativeTime } from './StatusText';
 
 type BillingViewTab = 'overview' | 'invoices' | 'events';
+
+const COUNTRY_OPTIONS: Array<{ code: string; label: string }> = [
+  { code: 'US', label: 'United States (USD)' },
+  { code: 'GB', label: 'United Kingdom' },
+  { code: 'DE', label: 'Germany (EU)' },
+  { code: 'FR', label: 'France (EU)' },
+  { code: 'CA', label: 'Canada' },
+  { code: 'AU', label: 'Australia' },
+  { code: 'JP', label: 'Japan' },
+];
+
+const BTN_PRIMARY =
+  'inline-flex items-center justify-center gap-2 px-4 py-2 rounded-md text-xs font-medium bg-neutral-950 text-white hover:bg-neutral-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap';
+const BTN_SECONDARY =
+  'inline-flex items-center justify-center gap-2 px-4 py-2 rounded-md text-xs font-medium bg-white text-neutral-900 border border-neutral-300 hover:bg-neutral-50 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap';
+const BTN_CRITICAL =
+  'inline-flex items-center justify-center gap-2 px-4 py-2 rounded-md text-xs font-medium bg-red-600 text-white hover:bg-red-700 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap';
 
 function resolveInitialBillingTab(
   section: 'billing-overview' | 'billing-invoices',
@@ -74,12 +81,12 @@ function formatDate(ms: number | null | undefined): string {
 
 function SubscriptionStatusText({ status }: { status: SubscriptionStatus }) {
   const styles: Record<SubscriptionStatus, { label: string; cls: string }> = {
-    none: { label: 'No Active Subscription', cls: 'text-[var(--snt-text-secondary)]' },
-    trialing: { label: '7-Day Free Trial', cls: 'text-[var(--snt-text-primary)]' },
-    active: { label: 'Active', cls: 'text-[var(--snt-ok-text)]' },
-    past_due: { label: 'Past Due', cls: 'text-[var(--snt-warn-text)]' },
-    canceled: { label: 'Canceled', cls: 'text-[var(--snt-crit-text)]' },
-    expired: { label: 'Trial Expired', cls: 'text-[var(--snt-crit-text)]' },
+    none: { label: 'No Active Subscription', cls: 'text-neutral-700' },
+    trialing: { label: '7-Day Company Trial', cls: 'text-neutral-950' },
+    active: { label: 'Active', cls: 'text-emerald-700' },
+    past_due: { label: 'Past Due', cls: 'text-amber-700' },
+    canceled: { label: 'Canceled', cls: 'text-red-700' },
+    expired: { label: 'Trial Expired', cls: 'text-red-700' },
   };
   const meta = styles[status] ?? styles.none;
   return <span className={`font-mono font-semibold ${meta.cls}`}>{meta.label}</span>;
@@ -88,13 +95,29 @@ function SubscriptionStatusText({ status }: { status: SubscriptionStatus }) {
 function InvoiceStatusText({ status }: { status: BillingInvoiceRecord['status'] }) {
   switch (status) {
     case 'paid':
-      return <span className="font-mono text-[var(--snt-ok-text)]">Paid</span>;
+      return <span className="font-mono font-medium text-emerald-700">Paid</span>;
     case 'refunded':
-      return <span className="font-mono text-[var(--snt-text-primary)]">Refunded</span>;
+      return <span className="font-mono font-medium text-neutral-700">Refunded</span>;
     case 'failed':
-      return <span className="font-mono text-[var(--snt-crit-text)]">Failed</span>;
+      return <span className="font-mono font-medium text-red-700">Failed</span>;
     case 'open':
-      return <span className="font-mono text-[var(--snt-warn-text)]">Open</span>;
+      return <span className="font-mono font-medium text-amber-700">Open</span>;
+  }
+}
+
+function ReadinessToneClass(state: PaddleReadinessState | undefined): string {
+  switch (state) {
+    case 'live_checkout_enabled':
+    case 'sandbox_tested':
+      return 'text-emerald-700 border-emerald-200 bg-emerald-50';
+    case 'live_account_approved':
+    case 'sandbox_configured':
+      return 'text-neutral-900 border-neutral-300 bg-neutral-100';
+    case 'live_account_awaiting_approval':
+    case 'live_credentials_missing':
+    case 'not_configured':
+    default:
+      return 'text-amber-800 border-amber-200 bg-amber-50';
   }
 }
 
@@ -108,6 +131,7 @@ export function BillingView({
   onNavigate?: (target: NavSectionId, subTab?: string) => void;
 }) {
   const {
+    user,
     userRole,
     workspace,
     billingCatalog,
@@ -121,12 +145,18 @@ export function BillingView({
     openBillingPortal,
     cancelCheckoutSession,
     simulateSandboxBilling,
+    previewBillingPrice,
+    verifyPaddleCatalog,
+    fetchInvoicePdfUrl,
   } = useSentinel();
 
   const [tab, setTab] = useState<BillingViewTab>(() =>
     resolveInitialBillingTab(section, initialTab)
   );
   const [cadence, setCadence] = useState<BillingCadence>('monthly');
+  const [countryCode, setCountryCode] = useState<string>('US');
+  const [planPreviews, setPlanPreviews] = useState<Record<string, BillingTaxPreview>>({});
+  const [verifiedMappings, setVerifiedMappings] = useState<PaddlePriceMappingEntry[] | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
     tone: 'success' | 'info' | 'error';
@@ -138,8 +168,8 @@ export function BillingView({
     cadence: BillingCadence;
     startWithTrial: boolean;
   } | null>(null);
-
-  const [enterpriseDrawerOpen, setEnterpriseDrawerOpen] = useState(false);
+  const [draftPreview, setDraftPreview] = useState<BillingTaxPreview | null>(null);
+  const [draftPreviewLoading, setDraftPreviewLoading] = useState(false);
 
   const [cancelDrawerOpen, setCancelDrawerOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
@@ -152,6 +182,8 @@ export function BillingView({
     portalUrl: string;
     provider: string;
   } | null>(null);
+
+  const [invoicePdfUrls, setInvoicePdfUrls] = useState<Record<string, string>>({});
 
   useEffect(() => {
     setTab(resolveInitialBillingTab(section, initialTab));
@@ -203,13 +235,9 @@ export function BillingView({
 
   const capabilities = billingStatus?.capabilities ?? billingCatalog?.capabilities;
   const sub = billingStatus?.subscription;
-  const annualDiscountPct =
-    billingCatalog?.annualDiscountPct ??
-    capabilities?.annualDiscountPct ??
-    DEFAULT_ANNUAL_DISCOUNT_PCT;
-  const trialDays = billingCatalog?.trialDays ?? capabilities?.trialDays ?? 7;
   const currency = normalizeCurrencyCode(billingCatalog?.currency, 'USD');
   const isAdmin = userRole === 'admin';
+  const companyTrialDays = capabilities?.companyTrialDays ?? 7;
 
   const currentPlanSpec = useMemo(
     () => getBillingPlanSpec(sub?.planId ?? workspace?.organization.plan ?? 'STARTER'),
@@ -221,6 +249,83 @@ export function BillingView({
       setCadence(sub.cadence);
     }
   }, [sub?.cadence]);
+
+  // Fetch localized price previews for displayed commercial plans
+  useEffect(() => {
+    let active = true;
+    const targets: Array<{ planId: SaasPlanId; cadence: BillingCadence }> = [
+      { planId: 'STARTER', cadence: 'monthly' },
+      { planId: 'PROFESSIONAL', cadence: isCadenceSupportedForPlan('PROFESSIONAL', cadence) ? cadence : 'monthly' },
+      { planId: 'COMPANY', cadence: 'annual' },
+    ];
+    Promise.all(
+      targets.map(async (item) => {
+        try {
+          const preview = await previewBillingPrice({
+            planId: item.planId,
+            cadence: item.cadence,
+            countryCode: countryCode || null,
+          });
+          return [`${item.planId}:${item.cadence}`, preview] as const;
+        } catch {
+          return null;
+        }
+      })
+    ).then((entries) => {
+      if (!active) return;
+      const next: Record<string, BillingTaxPreview> = {};
+      for (const entry of entries) {
+        if (entry) next[entry[0]] = entry[1];
+      }
+      setPlanPreviews(next);
+    });
+    return () => {
+      active = false;
+    };
+  }, [cadence, countryCode, capabilities?.configured, previewBillingPrice]);
+
+  // Fetch authoritative pre-checkout preview when drawer opens
+  useEffect(() => {
+    if (!checkoutDraft) {
+      setDraftPreview(null);
+      return;
+    }
+    let active = true;
+    setDraftPreviewLoading(true);
+    previewBillingPrice({
+      planId: checkoutDraft.planId,
+      cadence: checkoutDraft.cadence,
+      countryCode: countryCode || null,
+    })
+      .then((res) => {
+        if (active) setDraftPreview(res);
+      })
+      .catch(() => {
+        if (active) setDraftPreview(null);
+      })
+      .finally(() => {
+        if (active) setDraftPreviewLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [checkoutDraft, countryCode, previewBillingPrice]);
+
+  // Close open dialogs on Escape
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (confirmImmediateCancel && busyAction !== 'cancel_sub') {
+        setConfirmImmediateCancel(false);
+      } else if (cancelDrawerOpen && busyAction !== 'cancel_sub') {
+        setCancelDrawerOpen(false);
+      } else if (checkoutDraft && busyAction !== 'launch_checkout') {
+        setCheckoutDraft(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [checkoutDraft, cancelDrawerOpen, confirmImmediateCancel, busyAction]);
 
   if (!workspace) return null;
 
@@ -237,20 +342,44 @@ export function BillingView({
   const entitlements = billingStatus?.entitlements;
   const trialInfo = billingStatus?.trial;
   const trialEligibility = billingStatus?.trialEligibility;
+  const customerEmail =
+    user?.email ?? workspace.members.find((m) => m.role === 'admin')?.email ?? null;
+  const priceMappings = verifiedMappings ?? capabilities?.commercial.priceMappings ?? [];
 
-  const handleStartNoCardTrial = async (planId: SaasPlanId) => {
-    setBusyAction(`trial_${planId}`);
+  const handleStartCompanyTrial = async () => {
+    setBusyAction('trial_COMPANY');
     setFeedback(null);
     try {
-      const updated = await startBillingTrial(planId, cadence);
+      const updated = await startBillingTrial('COMPANY', 'annual');
       setFeedback({
         tone: 'success',
-        message: `${trialDays}-day free trial activated on ${getBillingPlanSpec(planId).name} (${updated.trial.countdownLabel}).`,
+        message: `${companyTrialDays}-day Company trial activated (${updated.trial.countdownLabel}).`,
       });
     } catch (err) {
       setFeedback({
         tone: 'error',
-        message: err instanceof Error ? err.message : 'Unable to start trial.',
+        message: err instanceof Error ? err.message : 'Unable to start Company trial.',
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleVerifyPaddleCatalog = async () => {
+    setBusyAction('verify_catalog');
+    setFeedback(null);
+    try {
+      const res = await verifyPaddleCatalog();
+      setVerifiedMappings(res.priceMappings);
+      const verifiedCount = res.priceMappings.filter((m) => m.verifiedWithPaddle).length;
+      setFeedback({
+        tone: verifiedCount === res.priceMappings.length ? 'success' : 'info',
+        message: `Verified ${verifiedCount} of ${res.priceMappings.length} price IDs against Paddle Catalog API (${res.capabilities.readinessLabel}).`,
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        message: err instanceof Error ? err.message : 'Paddle catalog verification failed.',
       });
     } finally {
       setBusyAction(null);
@@ -264,22 +393,66 @@ export function BillingView({
     try {
       const session = await createBillingCheckout(checkoutDraft);
       setCheckoutDraft(null);
+
       if (session.isSandboxCheckout) {
         setSandboxSession(session);
         setFeedback({
           tone: 'info',
-          message: `Initialized sandbox checkout session ${session.id}. Complete or cancel below; entitlements unlock only after signed webhook delivery.`,
+          message: `Initialized development sandbox session ${session.id}. Complete payment below via signed webhook.`,
         });
         requestAnimationFrame(() => {
           sandboxPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         });
-      } else if (session.checkoutUrl) {
+        return;
+      }
+
+      if (
+        capabilities?.supportsInlineOverlayCheckout &&
+        session.paddleTransactionId &&
+        capabilities.paddleClientToken
+      ) {
+        const opened = await openPaddleOverlayCheckout({
+          token: capabilities.paddleClientToken,
+          environment: capabilities.environment,
+          transactionId: session.paddleTransactionId,
+          customerEmail,
+          successUrl: `${window.location.origin}/?view=billing&checkout=success&session=${encodeURIComponent(session.id)}`,
+          onEvent: (event) => {
+            if (event.name === 'checkout.completed') {
+              setFeedback({
+                tone: 'info',
+                message:
+                  'Payment submitted in Paddle Checkout. Waiting for verified Paddle webhook confirmation before activating entitlements.',
+              });
+              refreshBilling().catch(() => {});
+              setTimeout(() => refreshBilling().catch(() => {}), 2500);
+              setTimeout(() => refreshBilling().catch(() => {}), 5500);
+            } else if (event.name === 'checkout.closed') {
+              refreshBilling().catch(() => {});
+            } else if (event.name === 'checkout.error') {
+              setFeedback({
+                tone: 'error',
+                message:
+                  event.detail ||
+                  'Paddle Checkout reported an error while processing payment details.',
+              });
+            }
+          },
+        });
+        if (opened) {
+          return;
+        }
+      }
+
+      if (session.checkoutUrl) {
         window.location.assign(session.checkoutUrl);
+      } else {
+        throw new Error('Paddle did not return a checkout URL or transaction ID.');
       }
     } catch (err) {
       setFeedback({
         tone: 'error',
-        message: err instanceof Error ? err.message : 'Unable to initiate checkout.',
+        message: err instanceof Error ? err.message : 'Unable to initiate Paddle Checkout.',
       });
     } finally {
       setBusyAction(null);
@@ -288,6 +461,7 @@ export function BillingView({
 
   const handlePlanChange = async (
     targetPlanId: SaasPlanId,
+    targetCadence: BillingCadence,
     effectiveAt: 'immediate' | 'period_end' = 'immediate'
   ) => {
     setBusyAction(`change_${targetPlanId}`);
@@ -295,14 +469,14 @@ export function BillingView({
     try {
       const updated = await changeBillingPlan({
         planId: targetPlanId,
-        cadence,
+        cadence: targetCadence,
         effectiveAt,
       });
       setFeedback({
         tone: 'success',
         message:
           updated.subscription.pendingPlanId && effectiveAt === 'period_end'
-            ? `Scheduled downgrade to ${getBillingPlanSpec(targetPlanId).name} at current period end (${formatDate(updated.subscription.currentPeriodEndMs)}).`
+            ? `Scheduled downgrade to ${getBillingPlanSpec(targetPlanId).name} at period end (${formatDate(updated.subscription.currentPeriodEndMs)}).`
             : `Subscription updated to ${getBillingPlanSpec(targetPlanId).name} (${updated.subscription.cadence}).`,
       });
     } catch (err) {
@@ -350,12 +524,32 @@ export function BillingView({
       setPortalSessionLink(res);
       setFeedback({
         tone: 'info',
-        message: `Generated authenticated ${res.provider} billing portal session.`,
+        message: `Generated authenticated ${res.provider} Customer Portal session.`,
       });
     } catch (err) {
       setFeedback({
         tone: 'error',
         message: err instanceof Error ? err.message : 'Customer portal unavailable.',
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleLoadInvoicePdf = async (invoiceId: string) => {
+    setBusyAction(`pdf_${invoiceId}`);
+    setFeedback(null);
+    try {
+      const res = await fetchInvoicePdfUrl(invoiceId);
+      setInvoicePdfUrls((prev) => ({ ...prev, [invoiceId]: res.url }));
+      setFeedback({
+        tone: 'success',
+        message: 'Invoice PDF download link retrieved from Paddle Billing.',
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        message: err instanceof Error ? err.message : 'Invoice PDF is not available yet.',
       });
     } finally {
       setBusyAction(null);
@@ -382,7 +576,7 @@ export function BillingView({
       }
       const messages: Record<typeof action, string> = {
         complete_checkout:
-          'Verified HMAC webhook processed: payment confirmed and subscription activated.',
+          'Verified webhook processed: payment confirmed and subscription activated.',
         fail_checkout:
           'Signed payment failure webhook processed: subscription marked past_due and invoice recorded.',
         renew: 'Signed renewal webhook processed: billing period extended and invoice generated.',
@@ -410,64 +604,119 @@ export function BillingView({
   };
 
   const checkoutDraftPricing = checkoutDraft
-    ? computePlanPricing(checkoutDraft.planId, checkoutDraft.cadence, annualDiscountPct)
+    ? computePlanPricing(checkoutDraft.planId, checkoutDraft.cadence)
     : null;
 
   return (
-    <div className="space-y-6">
-      <PageHeader
-        eyebrow="Commercial Governance & Billing"
-        title="Billing & Subscription Management"
-        description={`Provider-verified subscription lifecycle, ${trialDays}-day free trials, server-enforced fleet quotas, and auditable invoice ledger for ${workspace.organization.name}.`}
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
+    <div className="bg-white text-neutral-950 border border-neutral-200 rounded-lg p-5 sm:p-8 space-y-7">
+      {/* Header */}
+      <header className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-neutral-200 pb-6">
+        <div className="space-y-1.5">
+          <p className="text-[11px] font-mono uppercase tracking-[0.12em] text-neutral-500">
+            Commercial Governance &amp; Paddle Billing
+          </p>
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-neutral-950">
+            Billing &amp; Subscription Management
+          </h1>
+          <p className="text-xs sm:text-sm text-neutral-600 max-w-2xl">
+            Webhook-verified subscription lifecycle, localized Paddle PricingPreview, server-enforced fleet quotas, and auditable invoices for{' '}
+            <span className="font-medium text-neutral-950">{workspace.organization.name}</span>.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {capabilities && (
+            <span
+              className={`inline-flex items-center px-2.5 py-1.5 rounded-md border font-mono text-[11px] font-medium whitespace-nowrap ${ReadinessToneClass(capabilities.readinessState)}`}
+            >
+              {capabilities.readinessLabel} ({capabilities.environment})
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => refreshBilling()}
+            disabled={billingLoading}
+            className={BTN_SECONDARY}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${billingLoading ? 'animate-spin' : ''}`} />
+            <span>Sync Billing</span>
+          </button>
+          {isAdmin && capabilities?.activeProvider === 'paddle' && (
             <button
               type="button"
-              onClick={() => refreshBilling()}
-              disabled={billingLoading}
-              className={SNT_BTN_SECONDARY}
+              disabled={busyAction === 'verify_catalog'}
+              onClick={handleVerifyPaddleCatalog}
+              className={BTN_SECONDARY}
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${billingLoading ? 'animate-spin' : ''}`} />
-              <span>Sync Billing</span>
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>{busyAction === 'verify_catalog' ? 'Verifying...' : 'Verify Paddle Catalog'}</span>
             </button>
-            {isAdmin &&
-              capabilities?.supportsCustomerPortal &&
-              (status === 'active' || status === 'past_due') && (
-                <button
-                  type="button"
-                  disabled={busyAction === 'portal'}
-                  onClick={handleOpenPortal}
-                  className={SNT_BTN_SECONDARY}
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>{busyAction === 'portal' ? 'Opening Portal...' : 'Payment Portal'}</span>
-                </button>
-              )}
-          </div>
-        }
-      />
+          )}
+          {isAdmin &&
+            capabilities?.supportsCustomerPortal &&
+            (status === 'active' || status === 'past_due' || status === 'trialing') && (
+              <button
+                type="button"
+                disabled={busyAction === 'portal'}
+                onClick={handleOpenPortal}
+                className={BTN_PRIMARY}
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>{busyAction === 'portal' ? 'Opening Portal...' : 'Customer Portal'}</span>
+              </button>
+            )}
+        </div>
+      </header>
 
+      {/* Feedback Banner */}
       {feedback && (
-        <InlineNotice tone={feedback.tone} onDismiss={() => setFeedback(null)}>
-          {feedback.message}
-        </InlineNotice>
+        <div
+          role="status"
+          className={`flex items-start justify-between gap-3 rounded-md border px-4 py-3 text-xs ${
+            feedback.tone === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : feedback.tone === 'error'
+                ? 'bg-red-50 border-red-200 text-red-900'
+                : 'bg-neutral-50 border-neutral-300 text-neutral-900'
+          }`}
+        >
+          <span>{feedback.message}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            aria-label="Dismiss billing notification"
+            className="text-neutral-500 hover:text-neutral-950 shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       )}
 
+      {/* Role Notice */}
       {!isAdmin && (
-        <PermissionDeniedNotice
-          requiredRole="admin"
-          currentRole={userRole}
-          context="plan changes and checkout"
-        />
+        <div className="rounded-md border border-neutral-300 bg-neutral-50 px-4 py-3 text-xs text-neutral-700">
+          Read-only access (<span className="font-mono font-medium">{userRole}</span>). Workspace administrators manage plan upgrades, Paddle Checkout, and subscription cancellations.
+        </div>
       )}
 
+      {/* Honest Readiness / Configuration Notice */}
+      {capabilities && !capabilities.commercial.purchasingEnabled && capabilities.commercial.purchasingBlockedReason && (
+        <div className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950 space-y-1">
+          <p className="font-medium">
+            Checkout Activation Status: {capabilities.readinessLabel}
+          </p>
+          <p className="text-amber-900">{capabilities.commercial.purchasingBlockedReason}</p>
+        </div>
+      )}
+
+      {/* Customer Portal Ready Link */}
       {portalSessionLink && (
-        <div className="bg-[var(--snt-bg-surface)] border border-[var(--snt-border-strong)] rounded-md px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div>
-            <p className="font-medium text-[var(--snt-text-primary)]">
-              Customer Billing Portal Session Ready ({portalSessionLink.provider})
+        <div className="bg-neutral-50 border border-neutral-300 rounded-md px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="min-w-0">
+            <p className="font-medium text-neutral-950">
+              Authenticated Customer Billing Portal Session Ready ({portalSessionLink.provider})
             </p>
-            <p className="font-mono text-[11px] text-[var(--snt-text-muted)] truncate max-w-xl">
+            <p className="font-mono text-[11px] text-neutral-600 truncate max-w-xl">
               {portalSessionLink.portalUrl}
             </p>
           </div>
@@ -476,327 +725,385 @@ export function BillingView({
               !portalSessionLink.portalUrl.includes('sandboxCheckout=') && (
                 <a
                   href={portalSessionLink.portalUrl}
+                  target="_blank"
                   rel="noopener noreferrer"
-                  className={SNT_BTN_PRIMARY}
+                  className={BTN_PRIMARY}
                 >
-                  <span>Continue to {portalSessionLink.provider}</span>
+                  <span>Open Paddle Portal</span>
                   <ExternalLink className="w-3.5 h-3.5" />
                 </a>
               )}
             <button
               type="button"
               onClick={() => setPortalSessionLink(null)}
-              className={SNT_BTN_SECONDARY}
+              className={BTN_SECONDARY}
             >
-              Close
+              Dismiss
             </button>
           </div>
         </div>
       )}
 
+      {/* Past Due / Expired / Pending Alerts */}
       {status === 'past_due' && (
-        <InlineNotice tone="warning" title="Payment Past Due — New Agent Key Provisioning Suspended">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <span>
+        <div className="rounded-md border border-amber-300 bg-amber-50 px-4 py-3.5 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <p className="font-semibold">Payment Past Due — New Agent Key Provisioning Suspended</p>
+            <p className="text-amber-900">
               {entitlements?.restrictionReason ||
-                'Your most recent renewal charge failed. Resolve billing details to re-enable new agent registration.'}
-            </span>
-            {isAdmin && capabilities?.isMockProvider && (
-              <button
-                type="button"
-                disabled={busyAction !== null}
-                onClick={() => handleSandboxSimulate('renew')}
-                className={SNT_BTN_WARNING}
-              >
-                Simulate Payment Recovery (Webhook)
-              </button>
-            )}
+                'Your most recent charge failed. Update payment details in Paddle Customer Portal to restore agent registration.'}
+            </p>
           </div>
-        </InlineNotice>
-      )}
-
-      {(status === 'expired' || status === 'canceled') && (
-        <InlineNotice
-          tone="error"
-          title={status === 'expired' ? '7-Day Free Trial Expired' : 'Subscription Canceled'}
-        >
-          {entitlements?.restrictionReason ||
-            'Activate a paid plan below to restore full agent key issuance and active fleet expansion.'}
-        </InlineNotice>
-      )}
-
-      {sub?.cancelAtPeriodEnd && status === 'active' && (
-        <InlineNotice tone="warning">
-          Cancellation scheduled for end of current billing period on{' '}
-          <strong className="font-mono">{formatDate(sub.currentPeriodEndMs)}</strong>. Access
-          remains active until then.
-        </InlineNotice>
-      )}
-
-      {sub?.pendingPlanId && (
-        <InlineNotice tone="info">
-          Scheduled plan change: transitioning to{' '}
-          <strong className="font-mono">{sub.pendingPlanId}</strong> on{' '}
-          <strong className="font-mono">{formatDate(sub.currentPeriodEndMs)}</strong>.
-        </InlineNotice>
-      )}
-
-      {(sandboxSession || billingStatus?.pendingCheckout?.isSandboxCheckout) && (
-        <div ref={sandboxPanelRef}>
-          <SurfacePanel
-            title="Hosted Checkout Sandbox Session"
-            description="Simulates an external provider checkout redirect. Entitlements are granted strictly when the signed webhook payload reaches /api/v1/billing/webhooks/mock."
-            headerRight={
-              <span className="font-mono text-[11px] text-[var(--snt-warn-text)]">
-                SESSION {(sandboxSession ?? billingStatus?.pendingCheckout)?.id}
-              </span>
-            }
-          >
-            {(() => {
-              const activeSess = sandboxSession ?? billingStatus?.pendingCheckout;
-              if (!activeSess) return null;
-              const targetSpec = getBillingPlanSpec(activeSess.targetPlanId);
-              return (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
-                  <div className="lg:col-span-7 space-y-2 text-xs">
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                      <div>
-                        <span className="text-[var(--snt-text-muted)] block">Selected Plan</span>
-                        <span className="font-mono text-[var(--snt-text-primary)] font-semibold">
-                          {targetSpec.name} ({activeSess.cadence})
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[var(--snt-text-muted)] block">Due Today</span>
-                        <span className="font-mono text-[var(--snt-ok-text)] font-semibold tabular-nums">
-                          {activeSess.startWithTrial
-                            ? formatUsdCents(0, activeSess.currency)
-                            : formatUsdCents(activeSess.amountCents, activeSess.currency)}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[var(--snt-text-muted)] block">Recurring Rate</span>
-                        <span className="font-mono text-[var(--snt-text-primary)] tabular-nums">
-                          {formatUsdCents(activeSess.amountCents, activeSess.currency)}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[var(--snt-text-muted)] block">Session Status</span>
-                        <span className="font-mono text-[var(--snt-warn-text)] uppercase">
-                          {activeSess.status}
-                        </span>
-                      </div>
-                    </div>
-                    <p className="text-[var(--snt-text-secondary)] leading-relaxed pt-1">
-                      Notice: simply closing or redirecting with{' '}
-                      <span className="font-mono">?checkout=success</span> does not activate this
-                      subscription. Only a verified HMAC-SHA256 webhook confirmation transitions
-                      state to{' '}
-                      <span className="font-mono text-[var(--snt-text-primary)]">
-                        {activeSess.startWithTrial ? 'trialing' : 'active'}
-                      </span>
-                      .
-                    </p>
-                  </div>
-                  <div className="lg:col-span-5 flex flex-wrap items-center justify-end gap-2">
-                    <button
-                      type="button"
-                      disabled={!isAdmin || busyAction !== null}
-                      onClick={() => handleSandboxSimulate('complete_checkout', activeSess.id)}
-                      className={SNT_BTN_PRIMARY}
-                    >
-                      {busyAction === 'sim_complete_checkout'
-                        ? 'Dispatching Signed Webhook...'
-                        : 'Complete Payment (Signed Webhook)'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!isAdmin || busyAction !== null}
-                      onClick={() => handleSandboxSimulate('fail_checkout', activeSess.id)}
-                      className={SNT_BTN_WARNING}
-                    >
-                      Simulate Decline
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!isAdmin || busyAction !== null}
-                      onClick={async () => {
-                        await cancelCheckoutSession(activeSess.id);
-                        setSandboxSession(null);
-                        setFeedback({
-                          tone: 'info',
-                          message: 'Checkout session canceled before completion.',
-                        });
-                      }}
-                      className={SNT_BTN_SECONDARY}
-                    >
-                      Cancel Session
-                    </button>
-                  </div>
-                </div>
-              );
-            })()}
-          </SurfacePanel>
+          {isAdmin && capabilities?.isMockProvider && (
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={() => handleSandboxSimulate('renew')}
+              className={BTN_PRIMARY}
+            >
+              Simulate Payment Recovery (Webhook)
+            </button>
+          )}
         </div>
       )}
 
-      {/* Key Subscription & Quota Tiles */}
+      {(status === 'expired' || status === 'canceled') && (
+        <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-900 space-y-0.5">
+          <p className="font-semibold">
+            {status === 'expired' ? 'Company Trial Expired' : 'Subscription Canceled'}
+          </p>
+          <p>
+            {entitlements?.restrictionReason ||
+              'Subscribe to a commercial plan below to restore agent registration and active key provisioning.'}
+          </p>
+        </div>
+      )}
+
+      {sub?.cancelAtPeriodEnd && status === 'active' && (
+        <div className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+          Cancellation scheduled for end of current billing period on{' '}
+          <strong className="font-mono">{formatDate(sub.currentPeriodEndMs)}</strong>. Service remains active until that date.
+        </div>
+      )}
+
+      {sub?.pendingPlanId && (
+        <div className="rounded-md border border-neutral-300 bg-neutral-50 px-4 py-3 text-xs text-neutral-800">
+          Scheduled plan change: transitioning to{' '}
+          <strong className="font-mono">{sub.pendingPlanId}</strong> on{' '}
+          <strong className="font-mono">{formatDate(sub.currentPeriodEndMs)}</strong>.
+        </div>
+      )}
+
+      {/* Non-Prod Sandbox Simulator Panel when explicitly using BILLING_PROVIDER=mock */}
+      {(sandboxSession || billingStatus?.pendingCheckout?.isSandboxCheckout) && (
+        <div
+          ref={sandboxPanelRef}
+          className="rounded-lg border border-neutral-300 bg-neutral-50 p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 pb-3">
+            <div>
+              <h2 className="font-display text-sm font-semibold text-neutral-950">
+                Development Sandbox Checkout Session
+              </h2>
+              <p className="text-xs text-neutral-600">
+                Test webhook delivery before live Paddle keys are activated. Entitlements unlock strictly on verified HMAC webhook delivery.
+              </p>
+            </div>
+            <span className="font-mono text-[11px] text-neutral-600">
+              {(sandboxSession ?? billingStatus?.pendingCheckout)?.id}
+            </span>
+          </div>
+
+          {(() => {
+            const activeSess = sandboxSession ?? billingStatus?.pendingCheckout;
+            if (!activeSess) return null;
+            const targetSpec = getBillingPlanSpec(activeSess.targetPlanId);
+            return (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
+                <div className="lg:col-span-7 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div>
+                    <span className="text-neutral-500 block">Plan</span>
+                    <span className="font-mono font-semibold text-neutral-950">
+                      {targetSpec.name} ({activeSess.cadence})
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-neutral-500 block">Due Today</span>
+                    <span className="font-mono font-semibold text-neutral-950 tabular-nums">
+                      {activeSess.startWithTrial
+                        ? formatUsdCents(0, activeSess.currency)
+                        : formatUsdCents(activeSess.amountCents, activeSess.currency)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-neutral-500 block">Recurring</span>
+                    <span className="font-mono text-neutral-900 tabular-nums">
+                      {formatUsdCents(activeSess.amountCents, activeSess.currency)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-neutral-500 block">Status</span>
+                    <span className="font-mono uppercase text-neutral-800">{activeSess.status}</span>
+                  </div>
+                </div>
+                <div className="lg:col-span-5 flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={!isAdmin || busyAction !== null}
+                    onClick={() => handleSandboxSimulate('complete_checkout', activeSess.id)}
+                    className={BTN_PRIMARY}
+                  >
+                    {busyAction === 'sim_complete_checkout'
+                      ? 'Confirming Webhook...'
+                      : 'Complete Payment (Webhook)'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!isAdmin || busyAction !== null}
+                    onClick={() => handleSandboxSimulate('fail_checkout', activeSess.id)}
+                    className={BTN_SECONDARY}
+                  >
+                    Simulate Decline
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!isAdmin || busyAction !== null}
+                    onClick={async () => {
+                      await cancelCheckoutSession(activeSess.id);
+                      setSandboxSession(null);
+                      setFeedback({
+                        tone: 'info',
+                        message: 'Checkout session canceled before completion.',
+                      });
+                    }}
+                    className={BTN_SECONDARY}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+      )}
+
+      {/* Subscription Overview Cards */}
       <section
         aria-label="Subscription posture metrics"
         className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
       >
-        <MetricTile
-          label="Active Plan Tier"
-          value={currentPlanSpec.name.toUpperCase()}
-          hint={`Cadence: ${sub?.cadence ?? 'monthly'} · ${
-            currentPlanSpec.monthlyPriceUsd === null
-              ? 'Custom agreement'
-              : computePlanPricing(
-                  currentPlanSpec.id,
-                  sub?.cadence ?? 'monthly',
-                  annualDiscountPct
-                ).displayAmount +
-                ' ' +
-                computePlanPricing(
-                  currentPlanSpec.id,
-                  sub?.cadence ?? 'monthly',
-                  annualDiscountPct
-                ).cadenceLabel
-          }`}
-          tone="default"
-        />
-        <div className="bg-[var(--snt-bg-surface)] border border-[var(--snt-border)] rounded-md p-4 flex flex-col justify-between gap-1.5">
-          <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--snt-text-muted)]">
-            Subscription State
+        <div className="bg-neutral-50 border border-neutral-200 rounded-md p-4 space-y-1.5">
+          <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-neutral-500">
+            Current Workspace Plan
+          </p>
+          <p className="font-display text-lg font-semibold text-neutral-950">
+            {currentPlanSpec.name}
+          </p>
+          <p className="text-xs text-neutral-600 font-mono tabular-nums">
+            {computePlanPricing(
+              currentPlanSpec.id,
+              resolvePlanCadence(currentPlanSpec.id, sub?.cadence)
+            ).displayAmount}{' '}
+            {computePlanPricing(
+              currentPlanSpec.id,
+              resolvePlanCadence(currentPlanSpec.id, sub?.cadence)
+            ).cadenceLabel}
+          </p>
+        </div>
+
+        <div className="bg-neutral-50 border border-neutral-200 rounded-md p-4 space-y-1.5">
+          <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-neutral-500">
+            Subscription Status
           </p>
           <p className="text-lg">
             <SubscriptionStatusText status={status} />
           </p>
-          <p className="text-[11px] text-[var(--snt-text-secondary)] font-mono">
-            Provider: {capabilities?.providerDisplayName ?? 'Unconfigured'}
+          <p className="text-xs text-neutral-600 font-mono truncate">
+            {sub?.lastPaymentMethodSummary
+              ? `Method: ${sub.lastPaymentMethodSummary}`
+              : `Provider: ${capabilities?.providerDisplayName ?? 'Paddle Billing'}`}
           </p>
         </div>
-        <MetricTile
-          label={status === 'trialing' ? 'Trial Countdown' : 'Current Period End'}
-          value={
-            status === 'trialing'
-              ? trialInfo?.countdownLabel || `${trialDays}d trial`
+
+        <div className="bg-neutral-50 border border-neutral-200 rounded-md p-4 space-y-1.5">
+          <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-neutral-500">
+            {status === 'trialing' ? 'Trial Countdown' : 'Current Billing Period'}
+          </p>
+          <p className="font-mono text-lg font-semibold text-neutral-950 tabular-nums">
+            {status === 'trialing'
+              ? trialInfo?.countdownLabel || `${companyTrialDays}d trial`
               : sub?.currentPeriodEndMs
                 ? formatDate(sub.currentPeriodEndMs)
-                : 'Not enrolled'
-          }
-          hint={
-            status === 'trialing' && sub?.trialEndsAtMs
-              ? `Expires ${formatDate(sub.trialEndsAtMs)}`
+                : 'Not subscribed'}
+          </p>
+          <p className="text-xs text-neutral-600">
+            {status === 'trialing' && sub?.trialEndsAtMs
+              ? `Trial ends ${formatDate(sub.trialEndsAtMs)}`
               : status === 'active'
                 ? sub?.cancelAtPeriodEnd
                   ? 'Cancels at period end'
-                  : 'Auto-renew enabled'
-                : `${trialDays}-day free trial available`
-          }
-          tone={status === 'active' ? 'nominal' : 'default'}
-        />
-        <MetricTile
-          label="Enforced Agent Quota"
-          value={`${usage.agentsUsed} / ${usage.agentLimit >= 10000 ? 'Unlimited' : usage.agentLimit}`}
-          hint={`${currentPlanSpec.auditRetentionDays}-day audit retention · ${usage.membersUsed}/${usage.seatLimit} seats`}
-          tone={
-            entitlements && !entitlements.allowsNewAgents
-              ? 'critical'
-              : usage.agentsUsed >= usage.agentLimit
-                ? 'warning'
-                : 'default'
-          }
-        />
+                  : 'Auto-renew active'
+                : 'Activates upon verified payment'}
+          </p>
+        </div>
+
+        <div className="bg-neutral-50 border border-neutral-200 rounded-md p-4 space-y-1.5">
+          <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-neutral-500">
+            Enforced Fleet Quotas
+          </p>
+          <p className="font-mono text-lg font-semibold text-neutral-950 tabular-nums">
+            {usage.agentsUsed} / {usage.agentLimit} agents
+          </p>
+          <p className="text-xs text-neutral-600 font-mono tabular-nums">
+            {currentPlanSpec.auditRetentionDays}-day retention · {usage.membersUsed}/{usage.seatLimit} seats
+          </p>
+        </div>
       </section>
 
-      <SegmentedTabs<BillingViewTab>
-        value={tab}
-        onChange={(next) => {
-          setTab(next);
-          if (onNavigate) {
-            if (next === 'overview') onNavigate('billing-overview', 'overview');
-            else if (next === 'invoices') onNavigate('billing-invoices', 'invoices');
-            else onNavigate('billing-invoices', 'events');
-          }
-        }}
-        ariaLabel="Billing and subscription views"
-        tabs={[
-          { id: 'overview', label: 'Subscription & Plans' },
-          { id: 'invoices', label: 'Invoices & Payment Methods', count: invoices.length },
-          { id: 'events', label: 'Billing Event Ledger', count: events.length },
-        ]}
-      />
+      {/* Clean White Navigation Tabs */}
+      <div
+        role="tablist"
+        aria-label="Billing sections"
+        className="flex flex-wrap items-center gap-2 border-b border-neutral-200 pb-3"
+      >
+        {(
+          [
+            { id: 'overview', label: 'Plans & Checkout' },
+            { id: 'invoices', label: `Invoices & Catalog (${invoices.length})` },
+            { id: 'events', label: `Billing Event Ledger (${events.length})` },
+          ] as Array<{ id: BillingViewTab; label: string }>
+        ).map((item) => (
+          <button
+            key={item.id}
+            role="tab"
+            type="button"
+            aria-selected={tab === item.id}
+            onClick={() => {
+              setTab(item.id);
+              if (onNavigate) {
+                if (item.id === 'overview') onNavigate('billing-overview', 'overview');
+                else if (item.id === 'invoices') onNavigate('billing-invoices', 'invoices');
+                else onNavigate('billing-invoices', 'events');
+              }
+            }}
+            className={`px-3.5 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+              tab === item.id
+                ? 'bg-neutral-950 text-white'
+                : 'bg-white text-neutral-700 border border-neutral-200 hover:bg-neutral-50 hover:text-neutral-950'
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
 
+      {/* TAB 1: PLANS & CHECKOUT */}
       {tab === 'overview' && (
-        <div className="space-y-6">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h3 className="font-display text-sm font-semibold text-[var(--snt-text-primary)]">
-                Commercial Plans &amp; Enforced Entitlements
-              </h3>
-              <p className="text-xs text-[var(--snt-text-secondary)]">
-                Every tier enforces server-side agent limits, event capacity, RBAC seats, and
-                cryptographic audit retention.
+        <div className="space-y-8">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h2 className="font-display text-base font-semibold text-neutral-950">
+                Commercial Subscription Plans
+              </h2>
+              <p className="text-xs text-neutral-600">
+                Base pricing in USD. Select your country for localized tax preview via Paddle PricingPreview before checkout.
               </p>
             </div>
-            <div className="flex items-center gap-3">
-              <span className="text-xs font-mono text-[var(--snt-text-secondary)]">
-                Annual saves {annualDiscountPct}%
-              </span>
-              <FilterButtonGroup<BillingCadence>
-                ariaLabel="Billing cadence"
-                value={cadence}
-                onChange={setCadence}
-                options={[
-                  { id: 'monthly', label: 'Monthly' },
-                  { id: 'annual', label: `Annual (-${annualDiscountPct}%)` },
-                ]}
-              />
+
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-2 text-xs text-neutral-700 border border-neutral-300 rounded-md px-2.5 py-1.5 bg-white">
+                <Globe className="w-3.5 h-3.5 text-neutral-500" aria-hidden="true" />
+                <span className="sr-only">Country for tax preview</span>
+                <select
+                  value={countryCode}
+                  onChange={(e) => setCountryCode(e.target.value)}
+                  className="bg-transparent text-xs font-medium text-neutral-950 focus:outline-none"
+                >
+                  {COUNTRY_OPTIONS.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <div
+                className="inline-flex items-center border border-neutral-300 rounded-md p-0.5 bg-neutral-100"
+                role="group"
+                aria-label="Billing interval"
+              >
+                <button
+                  type="button"
+                  onClick={() => setCadence('monthly')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                    cadence === 'monthly'
+                      ? 'bg-neutral-950 text-white'
+                      : 'text-neutral-700 hover:text-neutral-950'
+                  }`}
+                >
+                  Monthly
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCadence('annual')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                    cadence === 'annual'
+                      ? 'bg-neutral-950 text-white'
+                      : 'text-neutral-700 hover:text-neutral-950'
+                  }`}
+                >
+                  Annual
+                </button>
+              </div>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             {plans.map((plan) => {
-              const pricing = computePlanPricing(plan.id, cadence, annualDiscountPct);
+              const planCadence = resolvePlanCadence(plan.id, cadence);
+              const pricing = computePlanPricing(plan.id, planCadence);
+              const localizedPreview = planPreviews[`${plan.id}:${planCadence}`];
               const isCurrentTier =
                 (status === 'active' || status === 'trialing' || status === 'past_due') &&
                 sub?.planId === plan.id;
-              const isExactCurrentCadence = isCurrentTier && sub?.cadence === cadence;
+              const isExactCurrentCadence = isCurrentTier && sub?.cadence === planCadence;
               const isUpgrade =
                 (status === 'active' || status === 'trialing') &&
                 isPlanUpgrade(sub?.planId ?? 'STARTER', plan.id);
               const isDowngrade =
                 (status === 'active' || status === 'trialing') &&
                 isPlanDowngrade(sub?.planId ?? 'STARTER', plan.id);
+              const companyTrialEligible = Boolean(
+                plan.id === 'COMPANY' &&
+                  capabilities?.companyTrialEnabled &&
+                  trialEligibility?.eligible
+              );
 
               return (
                 <div
                   key={plan.id}
-                  className={`bg-[var(--snt-bg-surface)] border rounded-md p-5 flex flex-col justify-between gap-5 ${
-                    isCurrentTier
-                      ? 'border-[var(--snt-text-primary)]'
-                      : plan.recommended
-                        ? 'border-[var(--snt-border-strong)]'
-                        : 'border-[var(--snt-border)]'
+                  className={`rounded-lg p-6 flex flex-col justify-between gap-6 bg-white ${
+                    isCurrentTier || plan.recommended
+                      ? 'border-2 border-neutral-950'
+                      : 'border border-neutral-200'
                   }`}
                 >
                   <div className="space-y-4">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <p className="font-mono text-[11px] text-[var(--snt-text-muted)] uppercase">
+                        <p className="font-mono text-[11px] uppercase tracking-wider text-neutral-500">
                           {plan.id}
                         </p>
-                        <h4 className="font-display text-lg font-semibold text-[var(--snt-text-primary)]">
+                        <h3 className="font-display text-xl font-semibold text-neutral-950 mt-0.5">
                           {plan.name}
-                        </h4>
+                        </h3>
                       </div>
                       {isCurrentTier ? (
-                        <span className="font-mono text-[11px] text-[var(--snt-ok-text)] whitespace-nowrap">
-                          {status === 'trialing' ? 'Current Trial' : 'Active Plan'}
+                        <span className="font-mono text-[11px] font-semibold text-emerald-700 whitespace-nowrap">
+                          {status === 'trialing' ? 'Active Trial' : 'Current Plan'}
                         </span>
                       ) : plan.recommended ? (
-                        <span className="font-mono text-[11px] text-[var(--snt-text-primary)] whitespace-nowrap">
+                        <span className="font-mono text-[11px] font-semibold text-neutral-950 whitespace-nowrap">
                           Recommended
                         </span>
                       ) : null}
@@ -804,33 +1111,56 @@ export function BillingView({
 
                     <div>
                       <div className="flex items-baseline gap-1.5">
-                        <span className="font-mono text-2xl font-semibold text-[var(--snt-text-primary)] tabular-nums">
-                          {pricing.displayAmount}
+                        <span className="font-mono text-3xl font-semibold text-neutral-950 tabular-nums">
+                          {localizedPreview?.taxSource === 'paddle_pricing_preview'
+                            ? localizedPreview.formattedSubtotal
+                            : pricing.displayAmount}
                         </span>
-                        <span className="text-xs text-[var(--snt-text-muted)]">
-                          {pricing.cadenceLabel}
+                        <span className="text-xs font-medium text-neutral-600">
+                          {localizedPreview?.taxSource === 'paddle_pricing_preview'
+                            ? `${localizedPreview.currency} ${pricing.cadenceLabel}`
+                            : `USD ${pricing.cadenceLabel}`}
                         </span>
                       </div>
-                      <p className="text-xs text-[var(--snt-text-secondary)] mt-1.5 leading-relaxed">
+
+                      <p className="text-[11px] font-mono text-neutral-500 mt-1">
+                        {plan.id === 'STARTER'
+                          ? 'Monthly billing only · No free trial'
+                          : plan.id === 'COMPANY'
+                            ? companyTrialEligible
+                              ? `Annual billing only · ${companyTrialDays}-day trial enabled`
+                              : 'Annual billing only'
+                            : planCadence === 'annual'
+                              ? 'Billed $1,290/yr · Save $258/yr · No free trial'
+                              : 'Also available annually ($1,290/yr) · No free trial'}
+                      </p>
+
+                      {localizedPreview && localizedPreview.taxSource === 'paddle_pricing_preview' && (
+                        <p className="text-[11px] font-mono text-neutral-600 mt-1 tabular-nums">
+                          Est. total ({countryCode}): {localizedPreview.formattedTotal}{' '}
+                          {localizedPreview.taxCents > 0
+                            ? `(incl. ${localizedPreview.formattedTax} tax)`
+                            : '(pre-tax)'}
+                        </p>
+                      )}
+
+                      <p className="text-xs text-neutral-600 mt-2.5 leading-relaxed">
                         {plan.audience}
                       </p>
                     </div>
 
-                    <div className="border-t border-b border-[var(--snt-border)] py-3 space-y-1 text-xs font-mono text-[var(--snt-text-primary)] tabular-nums">
-                      <p>
-                        {plan.agentLimit >= 10000
-                          ? 'Unlimited registered agents'
-                          : `Up to ${plan.agentLimit} registered agents`}
-                      </p>
+                    <div className="border-t border-b border-neutral-200 py-3 space-y-1 text-xs font-mono text-neutral-800 tabular-nums">
+                      <p>Up to {plan.agentLimit} registered AI agents</p>
                       <p>{plan.eventsPerMonthLabel}</p>
                       <p>{plan.auditRetentionDays.toLocaleString('en-US')}-day audit retention</p>
+                      <p>Up to {plan.seatLimit} RBAC workspace members</p>
                     </div>
 
-                    <ul className="space-y-2 text-xs text-[var(--snt-text-secondary)]">
+                    <ul className="space-y-2.5 text-xs text-neutral-700">
                       {plan.features.map((feat) => (
-                        <li key={feat} className="flex items-start gap-2">
+                        <li key={feat} className="flex items-start gap-2.5">
                           <CheckCircle2
-                            className="w-3.5 h-3.5 text-[var(--snt-text-primary)] shrink-0 mt-0.5"
+                            className="w-3.5 h-3.5 text-neutral-950 shrink-0 mt-0.5"
                             aria-hidden="true"
                           />
                           <span>{feat}</span>
@@ -839,52 +1169,52 @@ export function BillingView({
                     </ul>
                   </div>
 
-                  <div className="space-y-2 pt-1">
-                    {plan.id === 'ENTERPRISE' ? (
-                      <button
-                        type="button"
-                        onClick={() => setEnterpriseDrawerOpen(true)}
-                        className={`${SNT_BTN_SECONDARY} w-full`}
-                      >
-                        Request Enterprise Agreement
-                      </button>
-                    ) : status === 'none' || status === 'expired' || status === 'canceled' ? (
+                  <div className="space-y-2 pt-2">
+                    {status === 'none' || status === 'expired' || status === 'canceled' ? (
                       <>
-                        {trialEligibility?.eligible &&
-                          capabilities?.supportsTrialWithoutPaymentMethod && (
-                            <button
-                              type="button"
-                              disabled={!isAdmin || busyAction !== null}
-                              onClick={() => handleStartNoCardTrial(plan.id)}
-                              className={`${SNT_BTN_PRIMARY} w-full`}
-                            >
-                              {busyAction === `trial_${plan.id}`
-                                ? 'Activating Trial...'
-                                : `Start ${trialDays}-Day Free Trial`}
-                            </button>
-                          )}
+                        {companyTrialEligible && capabilities?.supportsTrialWithoutPaymentMethod && (
+                          <button
+                            type="button"
+                            disabled={!isAdmin || busyAction !== null}
+                            onClick={handleStartCompanyTrial}
+                            className={`${BTN_PRIMARY} w-full`}
+                          >
+                            {busyAction === 'trial_COMPANY'
+                              ? 'Activating Company Trial...'
+                              : `Start ${companyTrialDays}-Day Company Trial`}
+                          </button>
+                        )}
+                        {companyTrialEligible && capabilities?.supportsTrialWithPaymentMethod && (
+                          <button
+                            type="button"
+                            disabled={!isAdmin || busyAction !== null}
+                            onClick={() =>
+                              setCheckoutDraft({
+                                planId: 'COMPANY',
+                                cadence: 'annual',
+                                startWithTrial: true,
+                              })
+                            }
+                            className={`${BTN_PRIMARY} w-full`}
+                          >
+                            Start {companyTrialDays}-Day Company Trial
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={!isAdmin || busyAction !== null}
                           onClick={() =>
                             setCheckoutDraft({
                               planId: plan.id,
-                              cadence,
-                              startWithTrial: Boolean(
-                                trialEligibility?.eligible &&
-                                  !capabilities?.supportsTrialWithoutPaymentMethod &&
-                                  capabilities?.supportsTrialWithPaymentMethod
-                              ),
+                              cadence: planCadence,
+                              startWithTrial: false,
                             })
                           }
                           className={`${
-                            trialEligibility?.eligible &&
-                            capabilities?.supportsTrialWithoutPaymentMethod
-                              ? SNT_BTN_SECONDARY
-                              : SNT_BTN_PRIMARY
+                            companyTrialEligible ? BTN_SECONDARY : BTN_PRIMARY
                           } w-full`}
                         >
-                          Subscribe to {plan.name}
+                          Subscribe to {plan.name} ({planCadence})
                         </button>
                       </>
                     ) : status === 'trialing' ? (
@@ -896,58 +1226,54 @@ export function BillingView({
                             onClick={() =>
                               setCheckoutDraft({
                                 planId: plan.id,
-                                cadence,
+                                cadence: planCadence,
                                 startWithTrial: false,
                               })
                             }
-                            className={`${SNT_BTN_PRIMARY} w-full`}
+                            className={`${BTN_PRIMARY} w-full`}
                           >
-                            Convert Trial to Paid Plan
+                            Subscribe to {plan.name} ({planCadence})
                           </button>
                         )}
                         {!isCurrentTier && (
                           <button
                             type="button"
                             disabled={!isAdmin || busyAction !== null}
-                            onClick={() => handlePlanChange(plan.id, 'immediate')}
-                            className={`${SNT_BTN_SECONDARY} w-full`}
+                            onClick={() => handlePlanChange(plan.id, planCadence, 'immediate')}
+                            className={`${BTN_SECONDARY} w-full`}
                           >
-                            Switch Trial to {plan.name}
+                            Switch to {plan.name}
                           </button>
                         )}
                       </>
                     ) : isExactCurrentCadence ? (
-                      <button
-                        type="button"
-                        disabled
-                        className={`${SNT_BTN_SECONDARY} w-full`}
-                      >
-                        Current Plan ({cadence})
+                      <button type="button" disabled className={`${BTN_SECONDARY} w-full`}>
+                        Current Plan ({planCadence})
                       </button>
                     ) : isUpgrade ? (
                       <button
                         type="button"
                         disabled={!isAdmin || busyAction !== null}
-                        onClick={() => handlePlanChange(plan.id, 'immediate')}
-                        className={`${SNT_BTN_PRIMARY} w-full`}
+                        onClick={() => handlePlanChange(plan.id, planCadence, 'immediate')}
+                        className={`${BTN_PRIMARY} w-full`}
                       >
-                        Upgrade to {plan.name} (Prorated)
+                        Upgrade to {plan.name}
                       </button>
                     ) : isDowngrade ? (
                       <div className="space-y-1.5">
                         <button
                           type="button"
                           disabled={!isAdmin || busyAction !== null}
-                          onClick={() => handlePlanChange(plan.id, 'period_end')}
-                          className={`${SNT_BTN_SECONDARY} w-full`}
+                          onClick={() => handlePlanChange(plan.id, planCadence, 'period_end')}
+                          className={`${BTN_SECONDARY} w-full`}
                         >
                           Downgrade at Period End
                         </button>
                         <button
                           type="button"
                           disabled={!isAdmin || busyAction !== null}
-                          onClick={() => handlePlanChange(plan.id, 'immediate')}
-                          className={`${SNT_BTN_SECONDARY} w-full !py-1.5 text-[11px]`}
+                          onClick={() => handlePlanChange(plan.id, planCadence, 'immediate')}
+                          className={`${BTN_SECONDARY} w-full text-[11px]`}
                         >
                           Downgrade Immediately
                         </button>
@@ -956,10 +1282,10 @@ export function BillingView({
                       <button
                         type="button"
                         disabled={!isAdmin || busyAction !== null}
-                        onClick={() => handlePlanChange(plan.id, 'immediate')}
-                        className={`${SNT_BTN_PRIMARY} w-full`}
+                        onClick={() => handlePlanChange(plan.id, planCadence, 'immediate')}
+                        className={`${BTN_PRIMARY} w-full`}
                       >
-                        Switch to {cadence === 'annual' ? 'Annual' : 'Monthly'} Billing
+                        Switch to {planCadence === 'annual' ? 'Annual' : 'Monthly'} Billing
                       </button>
                     )}
                   </div>
@@ -968,100 +1294,96 @@ export function BillingView({
             })}
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <SurfacePanel
-              title="Trial & Anti-Abuse Policy"
-              className="lg:col-span-6"
-              headerRight={
-                <ShieldCheck className="w-4 h-4 text-[var(--snt-ok-text)]" aria-hidden="true" />
-              }
-            >
-              <div className="space-y-3 text-xs text-[var(--snt-text-secondary)]">
-                <div className="flex items-center justify-between border-b border-[var(--snt-border)] pb-2">
-                  <span className="text-[var(--snt-text-muted)]">Free Trial Duration</span>
-                  <span className="font-mono text-[var(--snt-text-primary)]">{trialDays} Days</span>
+          {/* Trial Governance & Cancellation Controls */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="bg-neutral-50 border border-neutral-200 rounded-lg p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-sm font-semibold text-neutral-950">
+                  Trial Policy &amp; Eligibility
+                </h3>
+                <ShieldCheck className="w-4 h-4 text-neutral-700" aria-hidden="true" />
+              </div>
+              <div className="space-y-2 text-xs text-neutral-700">
+                <div className="flex justify-between border-b border-neutral-200 pb-2">
+                  <span className="text-neutral-500">Starter &amp; Professional Trials</span>
+                  <span className="font-mono text-neutral-950">Disabled (No Free Trial)</span>
                 </div>
-                <div className="flex items-center justify-between border-b border-[var(--snt-border)] pb-2">
-                  <span className="text-[var(--snt-text-muted)]">Activation Mode</span>
-                  <span className="font-mono text-[var(--snt-text-primary)]">
-                    {capabilities?.defaultTrialMode === 'payment_method_required'
-                      ? 'Payment Method Required at Checkout'
-                      : 'No Card Required (Verified Account)'}
+                <div className="flex justify-between border-b border-neutral-200 pb-2">
+                  <span className="text-neutral-500">Company Plan 7-Day Trial</span>
+                  <span className="font-mono text-neutral-950">
+                    {capabilities?.companyTrialEnabled
+                      ? `Enabled (${companyTrialDays} days)`
+                      : 'Not Enabled'}
                   </span>
                 </div>
-                <div className="flex items-center justify-between border-b border-[var(--snt-border)] pb-2">
-                  <span className="text-[var(--snt-text-muted)]">
-                    Organization / Principal Eligibility
-                  </span>
-                  <span
-                    className={`font-mono ${
-                      trialEligibility?.eligible
-                        ? 'text-[var(--snt-ok-text)]'
-                        : 'text-[var(--snt-warn-text)]'
-                    }`}
-                  >
-                    {trialEligibility?.eligible ? 'Eligible' : 'Claimed / Exhausted'}
+                <div className="flex justify-between border-b border-neutral-200 pb-2">
+                  <span className="text-neutral-500">Organization Eligibility</span>
+                  <span className="font-mono text-neutral-950">
+                    {!capabilities?.companyTrialEnabled
+                      ? 'Unavailable'
+                      : trialEligibility?.eligible
+                        ? 'Eligible for Company Trial'
+                        : 'Claimed / Exhausted'}
                   </span>
                 </div>
-                <p className="text-[var(--snt-text-secondary)] leading-relaxed">
+                <p className="text-neutral-600 leading-relaxed pt-1">
                   {trialEligibility?.reason ||
-                    `Each verified account and organization receives one ${trialDays}-day free trial. Trials automatically expire unless converted to a webhook-verified subscription before expiration.`}
+                    'Company 7-day trials are only available when configured in Paddle Billing and explicitly enabled by an administrator.'}
                 </p>
               </div>
-            </SurfacePanel>
+            </div>
 
-            <SurfacePanel
-              title="Subscription Cancellation & Controls"
-              className="lg:col-span-6"
-              headerRight={
-                <Calendar className="w-4 h-4 text-[var(--snt-text-muted)]" aria-hidden="true" />
-              }
-            >
-              <div className="space-y-4 text-xs">
-                <p className="text-[var(--snt-text-secondary)] leading-relaxed">
-                  Cancel at period end to preserve fleet coverage until{' '}
-                  <span className="font-mono text-[var(--snt-text-primary)]">
-                    {formatDate(sub?.currentPeriodEndMs)}
-                  </span>
-                  , or cancel immediately to revoke future billing and lock new agent registration.
-                </p>
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <button
-                    type="button"
-                    disabled={
-                      !isAdmin ||
-                      (status !== 'active' && status !== 'trialing' && status !== 'past_due')
-                    }
-                    onClick={() => setCancelDrawerOpen(true)}
-                    className={SNT_BTN_CRITICAL}
-                  >
-                    Cancel Subscription
-                  </button>
-                  {onNavigate && (
-                    <button
-                      type="button"
-                      onClick={() => setTab('invoices')}
-                      className={SNT_BTN_SECONDARY}
-                    >
-                      Inspect Invoices &amp; Payment Methods
-                    </button>
-                  )}
-                </div>
+            <div className="bg-neutral-50 border border-neutral-200 rounded-lg p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-sm font-semibold text-neutral-950">
+                  Subscription Cancellation &amp; Billing Controls
+                </h3>
+                <Calendar className="w-4 h-4 text-neutral-700" aria-hidden="true" />
               </div>
-            </SurfacePanel>
+              <p className="text-xs text-neutral-600 leading-relaxed">
+                Schedule cancellation for the end of your current period (
+                <span className="font-mono text-neutral-950">{formatDate(sub?.currentPeriodEndMs)}</span>
+                ) or terminate immediately. Paid subscriptions can also manage payment methods inside the Paddle Customer Portal.
+              </p>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={
+                    !isAdmin ||
+                    (status !== 'active' && status !== 'trialing' && status !== 'past_due')
+                  }
+                  onClick={() => setCancelDrawerOpen(true)}
+                  className={BTN_CRITICAL}
+                >
+                  Cancel Subscription
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('invoices')}
+                  className={BTN_SECONDARY}
+                >
+                  View Invoices &amp; Price Mapping
+                </button>
+              </div>
+            </div>
           </div>
 
           {capabilities?.isMockProvider && isAdmin && (
-            <SurfacePanel
-              title="Development Sandbox Billing Simulator"
-              description="Available only in non-production environments when BILLING_PROVIDER=mock. Every action executes through the signed HMAC-SHA256 webhook verification path."
-            >
+            <div className="bg-neutral-50 border border-neutral-200 rounded-lg p-5 space-y-3">
+              <div>
+                <h3 className="font-display text-sm font-semibold text-neutral-950">
+                  Development Sandbox Webhook Simulator
+                </h3>
+                <p className="text-xs text-neutral-600">
+                  Active only in non-production environments when BILLING_PROVIDER=mock. Every action dispatches a signed webhook.
+                </p>
+              </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   disabled={busyAction !== null || status !== 'trialing'}
                   onClick={() => handleSandboxSimulate('expire_trial')}
-                  className={SNT_BTN_SECONDARY}
+                  className={BTN_SECONDARY}
                 >
                   Expire Active Trial
                 </button>
@@ -1069,7 +1391,7 @@ export function BillingView({
                   type="button"
                   disabled={busyAction !== null || (status !== 'active' && status !== 'past_due')}
                   onClick={() => handleSandboxSimulate('renew')}
-                  className={SNT_BTN_SECONDARY}
+                  className={BTN_SECONDARY}
                 >
                   Simulate Renewal Webhook
                 </button>
@@ -1077,7 +1399,7 @@ export function BillingView({
                   type="button"
                   disabled={busyAction !== null || status !== 'active'}
                   onClick={() => handleSandboxSimulate('payment_failed')}
-                  className={SNT_BTN_WARNING}
+                  className={BTN_SECONDARY}
                 >
                   Simulate Payment Failure
                 </button>
@@ -1085,73 +1407,65 @@ export function BillingView({
                   type="button"
                   disabled={busyAction !== null || !invoices.some((i) => i.status === 'paid')}
                   onClick={() => handleSandboxSimulate('refund_latest')}
-                  className={SNT_BTN_SECONDARY}
+                  className={BTN_SECONDARY}
                 >
                   Refund Latest Paid Invoice
                 </button>
               </div>
-            </SurfacePanel>
+            </div>
           )}
         </div>
       )}
 
+      {/* TAB 2: INVOICES, PAYMENT METHODS & PADDLE CATALOG MAPPING */}
       {tab === 'invoices' && (
         <div className="space-y-6">
-          <SurfacePanel
-            title="Payment Provider & Accepted Payment Methods"
-            description="Payment methods are rendered strictly from the active server provider configuration."
-            headerRight={
-              <CreditCard className="w-4 h-4 text-[var(--snt-text-muted)]" aria-hidden="true" />
-            }
-          >
-            <div className="space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <span className="text-[var(--snt-text-muted)] block">
-                    Active Billing Provider
-                  </span>
-                  <span className="font-mono text-[var(--snt-text-primary)] font-semibold">
-                    {capabilities?.providerDisplayName ?? 'Unknown'}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-5 bg-neutral-50 border border-neutral-200 rounded-lg p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="font-display text-sm font-semibold text-neutral-950">
+                  Payment Gateway &amp; Enabled Methods
+                </h2>
+                <CreditCard className="w-4 h-4 text-neutral-600" aria-hidden="true" />
+              </div>
+
+              <div className="space-y-2.5 text-xs">
+                <div className="flex justify-between border-b border-neutral-200 pb-2">
+                  <span className="text-neutral-500">Billing Provider</span>
+                  <span className="font-mono font-semibold text-neutral-950">
+                    {capabilities?.providerDisplayName ?? 'Paddle Billing'}
                   </span>
                 </div>
-                <div>
-                  <span className="text-[var(--snt-text-muted)] block">Environment Mode</span>
-                  <span className="font-mono text-[var(--snt-text-primary)] uppercase">
+                <div className="flex justify-between border-b border-neutral-200 pb-2">
+                  <span className="text-neutral-500">Environment</span>
+                  <span className="font-mono uppercase text-neutral-950">
                     {capabilities?.environment ?? 'sandbox'}
                   </span>
                 </div>
-                <div>
-                  <span className="text-[var(--snt-text-muted)] block">Credential Readiness</span>
-                  <span
-                    className={`font-mono ${
-                      capabilities?.configured
-                        ? 'text-[var(--snt-ok-text)]'
-                        : 'text-[var(--snt-warn-text)]'
-                    }`}
-                  >
-                    {capabilities?.configured
-                      ? 'Configured (Webhook Secret Ready)'
-                      : 'Credentials Required'}
+                <div className="flex justify-between border-b border-neutral-200 pb-2">
+                  <span className="text-neutral-500">Readiness State</span>
+                  <span className="font-mono text-neutral-950">
+                    {capabilities?.readinessLabel ?? 'Not configured'}
+                  </span>
+                </div>
+                <div className="flex justify-between border-b border-neutral-200 pb-2">
+                  <span className="text-neutral-500">Paddle.js Overlay Token</span>
+                  <span className="font-mono text-neutral-950">
+                    {capabilities?.clientTokenConfigured ? 'Configured' : 'Not Configured'}
                   </span>
                 </div>
               </div>
 
-              {capabilities?.unconfiguredReason && (
-                <InlineNotice tone="warning">{capabilities.unconfiguredReason}</InlineNotice>
-              )}
-
-              <div className="pt-2 border-t border-[var(--snt-border)] space-y-2">
-                <p className="text-[var(--snt-text-muted)]">Accepted Checkout Payment Methods</p>
+              <div className="space-y-2">
+                <p className="text-xs text-neutral-500">Enabled Payment Methods</p>
                 <div className="flex flex-wrap gap-2">
                   {(capabilities?.supportedPaymentMethods ?? []).length === 0 ? (
-                    <span className="text-[var(--snt-text-muted)]">
-                      No payment methods configured.
-                    </span>
+                    <span className="text-xs text-neutral-500">No methods configured.</span>
                   ) : (
                     capabilities!.supportedPaymentMethods.map((method) => (
                       <span
                         key={method}
-                        className="px-2.5 py-1 text-xs font-mono bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-sm text-[var(--snt-text-primary)]"
+                        className="px-2.5 py-1 text-xs font-mono bg-white border border-neutral-200 rounded text-neutral-800"
                       >
                         {normalizePaymentMethodLabel(method)}
                       </span>
@@ -1160,109 +1474,198 @@ export function BillingView({
                 </div>
               </div>
             </div>
-          </SurfacePanel>
 
-          <SurfacePanel
-            title={`Invoices & Payment Transactions (${invoices.length})`}
-            description="Every invoice entry corresponds strictly to a server-verified provider webhook or prorated billing adjustment."
-            headerRight={
-              <FileText className="w-4 h-4 text-[var(--snt-text-muted)]" aria-hidden="true" />
-            }
-            padded={false}
-          >
-            {invoices.length === 0 ? (
-              <EmptyState
-                title="No billing invoices or payment transactions yet"
-                description="Invoices appear here only after a verified subscription payment, prorated plan upgrade, or renewal webhook completes."
-              />
-            ) : (
-              <>
-                <div className="md:hidden divide-y divide-[var(--snt-border)]">
-                  {invoices.map((inv) => (
-                    <div key={inv.id} className="p-4 space-y-2 text-xs">
-                      <div className="flex items-center justify-between gap-2">
-                        <CopyableCode
-                          value={inv.providerInvoiceId}
-                          label={`Copy invoice ${inv.providerInvoiceId}`}
-                        />
-                        <InvoiceStatusText status={inv.status} />
-                      </div>
-                      <p className="text-[var(--snt-text-secondary)]">{inv.description}</p>
-                      <div className="flex items-center justify-between font-mono text-[11px] text-[var(--snt-text-muted)] tabular-nums">
-                        <span>{formatDate(inv.createdAtMs)}</span>
-                        <span className="text-[var(--snt-text-primary)] font-semibold">
-                          {formatUsdCents(inv.amountCents, inv.currency)}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
+            <div className="lg:col-span-7 bg-white border border-neutral-200 rounded-lg overflow-hidden">
+              <div className="px-5 py-4 border-b border-neutral-200 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-sm font-semibold text-neutral-950">
+                    Paddle Catalog Price Mapping
+                  </h2>
+                  <p className="text-xs text-neutral-600">
+                    Centralized environment mapping for Starter, Professional, and Company prices.
+                  </p>
                 </div>
-
-                <div className="hidden md:block overflow-x-auto">
-                  <table className="w-full text-left text-xs border-collapse">
-                    <thead>
-                      <tr className="border-b border-[var(--snt-border)] text-[11px] text-[var(--snt-text-muted)] bg-[var(--snt-bg-table-head)]">
-                        <th className="py-2.5 px-4 font-medium">Invoice Reference</th>
-                        <th className="py-2.5 px-4 font-medium">Date</th>
-                        <th className="py-2.5 px-4 font-medium">Description</th>
-                        <th className="py-2.5 px-4 font-medium">Provider</th>
-                        <th className="py-2.5 px-4 font-medium">Status</th>
-                        <th className="py-2.5 px-4 font-medium text-right">Amount</th>
+                {isAdmin && capabilities?.activeProvider === 'paddle' && (
+                  <button
+                    type="button"
+                    disabled={busyAction === 'verify_catalog'}
+                    onClick={handleVerifyPaddleCatalog}
+                    className={BTN_SECONDARY}
+                  >
+                    Verify Catalog
+                  </button>
+                )}
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-neutral-200 bg-neutral-50 text-[11px] text-neutral-600">
+                      <th className="py-2.5 px-4 font-medium">Plan</th>
+                      <th className="py-2.5 px-4 font-medium">Env Var</th>
+                      <th className="py-2.5 px-4 font-medium">Price ID</th>
+                      <th className="py-2.5 px-4 font-medium">Catalog Check</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-neutral-200">
+                    {priceMappings.map((entry) => (
+                      <tr key={`${entry.planId}_${entry.cadence}`}>
+                        <td className="py-2.5 px-4 font-mono text-neutral-950 whitespace-nowrap">
+                          {entry.planId} ({entry.cadence})
+                        </td>
+                        <td className="py-2.5 px-4 font-mono text-neutral-600 whitespace-nowrap">
+                          {entry.envVar}
+                        </td>
+                        <td className="py-2.5 px-4 font-mono text-neutral-800 whitespace-nowrap">
+                          {entry.priceIdMasked ?? 'Unset'}
+                        </td>
+                        <td className="py-2.5 px-4 font-mono whitespace-nowrap">
+                          {entry.verifiedWithPaddle ? (
+                            <span className="text-emerald-700">
+                              Verified {entry.paddleUnitAmountCents !== null ? formatUsdCents(entry.paddleUnitAmountCents, entry.paddleCurrency || 'USD') : ''}
+                            </span>
+                          ) : entry.configured ? (
+                            <span className="text-neutral-700">Configured (unverified)</span>
+                          ) : (
+                            <span className="text-amber-700">Missing</span>
+                          )}
+                        </td>
                       </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--snt-border)]">
-                      {invoices.map((inv) => (
-                        <tr key={inv.id} className="hover:bg-[var(--snt-bg-hover)]">
-                          <td className="py-2.5 px-4 font-mono text-[var(--snt-text-primary)] whitespace-nowrap">
-                            <CopyableCode
-                              value={inv.providerInvoiceId}
-                              label={`Copy invoice ${inv.providerInvoiceId}`}
-                            />
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          {/* Invoices Table */}
+          <div className="bg-white border border-neutral-200 rounded-lg overflow-hidden">
+            <div className="px-5 py-4 border-b border-neutral-200 flex items-center justify-between">
+              <div>
+                <h2 className="font-display text-sm font-semibold text-neutral-950">
+                  Invoices &amp; Payment History ({invoices.length})
+                </h2>
+                <p className="text-xs text-neutral-600">
+                  Recorded exclusively from verified Paddle transactions, renewals, and refunds.
+                </p>
+              </div>
+              <FileText className="w-4 h-4 text-neutral-500" aria-hidden="true" />
+            </div>
+
+            {invoices.length === 0 ? (
+              <div className="px-6 py-12 text-center space-y-1.5">
+                <p className="text-sm font-medium text-neutral-900">
+                  No invoices or payment transactions yet
+                </p>
+                <p className="text-xs text-neutral-600 max-w-md mx-auto">
+                  Invoices appear automatically after a verified subscription transaction or renewal webhook completes.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-neutral-200 bg-neutral-50 text-[11px] text-neutral-600">
+                      <th className="py-2.5 px-4 font-medium">Reference</th>
+                      <th className="py-2.5 px-4 font-medium">Date</th>
+                      <th className="py-2.5 px-4 font-medium">Description</th>
+                      <th className="py-2.5 px-4 font-medium">Method</th>
+                      <th className="py-2.5 px-4 font-medium">Status</th>
+                      <th className="py-2.5 px-4 font-medium text-right">Amount</th>
+                      <th className="py-2.5 px-4 font-medium text-right">Invoice PDF</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-neutral-200">
+                    {invoices.map((inv) => {
+                      const pdfUrl = invoicePdfUrls[inv.id] ?? inv.hostedInvoiceUrl;
+                      return (
+                        <tr key={inv.id} className="hover:bg-neutral-50">
+                          <td className="py-3 px-4 font-mono text-neutral-950 whitespace-nowrap">
+                            {inv.providerInvoiceId}
                           </td>
-                          <td className="py-2.5 px-4 font-mono text-[var(--snt-text-muted)] whitespace-nowrap">
+                          <td className="py-3 px-4 font-mono text-neutral-600 whitespace-nowrap">
                             {formatDate(inv.createdAtMs)}
                           </td>
-                          <td className="py-2.5 px-4 text-[var(--snt-text-secondary)]">
-                            {inv.description}
+                          <td className="py-3 px-4 text-neutral-700">{inv.description}</td>
+                          <td className="py-3 px-4 font-mono text-neutral-600 whitespace-nowrap">
+                            {inv.paymentMethodSummary || inv.provider.toUpperCase()}
                           </td>
-                          <td className="py-2.5 px-4 font-mono text-[var(--snt-text-muted)] uppercase whitespace-nowrap">
-                            {inv.provider}
-                          </td>
-                          <td className="py-2.5 px-4 whitespace-nowrap">
+                          <td className="py-3 px-4 whitespace-nowrap">
                             <InvoiceStatusText status={inv.status} />
                           </td>
-                          <td className="py-2.5 px-4 text-right font-mono text-[var(--snt-text-primary)] tabular-nums whitespace-nowrap">
+                          <td className="py-3 px-4 text-right font-mono text-neutral-950 tabular-nums whitespace-nowrap">
                             {formatUsdCents(inv.amountCents, inv.currency)}
+                            {inv.taxCents && inv.taxCents > 0 ? (
+                              <span className="block text-[11px] text-neutral-500">
+                                Incl. {formatUsdCents(inv.taxCents, inv.currency)} tax
+                              </span>
+                            ) : null}
                             {inv.refundedAmountCents && inv.refundedAmountCents > 0 ? (
-                              <span className="text-[var(--snt-text-muted)] block text-[11px]">
+                              <span className="block text-[11px] text-neutral-500">
                                 Refunded {formatUsdCents(inv.refundedAmountCents, inv.currency)}
                               </span>
                             ) : null}
                           </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            {pdfUrl ? (
+                              <a
+                                href={pdfUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-950 underline underline-offset-4 hover:text-neutral-700"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>Download PDF</span>
+                              </a>
+                            ) : inv.provider === 'paddle' &&
+                              inv.providerInvoiceId.startsWith('txn_') ? (
+                              <button
+                                type="button"
+                                disabled={busyAction === `pdf_${inv.id}`}
+                                onClick={() => handleLoadInvoicePdf(inv.id)}
+                                className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-700 hover:text-neutral-950 underline underline-offset-4"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>
+                                  {busyAction === `pdf_${inv.id}` ? 'Fetching...' : 'Get PDF'}
+                                </span>
+                              </button>
+                            ) : (
+                              <span className="font-mono text-[11px] text-neutral-400">—</span>
+                            )}
+                          </td>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             )}
-          </SurfacePanel>
+          </div>
         </div>
       )}
 
+      {/* TAB 3: BILLING EVENT LEDGER */}
       {tab === 'events' && (
-        <SurfacePanel
-          title={`Verified Billing Event Ledger (${events.length})`}
-          description="Chronological log of trial activations, HMAC-verified webhooks, plan changes, and out-of-order protections."
-          padded={false}
-        >
+        <div className="bg-white border border-neutral-200 rounded-lg overflow-hidden">
+          <div className="px-5 py-4 border-b border-neutral-200">
+            <h2 className="font-display text-sm font-semibold text-neutral-950">
+              Verified Billing Event Ledger ({events.length})
+            </h2>
+            <p className="text-xs text-neutral-600">
+              Chronological audit record of trial activations, Paddle webhooks, plan changes, and replay protections.
+            </p>
+          </div>
           {events.length === 0 ? (
-            <EmptyState
-              title="No billing lifecycle events recorded yet"
-              description="Trial activations, verified payment webhooks, and plan upgrades will be logged here."
-            />
+            <div className="px-6 py-12 text-center space-y-1.5">
+              <p className="text-sm font-medium text-neutral-900">
+                No billing lifecycle events recorded yet
+              </p>
+              <p className="text-xs text-neutral-600">
+                Verified payment webhooks, renewals, and plan updates appear here.
+              </p>
+            </div>
           ) : (
-            <div className="divide-y divide-[var(--snt-border)]">
+            <div className="divide-y divide-neutral-200">
               {events.map((evt) => (
                 <div
                   key={evt.id}
@@ -1270,252 +1673,270 @@ export function BillingView({
                 >
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-[var(--snt-text-primary)] font-semibold">
+                      <span className="font-mono font-semibold text-neutral-950">
                         {evt.eventType}
                       </span>
-                      <span className="font-mono text-[11px] text-[var(--snt-text-muted)]">
+                      <span className="font-mono text-[11px] text-neutral-500">
                         {evt.statusBefore} → {evt.statusAfter} ({evt.planAfter})
                       </span>
                     </div>
-                    <p className="text-[var(--snt-text-secondary)]">{evt.summary}</p>
-                    <p className="font-mono text-[11px] text-[var(--snt-text-muted)] truncate">
+                    <p className="text-neutral-700">{evt.summary}</p>
+                    <p className="font-mono text-[11px] text-neutral-500 truncate">
                       Provider: {evt.provider} · Event ID: {evt.providerEventId}
                     </p>
                   </div>
-                  <span className="font-mono text-[11px] text-[var(--snt-text-muted)] tabular-nums shrink-0">
+                  <span className="font-mono text-[11px] text-neutral-500 tabular-nums shrink-0">
                     {formatRelativeTime(evt.receivedAtMs)}
                   </span>
                 </div>
               ))}
             </div>
           )}
-        </SurfacePanel>
+        </div>
       )}
 
-      {/* Pre-Checkout Transparent Review Drawer */}
-      <DetailDrawer
-        open={Boolean(checkoutDraft && checkoutDraftPricing)}
-        title="Review Subscription & Checkout Terms"
-        subtitle={
-          checkoutDraft
-            ? `${getBillingPlanSpec(checkoutDraft.planId).name} · ${checkoutDraft.cadence.toUpperCase()}`
-            : undefined
-        }
-        onClose={() => setCheckoutDraft(null)}
-      >
-        {checkoutDraft && checkoutDraftPricing && (
-          <div className="space-y-5 text-xs">
-            <div className="bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-md p-4 space-y-2.5">
+      {/* Pre-Checkout Review Modal (Clean White) */}
+      {checkoutDraft && checkoutDraftPricing && (
+        <div
+          className="fixed inset-0 z-50 bg-neutral-950/50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="checkout-review-title"
+        >
+          <div className="bg-white text-neutral-950 border border-neutral-200 rounded-lg max-w-lg w-full p-6 space-y-5 shadow-xl max-h-[92vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-3 border-b border-neutral-200 pb-4">
+              <div>
+                <h2 id="checkout-review-title" className="font-display text-lg font-semibold text-neutral-950">
+                  Review Subscription &amp; Order Summary
+                </h2>
+                <p className="font-mono text-xs text-neutral-600 mt-0.5">
+                  {checkoutDraftPricing.plan.name} · {checkoutDraft.cadence.toUpperCase()}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCheckoutDraft(null)}
+                aria-label="Close checkout review"
+                className="text-neutral-500 hover:text-neutral-950 p-1"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="bg-neutral-50 border border-neutral-200 rounded-md p-4 space-y-2.5 text-xs">
               <div className="flex justify-between">
-                <span className="text-[var(--snt-text-muted)]">Plan Tier</span>
-                <span className="font-mono text-[var(--snt-text-primary)] font-semibold">
+                <span className="text-neutral-600">Selected Plan</span>
+                <span className="font-mono font-semibold text-neutral-950">
                   {checkoutDraftPricing.plan.name}
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-[var(--snt-text-muted)]">Billing Cadence</span>
-                <span className="font-mono text-[var(--snt-text-secondary)] uppercase">
+                <span className="text-neutral-600">Billing Interval</span>
+                <span className="font-mono uppercase text-neutral-900">
                   {checkoutDraft.cadence}
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-[var(--snt-text-muted)]">Due Today</span>
-                <span className="font-mono text-[var(--snt-ok-text)] font-semibold tabular-nums">
-                  {checkoutDraft.startWithTrial
-                    ? formatUsdCents(0, currency)
-                    : formatUsdCents(checkoutDraftPricing.billedAmountCents ?? 0, currency)}
+                <span className="text-neutral-600">Subtotal</span>
+                <span className="font-mono text-neutral-900 tabular-nums">
+                  {draftPreviewLoading
+                    ? 'Calculating...'
+                    : draftPreview
+                      ? draftPreview.formattedSubtotal
+                      : formatUsdCents(checkoutDraftPricing.billedAmountCents ?? 0, currency)}
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-[var(--snt-text-muted)]">
+                <span className="text-neutral-600">
+                  Estimated Tax ({countryCode}
+                  {draftPreview?.taxRate ? ` · ${draftPreview.taxRate}%` : ''})
+                </span>
+                <span className="font-mono text-neutral-900 tabular-nums">
+                  {draftPreviewLoading
+                    ? 'Calculating...'
+                    : draftPreview
+                      ? draftPreview.formattedTax
+                      : formatUsdCents(0, currency)}
+                </span>
+              </div>
+              <div className="border-t border-neutral-200 pt-2.5 flex justify-between">
+                <span className="font-semibold text-neutral-950">Total Due Today</span>
+                <span className="font-mono text-sm font-semibold text-neutral-950 tabular-nums">
                   {checkoutDraft.startWithTrial
-                    ? `Recurring Charge After ${trialDays}-Day Trial`
-                    : 'Recurring Billing Rate'}
-                </span>
-                <span className="font-mono text-[var(--snt-text-primary)] tabular-nums">
-                  {formatUsdCents(checkoutDraftPricing.billedAmountCents ?? 0, currency)} (
-                  {checkoutDraft.cadence})
+                    ? formatUsdCents(0, draftPreview?.currency ?? currency)
+                    : draftPreview
+                      ? draftPreview.formattedTotal
+                      : formatUsdCents(checkoutDraftPricing.billedAmountCents ?? 0, currency)}
                 </span>
               </div>
-              <div className="flex justify-between">
-                <span className="text-[var(--snt-text-muted)]">Enforced Quotas</span>
-                <span className="font-mono text-[var(--snt-text-primary)]">
-                  {checkoutDraftPricing.plan.agentLimit} agents ·{' '}
-                  {checkoutDraftPricing.plan.auditRetentionDays}d retention
+              <div className="flex justify-between text-[11px] text-neutral-600">
+                <span>
+                  {checkoutDraft.startWithTrial
+                    ? `Recurring after ${companyTrialDays}-day trial`
+                    : 'Recurring rate'}
                 </span>
-              </div>
-            </div>
-
-            <div className="space-y-2.5 text-[var(--snt-text-secondary)] leading-relaxed">
-              <h4 className="font-display text-sm font-semibold text-[var(--snt-text-primary)]">
-                Billing Transparency &amp; Cancellation Policy
-              </h4>
-              <p>
-                <strong className="text-[var(--snt-text-primary)]">Free Trial Terms:</strong>{' '}
-                {checkoutDraft.startWithTrial
-                  ? `You will not be charged during the ${trialDays}-day trial. Trial ends ${formatDate(Date.now() + trialDays * 86_400_000)}.`
-                  : 'Subscription activates immediately upon verified payment webhook confirmation.'}
-              </p>
-              <p>
-                <strong className="text-[var(--snt-text-primary)]">Cancellation:</strong> Cancel
-                anytime from Billing &amp; Subscription to stop future renewals at period end, or
-                cancel immediately.
-              </p>
-              <p>
-                <strong className="text-[var(--snt-text-primary)]">Failed Payment Policy:</strong>{' '}
-                If a renewal charge fails, status moves to{' '}
-                <span className="font-mono text-[var(--snt-warn-text)]">past_due</span> and new
-                agent provisioning pauses until payment succeeds.
-              </p>
-            </div>
-
-            <div className="space-y-2">
-              <p className="text-[var(--snt-text-muted)]">
-                Supported Methods via {capabilities?.providerDisplayName ?? 'Active Provider'}
-              </p>
-              <div className="flex flex-wrap gap-2">
-                {(capabilities?.supportedPaymentMethods ?? []).map((m) => (
-                  <span
-                    key={m}
-                    className="px-2 py-1 font-mono text-[11px] bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-sm text-[var(--snt-text-secondary)]"
-                  >
-                    {normalizePaymentMethodLabel(m)}
-                  </span>
-                ))}
+                <span className="font-mono tabular-nums">
+                  {(draftPreview
+                    ? draftPreview.formattedTotal
+                    : formatUsdCents(checkoutDraftPricing.billedAmountCents ?? 0, currency)) +
+                    ` / ${checkoutDraft.cadence === 'annual' ? 'year' : 'month'}`}
+                </span>
               </div>
             </div>
 
-            {!capabilities?.configured && (
-              <InlineNotice tone="warning">
-                {capabilities?.unconfiguredReason ||
-                  'Payment provider credentials are not configured on this server yet.'}
-              </InlineNotice>
+            {draftPreview?.note && (
+              <p className="text-[11px] text-neutral-600 leading-relaxed">{draftPreview.note}</p>
             )}
 
-            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[var(--snt-border)]">
+            <div className="space-y-2 text-xs text-neutral-700 leading-relaxed">
+              <p>
+                <strong className="text-neutral-950">Activation &amp; Webhooks:</strong> Workspace entitlements activate strictly after Paddle verifies payment via signed webhook.
+              </p>
+              <p>
+                <strong className="text-neutral-950">Cancellation Policy:</strong> Cancel anytime from Billing &amp; Subscription to stop future renewals at period end, or cancel immediately.
+              </p>
+              <p>
+                <strong className="text-neutral-950">Payment Methods:</strong>{' '}
+                {(draftPreview?.availablePaymentMethods ?? capabilities?.supportedPaymentMethods ?? []).length > 0
+                  ? (draftPreview?.availablePaymentMethods ?? capabilities?.supportedPaymentMethods ?? [])
+                      .map((m) => normalizePaymentMethodLabel(m))
+                      .join(', ')
+                  : 'Handled securely in Paddle Checkout'}
+                . Final method availability is determined by Paddle Checkout for your region.
+              </p>
+            </div>
+
+            {capabilities && !capabilities.commercial.purchasingEnabled && (
+              <div className="rounded-md border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+                {capabilities.commercial.purchasingBlockedReason ||
+                  'Paddle checkout credentials or catalog configuration are incomplete on this server.'}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-neutral-200">
               <button
                 type="button"
                 onClick={() => setCheckoutDraft(null)}
-                className={SNT_BTN_SECONDARY}
+                className={BTN_SECONDARY}
               >
                 Back
               </button>
               <button
                 type="button"
-                disabled={!capabilities?.configured || busyAction === 'launch_checkout'}
+                disabled={
+                  !capabilities?.commercial.purchasingEnabled || busyAction === 'launch_checkout'
+                }
                 onClick={handleProceedCheckout}
-                className={SNT_BTN_PRIMARY}
+                className={BTN_PRIMARY}
               >
                 <span>
                   {busyAction === 'launch_checkout'
-                    ? 'Creating Session...'
-                    : 'Proceed to Hosted Checkout'}
+                    ? 'Preparing Checkout...'
+                    : capabilities?.isMockProvider
+                      ? 'Continue to Sandbox Checkout'
+                      : 'Proceed to Paddle Checkout'}
                 </span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
           </div>
-        )}
-      </DetailDrawer>
-
-      {/* Enterprise Sales Drawer */}
-      <DetailDrawer
-        open={enterpriseDrawerOpen}
-        title="SENTINEL Enterprise Security Agreement"
-        subtitle="Custom pricing · Unlimited fleet & 7-year compliance retention"
-        onClose={() => setEnterpriseDrawerOpen(false)}
-      >
-        <div className="space-y-4 text-xs text-[var(--snt-text-secondary)] leading-relaxed">
-          <p>
-            Enterprise agreements include custom SLA guarantees, unlimited autonomous AI agents,
-            dedicated HMAC key custody, SIEM event streaming, and procurement invoicing (Net-30 / PO
-            / Wire).
-          </p>
-          <div className="bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-md p-4 space-y-2">
-            <p className="font-mono text-[var(--snt-text-primary)] font-semibold">
-              Enterprise Provisioning Contact
-            </p>
-            <p>
-              Security Sales &amp; Solutions Engineering:{' '}
-              <span className="font-mono text-[var(--snt-text-primary)]">
-                enterprise@sentinel-security.example
-              </span>
-            </p>
-            <div className="flex flex-wrap items-center gap-2 text-[var(--snt-text-muted)]">
-              <span>Tenant ID to reference:</span>
-              <CopyableCode value={workspace.organization.id} label="Copy tenant ID" />
-            </div>
-          </div>
-          <p className="text-[var(--snt-text-muted)]">
-            Self-serve card checkout is intentionally disabled for custom Enterprise pricing to
-            prevent unauthorized over-provisioning.
-          </p>
         </div>
-      </DetailDrawer>
+      )}
 
-      {/* Cancellation Confirmation Drawer */}
-      <DetailDrawer
-        open={cancelDrawerOpen}
-        title="Cancel Subscription"
-        subtitle={`Current plan: ${currentPlanSpec.name} (${status})`}
-        onClose={() => setCancelDrawerOpen(false)}
-      >
-        <div className="space-y-5 text-xs">
-          <p className="text-[var(--snt-text-secondary)] leading-relaxed">
-            Choose whether to keep your organization covered through the end of the current period
-            or terminate immediately.
-          </p>
-
-          <div>
-            <label className="block text-[var(--snt-text-muted)] mb-1.5">
-              Cancellation Reason (optional, logged to audit trail)
-            </label>
-            <input
-              type="text"
-              value={cancelReason}
-              onChange={(e) => setCancelReason(e.target.value)}
-              placeholder="e.g. Consolidating environments or switching billing accounts"
-              className={SNT_INPUT_CLASS}
-            />
-          </div>
-
-          <div className="space-y-2.5 pt-2">
-            {status === 'active' && (
+      {/* Cancellation Modal (Clean White) */}
+      {cancelDrawerOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-neutral-950/50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="cancel-sub-title"
+        >
+          <div className="bg-white text-neutral-950 border border-neutral-200 rounded-lg max-w-md w-full p-6 space-y-5 shadow-xl">
+            <div className="flex items-start justify-between gap-3 border-b border-neutral-200 pb-3">
+              <div>
+                <h2 id="cancel-sub-title" className="font-display text-lg font-semibold text-neutral-950">
+                  Cancel Subscription
+                </h2>
+                <p className="font-mono text-xs text-neutral-600 mt-0.5">
+                  {currentPlanSpec.name} ({status})
+                </p>
+              </div>
               <button
                 type="button"
-                disabled={busyAction === 'cancel_sub'}
-                onClick={() => handleCancelSubscription(false)}
-                className={`${SNT_BTN_SECONDARY} w-full !py-2.5`}
+                onClick={() => setCancelDrawerOpen(false)}
+                aria-label="Close cancellation dialog"
+                className="text-neutral-500 hover:text-neutral-950 p-1"
               >
-                Cancel at End of Period ({formatDate(sub?.currentPeriodEndMs)})
+                <X className="w-4 h-4" />
               </button>
+            </div>
+
+            <p className="text-xs text-neutral-700 leading-relaxed">
+              Choose whether to keep your workspace active through the end of the current period or terminate immediately.
+            </p>
+
+            <div>
+              <label className="block text-xs font-medium text-neutral-700 mb-1.5">
+                Cancellation Reason (optional, recorded in audit logs)
+              </label>
+              <input
+                type="text"
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                placeholder="e.g. Consolidating environments or switching billing accounts"
+                className="w-full px-3 py-2 text-xs bg-white text-neutral-950 border border-neutral-300 rounded-md focus:outline-none focus:border-neutral-950"
+              />
+            </div>
+
+            {confirmImmediateCancel ? (
+              <div className="rounded-md border border-red-200 bg-red-50 p-3.5 space-y-3 text-xs text-red-900">
+                <p className="font-semibold">
+                  Confirm immediate termination? New agent registration and key issuance will be locked immediately.
+                </p>
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={busyAction === 'cancel_sub'}
+                    onClick={() => setConfirmImmediateCancel(false)}
+                    className={BTN_SECONDARY}
+                  >
+                    Keep Active
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyAction === 'cancel_sub'}
+                    onClick={() => handleCancelSubscription(true)}
+                    className={BTN_CRITICAL}
+                  >
+                    {busyAction === 'cancel_sub' ? 'Canceling...' : 'Confirm Immediate Cancel'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2 pt-1">
+                {status === 'active' && (
+                  <button
+                    type="button"
+                    disabled={busyAction === 'cancel_sub'}
+                    onClick={() => handleCancelSubscription(false)}
+                    className={`${BTN_SECONDARY} w-full py-2.5`}
+                  >
+                    Cancel at Period End ({formatDate(sub?.currentPeriodEndMs)})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={busyAction === 'cancel_sub'}
+                  onClick={() => setConfirmImmediateCancel(true)}
+                  className={`${BTN_CRITICAL} w-full py-2.5`}
+                >
+                  Cancel Immediately &amp; Lock Agent Provisioning
+                </button>
+              </div>
             )}
-            <button
-              type="button"
-              disabled={busyAction === 'cancel_sub'}
-              onClick={() => setConfirmImmediateCancel(true)}
-              className={`${SNT_BTN_CRITICAL} w-full !py-2.5`}
-            >
-              Cancel Immediately &amp; Lock Agent Provisioning
-            </button>
           </div>
         </div>
-      </DetailDrawer>
-
-      <ConfirmActionDialog
-        open={confirmImmediateCancel}
-        title="Cancel Subscription Immediately"
-        description="Immediately terminates your active SENTINEL subscription and locks new agent registration and API key issuance."
-        targetLabel={`${workspace.organization.name} · ${currentPlanSpec.name} (${status})`}
-        consequence="Existing fleet operations beyond active entitlements will be restricted until a new subscription is activated."
-        severity="critical"
-        confirmLabel="Confirm Immediate Cancellation"
-        busy={busyAction === 'cancel_sub'}
-        onConfirm={() => handleCancelSubscription(true)}
-        onCancel={() => {
-          if (busyAction !== 'cancel_sub') setConfirmImmediateCancel(false);
-        }}
-      />
+      )}
     </div>
   );
 }

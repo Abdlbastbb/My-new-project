@@ -90,7 +90,9 @@ import type {
   BillingEventLogRecord,
   BillingInvoiceRecord,
   BillingPlanSpec,
+  BillingTaxPreview,
   OrgSubscriptionRecord,
+  PaddlePriceMappingEntry,
   ProviderCapabilitySnapshot,
   TrialEligibilityRecord,
   computePlanPricing,
@@ -611,6 +613,16 @@ interface SentinelContextValue {
       | 'cancel_immediate',
     checkoutSessionId?: string
   ) => Promise<void>;
+  previewBillingPrice: (input: {
+    planId: SaasPlanId;
+    cadence: BillingCadence;
+    countryCode?: string | null;
+  }) => Promise<BillingTaxPreview>;
+  verifyPaddleCatalog: () => Promise<{
+    priceMappings: PaddlePriceMappingEntry[];
+    capabilities: ProviderCapabilitySnapshot;
+  }>;
+  fetchInvoicePdfUrl: (invoiceId: string) => Promise<{ url: string; invoiceId: string }>;
   retryDlqItem: (itemId: string) => Promise<void>;
   updateModelPricing: (table: ModelPricingTable) => void;
   registerAgent: (input: {
@@ -746,10 +758,11 @@ function tsToMs(value: unknown): number {
 function normalizePlan(plan: unknown): SaasPlanId {
   if (typeof plan !== 'string') return 'STARTER';
   const upper = plan.trim().toUpperCase();
-  if (upper === 'STARTER' || upper === 'PROFESSIONAL' || upper === 'BUSINESS' || upper === 'ENTERPRISE') {
+  if (upper === 'STARTER' || upper === 'PROFESSIONAL' || upper === 'COMPANY') {
     return upper;
   }
   if (upper === 'GROWTH') return 'PROFESSIONAL';
+  if (upper === 'BUSINESS' || upper === 'ENTERPRISE') return 'COMPANY';
   return 'STARTER';
 }
 
@@ -1190,6 +1203,82 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
       await refreshBilling();
     },
     [workspace, getAuthHeaders, refreshBilling]
+  );
+
+  const previewBillingPrice = useCallback(
+    async (input: {
+      planId: SaasPlanId;
+      cadence: BillingCadence;
+      countryCode?: string | null;
+    }): Promise<BillingTaxPreview> => {
+      const res = await fetch('/api/v1/billing/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          planId: input.planId,
+          cadence: input.cadence,
+          countryCode: input.countryCode || undefined,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        preview?: BillingTaxPreview;
+      };
+      if (!res.ok || !data.preview) {
+        throw new Error(data.error || `Unable to preview localized pricing (${res.status}).`);
+      }
+      return data.preview;
+    },
+    []
+  );
+
+  const verifyPaddleCatalog = useCallback(async (): Promise<{
+    priceMappings: PaddlePriceMappingEntry[];
+    capabilities: ProviderCapabilitySnapshot;
+  }> => {
+    if (!workspace) throw new Error('Workspace not initialized');
+    const headers = await getAuthHeaders();
+    const res = await fetch(
+      `/api/v1/billing/paddle/catalog-check?orgId=${encodeURIComponent(workspace.organization.id)}`,
+      { headers }
+    );
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      priceMappings?: PaddlePriceMappingEntry[];
+      capabilities?: ProviderCapabilitySnapshot;
+    };
+    if (!res.ok || !data.priceMappings || !data.capabilities) {
+      throw new Error(data.error || `Paddle catalog verification failed (${res.status}).`);
+    }
+    await refreshBilling();
+    return {
+      priceMappings: data.priceMappings,
+      capabilities: data.capabilities,
+    };
+  }, [workspace, getAuthHeaders, refreshBilling]);
+
+  const fetchInvoicePdfUrl = useCallback(
+    async (invoiceId: string): Promise<{ url: string; invoiceId: string }> => {
+      if (!workspace) throw new Error('Workspace not initialized');
+      const headers = await getAuthHeaders();
+      const res = await fetch(
+        `/api/v1/billing/invoices/${encodeURIComponent(invoiceId)}/pdf?orgId=${encodeURIComponent(workspace.organization.id)}`,
+        { headers }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        url?: string;
+        invoiceId?: string;
+      };
+      if (!res.ok || !data.url) {
+        throw new Error(data.error || `Invoice PDF is unavailable (${res.status}).`);
+      }
+      return {
+        url: data.url,
+        invoiceId: data.invoiceId || invoiceId,
+      };
+    },
+    [workspace, getAuthHeaders]
   );
 
   const refreshIntelligence = useCallback(async () => {
@@ -4588,6 +4677,9 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     openBillingPortal,
     cancelCheckoutSession,
     simulateSandboxBilling,
+    previewBillingPrice,
+    verifyPaddleCatalog,
+    fetchInvoicePdfUrl,
     retryDlqItem,
     updateModelPricing: (table) => setModelPricing(table),
     registerAgent,

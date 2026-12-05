@@ -5503,14 +5503,11 @@ async function startServer(): Promise<void> {
   function parsePlanIdParam(raw: unknown): SaasPlanId | null {
     if (typeof raw !== 'string') return null;
     const upper = raw.trim().toUpperCase();
-    if (
-      upper === 'STARTER' ||
-      upper === 'PROFESSIONAL' ||
-      upper === 'BUSINESS' ||
-      upper === 'ENTERPRISE'
-    ) {
+    if (upper === 'STARTER' || upper === 'PROFESSIONAL' || upper === 'COMPANY') {
       return upper;
     }
+    if (upper === 'GROWTH') return 'PROFESSIONAL';
+    if (upper === 'BUSINESS' || upper === 'ENTERPRISE') return 'COMPANY';
     return null;
   }
 
@@ -5543,6 +5540,41 @@ async function startServer(): Promise<void> {
   app.get('/api/v1/billing/catalog', (_req, res) => {
     try {
       return res.json(billingService.getCatalog());
+    } catch (err) {
+      return sendBillingError(res, err);
+    }
+  });
+
+  // Public-safe localized pricing & tax preview via Paddle PricingPreview API
+  app.post('/api/v1/billing/preview', async (req, res) => {
+    const planId = parsePlanIdParam(req.body?.planId);
+    if (!planId) {
+      return res.status(400).json({ code: 'INVALID_PLAN', error: 'Valid planId is required.' });
+    }
+    const cadence = parseCadenceParam(req.body?.cadence);
+    const countryCode =
+      typeof req.body?.countryCode === 'string' && req.body.countryCode.trim()
+        ? req.body.countryCode.trim().slice(0, 2).toUpperCase()
+        : null;
+    try {
+      const preview = await billingService.previewPricing({ planId, cadence, countryCode });
+      return res.json({ preview });
+    } catch (err) {
+      return sendBillingError(res, err);
+    }
+  });
+
+  // Admin-only live verification of Paddle Price IDs & trial config against Paddle Catalog API
+  app.get('/api/v1/billing/paddle/catalog-check', async (req, res) => {
+    const authResult = await authorizeDashboardRequest(req);
+    if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+    const orgId = typeof req.query.orgId === 'string' && req.query.orgId.trim() ? req.query.orgId.trim() : DEMO_ORG_ID;
+    const orgCheck = resolveDashboardOrg(authResult, orgId, 'admin');
+    if (!orgCheck.ok) return res.status(orgCheck.status).json({ error: orgCheck.error });
+
+    try {
+      const result = await billingService.verifyPaddleCatalog();
+      return res.json(result);
     } catch (err) {
       return sendBillingError(res, err);
     }
@@ -5584,7 +5616,7 @@ async function startServer(): Promise<void> {
     const orgCheck = resolveDashboardOrg(authResult, orgId, 'admin');
     if (!orgCheck.ok) return res.status(orgCheck.status).json({ error: orgCheck.error });
 
-    const planId = parsePlanIdParam(req.body?.planId) ?? 'PROFESSIONAL';
+    const planId = parsePlanIdParam(req.body?.planId) ?? 'COMPANY';
     const cadence = parseCadenceParam(req.body?.cadence);
     const { orgState } = orgCheck;
     try {
@@ -5773,6 +5805,33 @@ async function startServer(): Promise<void> {
     }
   });
 
+  // Retrieve authenticated Paddle invoice PDF URL (viewer+, tenant-scoped)
+  app.get('/api/v1/billing/invoices/:invoiceId/pdf', async (req, res) => {
+    const authResult = await authorizeDashboardRequest(req);
+    if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+
+    const orgId = typeof req.query.orgId === 'string' && req.query.orgId.trim() ? req.query.orgId.trim() : DEMO_ORG_ID;
+    const orgCheck = resolveDashboardOrg(authResult, orgId, 'viewer');
+    if (!orgCheck.ok) return res.status(orgCheck.status).json({ error: orgCheck.error });
+
+    const { orgState } = orgCheck;
+    try {
+      const result = await billingService.getInvoicePdfUrl({
+        org: {
+          organization: orgState.organization,
+          agentCount: orgState.agents.length,
+          memberCount: orgState.members.length,
+          billing: orgState.billing,
+        },
+        invoiceId: req.params.invoiceId,
+      });
+      persistRuntimeSnapshotSync();
+      return res.json(result);
+    } catch (err) {
+      return sendBillingError(res, err);
+    }
+  });
+
   // Mark pending checkout canceled on explicit cancel redirect (admin only; NEVER activates paid status)
   app.post('/api/v1/billing/checkout/:sessionId/cancel', async (req, res) => {
     const authResult = await authorizeDashboardRequest(req);
@@ -5823,6 +5882,7 @@ async function startServer(): Promise<void> {
         staleIgnored: result.staleIgnored,
         status: result.subscription.status,
         planId: result.subscription.planId,
+        cadence: result.subscription.cadence,
       });
     } catch (err) {
       return sendBillingError(res, err);

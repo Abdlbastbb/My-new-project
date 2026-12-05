@@ -42,22 +42,32 @@ export interface BillingPlanSpec {
   features: string[];
 }
 
-// Trials disabled by default on all tiers; Company trial requires Paddle trial configuration + admin approval
+// Trials disabled by default on Starter and Professional; Company 7-day trial requires Paddle trial config + explicit admin approval
 export const DEFAULT_TRIAL_DAYS = 0;
+export const COMPANY_TRIAL_DAYS = 7;
 export const DEFAULT_ANNUAL_DISCOUNT_PCT = 0;
+
+export type PaddleReadinessState =
+  | 'not_configured'
+  | 'sandbox_configured'
+  | 'sandbox_tested'
+  | 'live_credentials_missing'
+  | 'live_account_awaiting_approval'
+  | 'live_account_approved'
+  | 'live_checkout_enabled';
 
 export const BILLING_PLANS: BillingPlanSpec[] = [
   {
     id: 'STARTER',
     name: 'Starter',
-    tagline: 'Execution boundary, Ed25519 capability tokens, and telemetry',
-    audience: 'For individual engineers and early security deployments',
-    monthlyPriceUsd: 29,
+    tagline: 'Execution boundary, Ed25519 capability tokens, and hash-chained audit logs',
+    audience: 'Independent developers, small SaaS teams, and early AI-agent projects',
+    monthlyPriceUsd: 39,
     annualPriceUsd: null,
     allowedCadences: ['monthly'],
     defaultCadence: 'monthly',
     trialAllowed: false,
-    pricingStatus: 'proposed',
+    pricingStatus: 'confirmed',
     agentLimit: 5,
     eventsPerMonthLimit: 50_000,
     eventsPerMonthLabel: '50,000 events / mo',
@@ -65,23 +75,23 @@ export const BILLING_PLANS: BillingPlanSpec[] = [
     seatLimit: 5,
     features: [
       'Up to 5 registered autonomous AI agents',
-      '50,000 guarded telemetry events / month',
       'Policy rules engine & behavioral risk scoring',
       'Ed25519 single-use capability tokens & PEP verification',
-      '30-day hash-chained audit logs · up to 5 RBAC seats',
+      '30-day hash-chained audit logs',
+      'Up to 5 workspace team members with RBAC roles',
     ],
   },
   {
     id: 'PROFESSIONAL',
     name: 'Professional',
-    tagline: 'Human-in-the-loop approvals, intelligence correlations, and connectors',
-    audience: 'For engineering and security teams running production agents',
-    monthlyPriceUsd: 99,
-    annualPriceUsd: 990,
+    tagline: 'Human-in-the-loop approvals, intelligence correlations, and integration SDKs',
+    audience: 'Growing SaaS businesses operating multiple AI agents with advanced governance',
+    monthlyPriceUsd: 129,
+    annualPriceUsd: 1290,
     allowedCadences: ['monthly', 'annual'],
     defaultCadence: 'monthly',
     trialAllowed: false,
-    pricingStatus: 'proposed',
+    pricingStatus: 'confirmed',
     agentLimit: 25,
     eventsPerMonthLimit: 500_000,
     eventsPerMonthLabel: '500,000 events / mo',
@@ -90,24 +100,23 @@ export const BILLING_PLANS: BillingPlanSpec[] = [
     recommended: true,
     features: [
       'Up to 25 registered autonomous AI agents',
-      '500,000 guarded telemetry events / month',
-      'Human-in-the-loop approval workflows & execution TTL locks',
+      'Everything in Starter, plus human-in-the-loop approval workflows & execution TTL locks',
       'Security intelligence correlations & incident response workflows',
       '90-day server-MAC cryptographic audit explorer & CSV/PDF exports',
-      'Up to 20 RBAC team seats · n8n, LangChain, OpenAI & Gemini connectors',
+      'Up to 20 RBAC team members · LangChain, LangGraph, OpenAI, Gemini & n8n integration SDKs',
     ],
   },
   {
     id: 'COMPANY',
     name: 'Company',
-    tagline: 'Multi-agent blast radius defense, kill switch, and enterprise alerting',
-    audience: 'For multi-team organizations operating regulated AI fleets',
+    tagline: 'Centralized administration, attack-path analysis, and fleet emergency kill switch',
+    audience: 'Organizations requiring centralized administration, governance, and security oversight',
     monthlyPriceUsd: null,
-    annualPriceUsd: 2400,
+    annualPriceUsd: 3600,
     allowedCadences: ['annual'],
     defaultCadence: 'annual',
-    trialAllowed: true, // Strictly gated on Paddle trial config + explicit admin approval
-    pricingStatus: 'proposed',
+    trialAllowed: true, // Strictly gated: exclusive to Company, requires Paddle trial config + explicit admin approval
+    pricingStatus: 'confirmed',
     agentLimit: 150,
     eventsPerMonthLimit: 3_000_000,
     eventsPerMonthLabel: '3,000,000 events / mo',
@@ -115,10 +124,10 @@ export const BILLING_PLANS: BillingPlanSpec[] = [
     seatLimit: 100,
     features: [
       'Up to 150 registered autonomous AI agents',
-      '3,000,000 guarded telemetry events / month',
-      'Attack-path analysis & automated containment response rules',
-      'Multi-agent emergency kill switch & universal resource enforcement',
-      '365-day server-MAC audit retention · up to 100 RBAC seats',
+      'Everything in Professional, plus organization-level settings & governance oversight',
+      'Attack-path blast radius analysis & automated containment policies',
+      'Multi-agent emergency kill switch & universal resource PEP enforcement',
+      '365-day server-MAC audit retention & up to 100 RBAC team members',
       'Outbound signed Slack & PagerDuty alert webhooks',
     ],
   },
@@ -286,6 +295,11 @@ export interface AdminCommercialConfig {
   allRequiredPriceIdsConfigured: boolean;
   companyTrialApprovedByAdmin: boolean;
   companyTrialDays: number;
+  liveAccountApproved: boolean;
+  liveCheckoutEnabled: boolean;
+  sandboxTested: boolean;
+  readinessState: PaddleReadinessState;
+  readinessLabel: string;
   confirmedAtMs: number | null;
   confirmedByEmail: string | null;
   priceMappings: PaddlePriceMappingEntry[];
@@ -300,6 +314,8 @@ export interface ProviderCapabilitySnapshot {
   clientTokenConfigured: boolean;
   paddleClientToken: string | null;
   environment: 'sandbox' | 'production';
+  readinessState: PaddleReadinessState;
+  readinessLabel: string;
   isMockProvider: boolean;
   supportedPaymentMethods: PaymentMethodType[];
   paypal: PayPalAvailabilityInfo;
@@ -321,13 +337,18 @@ export interface BillingTaxPreview {
   planId: SaasPlanId;
   cadence: BillingCadence;
   currency: string;
-  countryCode: string;
+  countryCode: string | null;
   subtotalCents: number;
   taxCents: number;
   totalCents: number;
+  formattedSubtotal: string;
+  formattedTax: string;
+  formattedTotal: string;
   taxRate: string | null;
   taxSource: 'paddle_pricing_preview' | 'estimated_pre_tax';
   paypalAvailable: boolean;
+  availablePaymentMethods: PaymentMethodType[];
+  trialPeriodDays: number;
   note?: string;
 }
 

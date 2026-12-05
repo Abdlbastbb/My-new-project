@@ -6,7 +6,9 @@ import {
   computeRemainingTrialMs,
   createInitialSubscriptionRecord,
   evaluateSubscriptionEntitlements,
+  formatCentsAmount,
   getBillingPlanSpec,
+  isCadenceSupportedForPlan,
   isPlanDowngrade,
   isPlanUpgrade,
   normalizeCurrencyCode,
@@ -14,6 +16,7 @@ import {
   type BillingCheckoutSessionRecord,
   type BillingEventLogRecord,
   type BillingInvoiceRecord,
+  type BillingTaxPreview,
   type OrgSubscriptionRecord,
   type PaymentProviderId,
   type ProviderCapabilitySnapshot,
@@ -24,6 +27,7 @@ import type { AuditLogRecord, OrganizationRecord, SaasPlanId } from '../../src/l
 import {
   BillingConfigurationError,
   MockSandboxProviderAdapter,
+  PaddleProviderAdapter,
   getBillingConfigFromEnv,
   getProviderAdapter,
   type CanonicalBillingEventType,
@@ -91,17 +95,92 @@ export class BillingService {
     const capabilities = this.getCapabilities();
     const plans = BILLING_PLANS.map((plan) => ({
       ...plan,
-      monthlyPricing: computePlanPricing(plan.id, 'monthly', cfg.annualDiscountPct),
-      annualPricing: computePlanPricing(plan.id, 'annual', cfg.annualDiscountPct),
+      trialAllowed: plan.id === 'COMPANY' && capabilities.companyTrialEnabled,
+      monthlyPricing: computePlanPricing(plan.id, 'monthly'),
+      annualPricing: computePlanPricing(plan.id, 'annual'),
     }));
     return {
       currency: cfg.currency,
-      trialDays: cfg.trialDays,
+      trialDays: capabilities.companyTrialEnabled ? capabilities.companyTrialDays : 0,
       annualDiscountPct: cfg.annualDiscountPct,
       defaultTrialMode: cfg.defaultTrialMode,
       capabilities,
       plans,
     };
+  }
+
+  async verifyPaddleCatalog() {
+    const adapter = new PaddleProviderAdapter();
+    const priceMappings = await adapter.verifyCatalogPrices();
+    return {
+      priceMappings,
+      capabilities: this.getCapabilities(),
+    };
+  }
+
+  async previewPricing(params: {
+    planId: SaasPlanId;
+    cadence: BillingCadence;
+    countryCode?: string | null;
+  }): Promise<BillingTaxPreview> {
+    if (!isCadenceSupportedForPlan(params.planId, params.cadence)) {
+      throw new BillingConfigurationError(
+        'INVALID_BILLING_CADENCE',
+        `Plan ${params.planId} does not support ${params.cadence} billing.`,
+        400
+      );
+    }
+    const cfg = this.getConfig();
+    if (cfg.providerId === 'paddle') {
+      const paddle = new PaddleProviderAdapter();
+      return paddle.previewPricing(params);
+    }
+    const pricing = computePlanPricing(params.planId, params.cadence);
+    const subtotalCents = pricing.billedAmountCents ?? 0;
+    const caps = this.getCapabilities();
+    return {
+      planId: params.planId,
+      cadence: params.cadence,
+      currency: cfg.currency,
+      countryCode: params.countryCode?.trim().toUpperCase() || null,
+      subtotalCents,
+      taxCents: 0,
+      totalCents: subtotalCents,
+      formattedSubtotal: formatCentsAmount(subtotalCents, cfg.currency),
+      formattedTax: formatCentsAmount(0, cfg.currency),
+      formattedTotal: formatCentsAmount(subtotalCents, cfg.currency),
+      taxRate: null,
+      taxSource: 'estimated_pre_tax',
+      paypalAvailable: caps.paypal.available,
+      availablePaymentMethods: caps.supportedPaymentMethods,
+      trialPeriodDays: params.planId === 'COMPANY' && caps.companyTrialEnabled ? caps.companyTrialDays : 0,
+    };
+  }
+
+  async getInvoicePdfUrl(params: {
+    org: BillingHostOrgContext;
+    invoiceId: string;
+  }): Promise<{ url: string; invoiceId: string }> {
+    const invoice = params.org.billing.invoices.find(
+      (i) => i.id === params.invoiceId || i.providerInvoiceId === params.invoiceId
+    );
+    if (!invoice) {
+      throw new BillingConfigurationError('INVOICE_NOT_FOUND', 'Billing invoice not found.', 404);
+    }
+    if (invoice.hostedInvoiceUrl) {
+      return { url: invoice.hostedInvoiceUrl, invoiceId: invoice.id };
+    }
+    if (invoice.provider === 'paddle' && invoice.providerInvoiceId.startsWith('txn_')) {
+      const paddle = new PaddleProviderAdapter();
+      const url = await paddle.getInvoicePdfUrl(invoice.providerInvoiceId);
+      invoice.hostedInvoiceUrl = url;
+      return { url, invoiceId: invoice.id };
+    }
+    throw new BillingConfigurationError(
+      'INVOICE_PDF_UNAVAILABLE',
+      'Official PDF invoice download is only available for settled Paddle Billing transactions.',
+      404
+    );
   }
 
   exportGlobalSnapshot(): PersistedBillingGlobalSnapshot {
@@ -195,6 +274,17 @@ export class BillingService {
     actorUid: string,
     actorEmail: string
   ): TrialEligibilityRecord {
+    const caps = this.getCapabilities();
+    if (!caps.companyTrialEnabled || caps.companyTrialDays <= 0) {
+      return {
+        orgHasUsedTrial: false,
+        principalHasUsedTrial: false,
+        eligible: false,
+        reason:
+          'Free trials are disabled on Starter and Professional. A 7-day Company trial is available only when explicitly enabled by an administrator and configured in Paddle.',
+      };
+    }
+
     const sub = org.billing.subscription;
     const orgHasUsedTrial = Boolean(sub.trialStartedAtMs && sub.trialStartedAtMs > 0);
     if (orgHasUsedTrial) {
@@ -202,7 +292,7 @@ export class BillingService {
         orgHasUsedTrial: true,
         principalHasUsedTrial: true,
         eligible: false,
-        reason: 'This organization has already used its 7-day free trial.',
+        reason: 'This organization has already used its 7-day Company trial.',
       };
     }
     if (sub.status === 'active') {
@@ -353,19 +443,28 @@ export class BillingService {
     const nowMs = params.nowMs ?? Date.now();
     this.refreshSubscriptionLifecycle(params.org, nowMs);
 
-    if (params.planId === 'ENTERPRISE') {
+    if (params.planId !== 'COMPANY') {
       throw new BillingConfigurationError(
-        'CUSTOM_PLAN_REQUIRES_SALES',
-        'Enterprise trials are provisioned directly by SENTINEL Solutions Engineering. Select Starter, Professional, or Business for self-serve 7-day trials.',
+        'TRIAL_NOT_AVAILABLE_FOR_PLAN',
+        'Starter ($39/mo) and Professional ($129/mo or $1,290/yr) do not include a free trial.',
         400
       );
     }
 
     const cfg = this.getConfig();
-    if (cfg.defaultTrialMode === 'payment_method_required') {
+    const caps = this.getCapabilities();
+    if (!caps.companyTrialEnabled || caps.companyTrialDays !== 7) {
+      throw new BillingConfigurationError(
+        'TRIAL_NOT_ENABLED',
+        'The 7-day Company trial requires explicit administrator approval (PADDLE_COMPANY_TRIAL_APPROVED=true and PADDLE_COMPANY_TRIAL_DAYS=7) and Paddle price trial configuration.',
+        403
+      );
+    }
+
+    if (cfg.providerId !== 'mock') {
       throw new BillingConfigurationError(
         'PAYMENT_METHOD_REQUIRED_FOR_TRIAL',
-        'This deployment requires initiating the 7-day trial through hosted provider checkout.',
+        'This deployment requires initiating the 7-day Company trial through Paddle Checkout.',
         400
       );
     }
@@ -382,12 +481,12 @@ export class BillingService {
     const sub = params.org.billing.subscription;
     const prevStatus = sub.status;
     const prevPlan = sub.planId;
-    const trialMs = cfg.trialDays * 86_400_000;
+    const trialMs = caps.companyTrialDays * 86_400_000;
     const spec = getBillingPlanSpec(params.planId);
 
-    sub.planId = params.planId;
+    sub.planId = 'COMPANY';
     sub.pendingPlanId = null;
-    sub.cadence = params.cadence ?? 'monthly';
+    sub.cadence = 'annual';
     sub.status = 'trialing';
     sub.trialMode = 'no_payment_method';
     sub.trialStartedAtMs = nowMs;
@@ -399,7 +498,7 @@ export class BillingService {
     sub.pastDueSinceMs = null;
     sub.updatedAtMs = nowMs;
 
-    params.org.organization.plan = params.planId;
+    params.org.organization.plan = 'COMPANY';
     params.org.organization.retentionDays = spec.auditRetentionDays;
     params.org.organization.updatedAtMs = nowMs;
 
@@ -411,11 +510,11 @@ export class BillingService {
       provider: sub.provider ?? cfg.providerId,
       providerEventId: `local_trial_start_${nowMs}`,
       eventType: 'trial.started',
-      summary: `Activated ${cfg.trialDays}-day free trial on ${spec.name} plan (no card required).`,
+      summary: `Activated ${caps.companyTrialDays}-day Company trial (admin approved).`,
       statusBefore: prevStatus,
       statusAfter: 'trialing',
       planBefore: prevPlan,
-      planAfter: params.planId,
+      planAfter: 'COMPANY',
       eventTimestampMs: nowMs,
       receivedAtMs: nowMs,
     });
@@ -426,7 +525,7 @@ export class BillingService {
       action: 'BILLING_TRIAL_STARTED',
       targetId: params.org.organization.id,
       severity: 'LOW',
-      summary: `Started ${cfg.trialDays}-day free trial on ${spec.name} tier (expires ${new Date(sub.trialEndsAtMs).toISOString()}).`,
+      summary: `Started ${caps.companyTrialDays}-day Company trial (expires ${new Date(sub.trialEndsAtMs).toISOString()}).`,
     });
 
     return sub;
@@ -446,21 +545,36 @@ export class BillingService {
     const nowMs = params.nowMs ?? Date.now();
     this.refreshSubscriptionLifecycle(params.org, nowMs);
 
-    if (params.planId === 'ENTERPRISE') {
+    if (!isCadenceSupportedForPlan(params.planId, params.cadence)) {
       throw new BillingConfigurationError(
-        'CUSTOM_PLAN_REQUIRES_SALES',
-        'Enterprise custom plans require custom contract invoicing rather than self-serve checkout.',
+        'INVALID_BILLING_CADENCE',
+        `Plan ${params.planId} does not support ${params.cadence} billing.`,
         400
       );
     }
 
     const cfg = this.getConfig();
+    const caps = this.getCapabilities();
     if (params.startWithTrial) {
+      if (params.planId !== 'COMPANY') {
+        throw new BillingConfigurationError(
+          'TRIAL_NOT_AVAILABLE_FOR_PLAN',
+          'Free trials are not offered on Starter or Professional plans.',
+          400
+        );
+      }
+      if (!caps.companyTrialEnabled || caps.companyTrialDays !== 7) {
+        throw new BillingConfigurationError(
+          'TRIAL_NOT_ENABLED',
+          '7-day Company trial is only available when explicitly approved by an administrator and configured in Paddle.',
+          403
+        );
+      }
       const eligibility = this.checkTrialEligibility(params.org, params.actorUid, params.actorEmail);
       if (!eligibility.eligible) {
         throw new BillingConfigurationError(
           'TRIAL_ALREADY_USED',
-          eligibility.reason || '7-day trial has already been claimed.',
+          eligibility.reason || '7-day Company trial has already been claimed.',
           409
         );
       }
@@ -478,17 +592,19 @@ export class BillingService {
       orgName: params.org.organization.name,
       customerEmail: params.actorEmail,
       customerUid: params.actorUid,
+      providerCustomerId: params.org.billing.subscription.providerCustomerId,
       planId: params.planId,
       cadence: params.cadence,
       startWithTrial: params.startWithTrial,
-      trialDays: cfg.trialDays,
+      trialDays: caps.companyTrialEnabled ? caps.companyTrialDays : 0,
       trialMode: params.startWithTrial ? 'payment_method_required' : 'no_payment_method',
       successUrl,
       cancelUrl,
       annualDiscountPct: cfg.annualDiscountPct,
     });
 
-    const pricing = computePlanPricing(params.planId, params.cadence, cfg.annualDiscountPct);
+    const pricing = computePlanPricing(params.planId, params.cadence);
+    const amountCents = params.startWithTrial ? 0 : pricing.billedAmountCents ?? 0;
     const session: BillingCheckoutSessionRecord = {
       id: sessionId,
       orgId: params.org.organization.id,
@@ -499,10 +615,13 @@ export class BillingService {
       cadence: params.cadence,
       startWithTrial: params.startWithTrial,
       trialMode: params.startWithTrial ? 'payment_method_required' : 'no_payment_method',
-      amountCents: params.startWithTrial ? 0 : pricing.billedAmountCents ?? 0,
+      subtotalCents: amountCents,
+      taxCents: 0,
+      amountCents,
       currency: cfg.currency,
       status: 'pending',
       checkoutUrl: result.checkoutUrl,
+      paddleTransactionId: result.paddleTransactionId ?? null,
       isSandboxCheckout: result.isSandboxCheckout,
       createdAtMs: nowMs,
       expiresAtMs: nowMs + 30 * 60_000,
@@ -524,16 +643,18 @@ export class BillingService {
   async createCustomerPortalSession(params: {
     org: BillingHostOrgContext;
     originUrl: string;
-  }): Promise<{ portalUrl: string; isSandboxPortal: boolean }> {
+  }): Promise<{ portalUrl: string; isSandboxPortal: boolean; provider: string }> {
     const sub = params.org.billing.subscription;
     const providerId = sub.provider ?? this.getConfig().providerId;
     const adapter = getProviderAdapter(providerId);
     const cleanOrigin = params.originUrl.replace(/\/+$/, '');
-    return adapter.createPortalSession({
+    const res = await adapter.createPortalSession({
       orgId: params.org.organization.id,
       providerCustomerId: sub.providerCustomerId,
+      providerSubscriptionId: sub.providerSubscriptionId,
       returnUrl: `${cleanOrigin}/?nav=billing`,
     });
+    return { ...res, provider: adapter.displayName };
   }
 
   async changeSubscriptionPlan(params: {
@@ -550,14 +671,6 @@ export class BillingService {
     this.refreshSubscriptionLifecycle(params.org, nowMs);
     const sub = params.org.billing.subscription;
 
-    if (params.targetPlanId === 'ENTERPRISE') {
-      throw new BillingConfigurationError(
-        'CUSTOM_PLAN_REQUIRES_SALES',
-        'Enterprise plans require custom sales provisioning.',
-        400
-      );
-    }
-
     if (sub.status !== 'active' && sub.status !== 'trialing') {
       throw new BillingConfigurationError(
         'NO_ACTIVE_SUBSCRIPTION',
@@ -566,7 +679,15 @@ export class BillingService {
       );
     }
 
-    const nextCadence = params.cadence ?? sub.cadence;
+    const targetSpec = getBillingPlanSpec(params.targetPlanId);
+    const nextCadence = params.cadence ?? targetSpec.defaultCadence;
+    if (!isCadenceSupportedForPlan(params.targetPlanId, nextCadence)) {
+      throw new BillingConfigurationError(
+        'INVALID_BILLING_CADENCE',
+        `Plan ${targetSpec.name} does not support ${nextCadence} billing.`,
+        400
+      );
+    }
     if (params.targetPlanId === sub.planId && nextCadence === sub.cadence) {
       throw new BillingConfigurationError(
         'UNCHANGED_PLAN',
@@ -575,7 +696,6 @@ export class BillingService {
       );
     }
 
-    const targetSpec = getBillingPlanSpec(params.targetPlanId);
     if (isPlanDowngrade(sub.planId, params.targetPlanId) && params.org.agentCount > targetSpec.agentLimit) {
       throw new BillingConfigurationError(
         'DOWNGRADE_QUOTA_CONFLICT',
@@ -591,6 +711,20 @@ export class BillingService {
       !upgrade && params.effectiveAt === 'period_end' && sub.status === 'active'
         ? 'period_end'
         : 'immediate';
+
+    if (
+      sub.provider === 'paddle' &&
+      sub.providerSubscriptionId &&
+      sub.providerSubscriptionId.startsWith('sub_')
+    ) {
+      await new PaddleProviderAdapter().updateRemoteSubscriptionPlan({
+        providerSubscriptionId: sub.providerSubscriptionId,
+        planId: params.targetPlanId,
+        cadence: nextCadence,
+        effectiveAt: effectiveMode,
+        orgId: params.org.organization.id,
+      });
+    }
 
     const cfg = this.getConfig();
     if (effectiveMode === 'period_end') {
@@ -622,8 +756,8 @@ export class BillingService {
       return { subscription: sub, changeType: 'scheduled_downgrade' as const, invoice: null };
     }
 
-    const oldPricing = computePlanPricing(prevPlan, sub.cadence, cfg.annualDiscountPct);
-    const newPricing = computePlanPricing(params.targetPlanId, nextCadence, cfg.annualDiscountPct);
+    const oldPricing = computePlanPricing(prevPlan, sub.cadence);
+    const newPricing = computePlanPricing(params.targetPlanId, nextCadence);
 
     let generatedInvoice: BillingInvoiceRecord | null = null;
     if (sub.status === 'active' && upgrade && newPricing.billedAmountCents && oldPricing.billedAmountCents) {
@@ -711,6 +845,17 @@ export class BillingService {
     }
 
     const prevStatus = sub.status;
+    if (
+      sub.provider === 'paddle' &&
+      sub.providerSubscriptionId &&
+      sub.providerSubscriptionId.startsWith('sub_')
+    ) {
+      await new PaddleProviderAdapter().cancelRemoteSubscription({
+        providerSubscriptionId: sub.providerSubscriptionId,
+        immediate: Boolean(params.immediate || sub.status === 'trialing' || sub.status === 'past_due'),
+      });
+    }
+
     if (params.immediate || sub.status === 'trialing' || sub.status === 'past_due') {
       sub.status = 'canceled';
       sub.cancelAtPeriodEnd = false;
@@ -852,6 +997,7 @@ export class BillingService {
 
     if (verified.providerCustomerId) sub.providerCustomerId = verified.providerCustomerId;
     if (verified.providerSubscriptionId) sub.providerSubscriptionId = verified.providerSubscriptionId;
+    if (verified.paymentMethodSummary) sub.lastPaymentMethodSummary = verified.paymentMethodSummary;
     sub.provider = verified.provider;
     sub.lastWebhookEventId = verified.providerEventId;
     sub.lastWebhookEventAtMs = verified.eventTimestampMs;
@@ -898,7 +1044,7 @@ export class BillingService {
         org.organization.retentionDays = spec.auditRetentionDays;
         org.organization.updatedAtMs = nowMs;
 
-        const pricing = computePlanPricing(targetPlan, targetCadence, cfg.annualDiscountPct);
+        const pricing = computePlanPricing(targetPlan, targetCadence);
         const chargedCents =
           typeof verified.amountCents === 'number'
             ? verified.amountCents
@@ -915,8 +1061,11 @@ export class BillingService {
             subscriptionId: sub.providerSubscriptionId,
             planId: targetPlan,
             cadence: targetCadence,
+            subtotalCents: verified.subtotalCents,
+            taxCents: verified.taxCents,
             amountCents: chargedCents,
             currency: verified.currency || cfg.currency,
+            paymentMethodSummary: verified.paymentMethodSummary ?? sub.lastPaymentMethodSummary,
             status: 'paid',
             description: `${spec.name} plan (${targetCadence}) activation`,
             periodStartMs: sub.currentPeriodStartMs ?? nowMs,
@@ -932,7 +1081,7 @@ export class BillingService {
       case 'invoice.paid': {
         const effectivePlan = sub.pendingPlanId ?? targetPlan;
         const spec = getBillingPlanSpec(effectivePlan);
-        const pricing = computePlanPricing(effectivePlan, targetCadence, cfg.annualDiscountPct);
+        const pricing = computePlanPricing(effectivePlan, targetCadence);
         sub.planId = effectivePlan;
         sub.pendingPlanId = null;
         sub.cadence = targetCadence;
@@ -959,8 +1108,11 @@ export class BillingService {
           subscriptionId: sub.providerSubscriptionId,
           planId: effectivePlan,
           cadence: targetCadence,
+          subtotalCents: verified.subtotalCents,
+          taxCents: verified.taxCents,
           amountCents,
           currency: verified.currency || cfg.currency,
+          paymentMethodSummary: verified.paymentMethodSummary ?? sub.lastPaymentMethodSummary,
           status: 'paid',
           description: `${spec.name} (${targetCadence}) subscription invoice`,
           periodStartMs: sub.currentPeriodStartMs,
@@ -968,7 +1120,7 @@ export class BillingService {
           hostedInvoiceUrl: verified.hostedInvoiceUrl ?? null,
           createdAtMs: verified.eventTimestampMs,
         });
-        summary = `Verified payment for ${spec.name} (${targetCadence}) — $${(amountCents / 100).toFixed(2)} ${verified.currency || cfg.currency}.`;
+        summary = `Verified payment for ${spec.name} (${targetCadence}) — ${formatCentsAmount(amountCents, verified.currency || cfg.currency)}.`;
         break;
       }
 
@@ -977,7 +1129,7 @@ export class BillingService {
         sub.status = 'past_due';
         sub.pastDueSinceMs = sub.pastDueSinceMs ?? verified.eventTimestampMs;
         sub.lastPaymentStatus = 'failed';
-        const pricing = computePlanPricing(sub.planId, sub.cadence, cfg.annualDiscountPct);
+        const pricing = computePlanPricing(sub.planId, sub.cadence);
         if (verified.providerInvoiceId || verified.amountCents) {
           this.upsertInvoice(org, {
             id: `inv_${crypto.randomBytes(6).toString('hex')}`,
@@ -1210,7 +1362,9 @@ export class BillingService {
       } else {
         eventType = 'checkout.completed';
         if (session.startWithTrial) {
-          trialEndsAtMs = nowMs + cfg.trialDays * 86_400_000;
+          const caps = this.getCapabilities();
+          const days = caps.companyTrialDays || cfg.trialDays || 7;
+          trialEndsAtMs = nowMs + days * 86_400_000;
           amountCents = 0;
           this.recordTrialClaim(
             params.org.organization.id,
@@ -1225,7 +1379,7 @@ export class BillingService {
     } else if (params.action === 'renew') {
       eventType = 'invoice.paid';
       amountCents =
-        computePlanPricing(planId, cadence, cfg.annualDiscountPct).billedAmountCents ?? 0;
+        computePlanPricing(planId, cadence).billedAmountCents ?? 0;
     } else if (params.action === 'payment_failed') {
       eventType = 'invoice.payment_failed';
     } else if (params.action === 'refund_latest') {

@@ -11,6 +11,7 @@ import {
   ShieldAlert,
   Terminal,
 } from 'lucide-react';
+import { computePlanPricing, type BillingCadence } from '../lib/billingDomain';
 import { SAAS_PLANS } from '../lib/sentinelEngine';
 import { useSentinel } from '../lib/sentinelStore';
 import { SentinelBrandLockup, SentinelMark } from './SentinelBrand';
@@ -35,12 +36,14 @@ export function AuthGate({ initialAuthMode = 'signin' }: { initialAuthMode?: Aut
     refreshVerificationStatus,
     logout,
     enterDemoMode,
+    billingCatalog,
     errorMessage,
     clearError,
   } = useSentinel();
 
   const [activeSection, setActiveSection] = useState<PublicSection>('overview');
   const [authTab, setAuthTab] = useState<AuthTab>(initialAuthMode);
+  const [pricingCadence, setPricingCadence] = useState<BillingCadence>('monthly');
   const [workspaceName, setWorkspaceName] = useState('Northstar AI Operations');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -675,86 +678,165 @@ export function AuthGate({ initialAuthMode = 'signin' }: { initialAuthMode?: Aut
           </section>
         )}
 
-        {/* Plans */}
+        {/* Plans — Clean White Commercial Interface */}
         {activeSection === 'pricing' && (
-          <section className="space-y-6">
-            <div className="space-y-1.5">
-              <p className="text-[11px] font-mono uppercase tracking-[0.12em] text-[var(--snt-text-muted)]">
-                Commercial Tiers
-              </p>
-              <h1 className="font-display text-2xl font-semibold text-[var(--snt-text-primary)]">
-                Workspace Plan Entitlements
-              </h1>
-              <p className="text-xs text-[var(--snt-text-secondary)]">
-                Starter ($29/mo), Professional ($79/mo), and Business ($199/mo) include a 7-day free trial and 20% annual savings with webhook-verified provider billing inside Billing &amp; Subscription.
-              </p>
-            </div>
+          <section className="bg-white text-neutral-950 border border-neutral-200 rounded-lg p-6 sm:p-8 space-y-8">
+            <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-neutral-200 pb-6">
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-mono uppercase tracking-[0.12em] text-neutral-500">
+                  Commercial Pricing
+                </p>
+                <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-neutral-950">
+                  Simple, Transparent Workspace Licensing
+                </h1>
+                <p className="text-sm text-neutral-600 max-w-2xl">
+                  All base rates are in USD. Localized taxes and currency previews are calculated via Paddle Billing prior to checkout.
+                </p>
+              </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-              {SAAS_PLANS.map((plan) => (
-                <div
-                  key={plan.id}
-                  className={`bg-[var(--snt-bg-surface)] border rounded-md p-5 flex flex-col justify-between space-y-5 ${
-                    plan.id === 'BUSINESS'
-                      ? 'border-[var(--snt-text-primary)]'
-                      : 'border-[var(--snt-border)]'
+              <div
+                className="inline-flex items-center border border-neutral-300 rounded-md p-0.5 bg-neutral-100 self-start"
+                role="group"
+                aria-label="Billing interval toggle"
+              >
+                <button
+                  type="button"
+                  onClick={() => setPricingCadence('monthly')}
+                  className={`px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                    pricingCadence === 'monthly'
+                      ? 'bg-neutral-950 text-white'
+                      : 'text-neutral-700 hover:text-neutral-950'
                   }`}
                 >
-                  <div className="space-y-3">
-                    <div>
+                  Monthly
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPricingCadence('annual')}
+                  className={`px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                    pricingCadence === 'annual'
+                      ? 'bg-neutral-950 text-white'
+                      : 'text-neutral-700 hover:text-neutral-950'
+                  }`}
+                >
+                  Annual Billing
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+              {SAAS_PLANS.map((plan) => {
+                const effectiveCadence: BillingCadence =
+                  plan.id === 'STARTER'
+                    ? 'monthly'
+                    : plan.id === 'COMPANY'
+                      ? 'annual'
+                      : pricingCadence;
+                const pricing = computePlanPricing(plan.id, effectiveCadence);
+                const companyTrialEnabled = Boolean(
+                  plan.id === 'COMPANY' && billingCatalog?.capabilities?.companyTrialEnabled
+                );
+
+                return (
+                  <div
+                    key={plan.id}
+                    className={`rounded-lg p-6 flex flex-col justify-between space-y-6 bg-white ${
+                      plan.id === 'PROFESSIONAL'
+                        ? 'border-2 border-neutral-950'
+                        : 'border border-neutral-200'
+                    }`}
+                  >
+                    <div className="space-y-4">
                       <div className="flex items-center justify-between gap-2">
-                        <p className="font-mono text-[11px] text-[var(--snt-text-muted)]">{plan.id}</p>
-                        {plan.id === 'BUSINESS' && (
-                          <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--snt-text-primary)]">
-                            Recommended
+                        <span className="font-mono text-[11px] uppercase tracking-wider text-neutral-500">
+                          {plan.id}
+                        </span>
+                        {plan.id === 'PROFESSIONAL' && (
+                          <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-neutral-950">
+                            Most Popular
+                          </span>
+                        )}
+                        {plan.id === 'COMPANY' && companyTrialEnabled && (
+                          <span className="font-mono text-[11px] font-medium text-neutral-700">
+                            7-day trial available
                           </span>
                         )}
                       </div>
-                      <h2 className="font-display text-lg font-semibold text-[var(--snt-text-primary)]">
-                        {plan.name}
-                      </h2>
-                      <p className="font-mono text-xl font-semibold text-[var(--snt-text-primary)] mt-1 tabular-nums">
-                        {plan.monthlyPriceLabel}
-                      </p>
-                      <p className="text-xs text-[var(--snt-text-secondary)] mt-1">{plan.audience}</p>
+
+                      <div>
+                        <h2 className="font-display text-xl font-semibold text-neutral-950">
+                          {plan.name}
+                        </h2>
+                        <div className="mt-2 flex items-baseline gap-1.5">
+                          <span className="font-mono text-3xl font-semibold text-neutral-950 tabular-nums">
+                            {pricing.displayAmount}
+                          </span>
+                          <span className="text-xs font-medium text-neutral-600">
+                            USD {pricing.cadenceLabel}
+                          </span>
+                        </div>
+                        <p className="text-[11px] font-mono text-neutral-500 mt-1">
+                          {plan.id === 'STARTER'
+                            ? 'Monthly billing only · No free trial'
+                            : plan.id === 'COMPANY'
+                              ? companyTrialEnabled
+                                ? 'Annual billing only · 7-day trial supported'
+                                : 'Annual billing only'
+                              : effectiveCadence === 'annual'
+                                ? 'Billed $1,290/yr · Save $258/yr vs monthly · No free trial'
+                                : 'Billed monthly or $1,290/yr annually · No free trial'}
+                        </p>
+                        <p className="text-xs text-neutral-600 mt-2.5 leading-relaxed">
+                          {plan.audience}
+                        </p>
+                      </div>
+
+                      <div className="border-t border-b border-neutral-200 py-3 text-xs font-mono text-neutral-800 space-y-1 tabular-nums">
+                        <p>Up to {plan.agentLimit} registered AI agents</p>
+                        <p>{plan.eventsPerMonthLabel}</p>
+                        <p>{plan.auditRetentionDays}-day cryptographic audit retention</p>
+                      </div>
+
+                      <ul className="space-y-2.5 text-xs text-neutral-700">
+                        {plan.features.map((feat) => (
+                          <li key={feat} className="flex items-start gap-2.5">
+                            <Check className="w-3.5 h-3.5 text-neutral-950 shrink-0 mt-0.5" aria-hidden="true" />
+                            <span>{feat}</span>
+                          </li>
+                        ))}
+                      </ul>
                     </div>
 
-                    <div className="border-t border-[var(--snt-border)] pt-3 text-xs font-mono text-[var(--snt-text-secondary)] space-y-1">
-                      <p>{plan.eventsPerMonthLabel}</p>
-                      <p>{plan.auditRetentionDays}-day retention</p>
+                    <div className="space-y-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => focusAuthCard('signup')}
+                        className={`w-full py-2.5 px-4 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                          plan.id === 'PROFESSIONAL'
+                            ? 'bg-neutral-950 text-white hover:bg-neutral-800'
+                            : 'bg-white text-neutral-950 border border-neutral-300 hover:bg-neutral-50'
+                        }`}
+                      >
+                        Create Account for {plan.name}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => enterDemoMode(workspaceName)}
+                        className="w-full py-2 px-4 rounded-md text-xs font-medium text-neutral-600 hover:text-neutral-950 hover:bg-neutral-100 transition-colors whitespace-nowrap"
+                      >
+                        Evaluate in Sandbox
+                      </button>
                     </div>
-
-                    <ul className="space-y-2 text-xs text-[var(--snt-text-secondary)]">
-                      {plan.features.map((feat) => (
-                        <li key={feat} className="flex items-start gap-2">
-                          <Check className="w-3.5 h-3.5 text-[var(--snt-ok-text)] shrink-0 mt-0.5" />
-                          <span>{feat}</span>
-                        </li>
-                      ))}
-                    </ul>
                   </div>
-
-                  <button
-                    type="button"
-                    onClick={() => enterDemoMode(workspaceName)}
-                    className={`w-full ${
-                      plan.id === 'BUSINESS' ? SNT_BTN_PRIMARY : SNT_BTN_SECONDARY
-                    }`}
-                  >
-                    Evaluate {plan.name} in Sandbox
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
-            <div className="bg-[var(--snt-bg-surface)] border border-[var(--snt-border)] rounded-md p-4 text-xs text-[var(--snt-text-secondary)] flex flex-wrap items-center justify-between gap-3">
+            <div className="border-t border-neutral-200 pt-5 text-xs text-neutral-600 flex flex-wrap items-center justify-between gap-3">
               <span>
-                Self-hosted single-host evaluation and enterprise security architecture reviews are documented under{' '}
-                <code className="font-mono text-[var(--snt-text-primary)]">docs/deployment-guide.md</code>{' '}
-                and{' '}
-                <code className="font-mono text-[var(--snt-text-primary)]">docs/threat-model.md</code>.
+                Merchant of record, VAT/GST tax calculation, and invoice PDFs are handled via Paddle Billing after workspace authentication.
               </span>
-              <span className="font-mono text-[11px] text-[var(--snt-text-muted)]">
+              <span className="font-mono text-[11px] text-neutral-500">
                 Security contact policy: /.well-known/security.txt
               </span>
             </div>

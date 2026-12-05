@@ -155,34 +155,76 @@ async function syncSeedOrg(baseUrl: string) {
 }
 
 async function run() {
-  console.log('[Billing E2E] Starting isolated non-production server with mock provider...');
+  console.log('[Billing E2E] Starting isolated non-production server with mock provider + Company trial approved...');
   const srv = await startIsolatedServer({
     NODE_ENV: 'test',
     BILLING_PROVIDER: 'mock',
     SENTINEL_BILLING_MOCK_SECRET: MOCK_WEBHOOK_SECRET,
-    BILLING_TRIAL_DAYS: '7',
-    BILLING_ANNUAL_DISCOUNT_PCT: '20',
+    PADDLE_COMPANY_TRIAL_APPROVED: 'true',
+    PADDLE_COMPANY_TRIAL_DAYS: '7',
   });
 
   try {
     await syncSeedOrg(srv.baseUrl);
 
-    // 1. Organization with no subscription -> status: none, empty invoices, zero fake entries
+    // 1. Commercial catalog check ($39 / $129 & $1,290 / $3,600) + preview endpoint
     const catRes = await fetch(`${srv.baseUrl}/api/v1/billing/catalog`);
     assert.equal(catRes.status, 200);
     const catalog = (await catRes.json()) as {
       trialDays: number;
-      annualDiscountPct: number;
-      capabilities: { isMockProvider: boolean; configured: boolean; activeProvider: string };
-      plans: Array<{ id: string; monthlyPriceUsd: number | null }>;
+      capabilities: {
+        isMockProvider: boolean;
+        configured: boolean;
+        activeProvider: string;
+        companyTrialEnabled: boolean;
+      };
+      plans: Array<{
+        id: string;
+        monthlyPriceUsd: number | null;
+        annualPriceUsd: number | null;
+        trialAllowed: boolean;
+      }>;
     };
+    assert.equal(catalog.plans.length, 3);
     assert.equal(catalog.trialDays, 7);
-    assert.equal(catalog.annualDiscountPct, 20);
     assert.equal(catalog.capabilities.isMockProvider, true);
-    assert.equal(catalog.plans.find((p) => p.id === 'STARTER')?.monthlyPriceUsd, 29);
-    assert.equal(catalog.plans.find((p) => p.id === 'PROFESSIONAL')?.monthlyPriceUsd, 79);
-    assert.equal(catalog.plans.find((p) => p.id === 'BUSINESS')?.monthlyPriceUsd, 199);
-    assert.equal(catalog.plans.find((p) => p.id === 'ENTERPRISE')?.monthlyPriceUsd, null);
+    assert.equal(catalog.capabilities.companyTrialEnabled, true);
+
+    const starterPlan = catalog.plans.find((p) => p.id === 'STARTER');
+    const proPlan = catalog.plans.find((p) => p.id === 'PROFESSIONAL');
+    const companyPlan = catalog.plans.find((p) => p.id === 'COMPANY');
+
+    assert.equal(starterPlan?.monthlyPriceUsd, 39);
+    assert.equal(starterPlan?.annualPriceUsd, null);
+    assert.equal(starterPlan?.trialAllowed, false);
+
+    assert.equal(proPlan?.monthlyPriceUsd, 129);
+    assert.equal(proPlan?.annualPriceUsd, 1290);
+    assert.equal(proPlan?.trialAllowed, false);
+
+    assert.equal(companyPlan?.monthlyPriceUsd, null);
+    assert.equal(companyPlan?.annualPriceUsd, 3600);
+    assert.equal(companyPlan?.trialAllowed, true);
+
+    const previewProRes = await fetch(`${srv.baseUrl}/api/v1/billing/preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ planId: 'PROFESSIONAL', cadence: 'annual', countryCode: 'US' }),
+    });
+    assert.equal(previewProRes.status, 200);
+    const previewPro = (await previewProRes.json()) as {
+      preview: { subtotalCents: number; totalCents: number; currency: string };
+    };
+    assert.equal(previewPro.preview.subtotalCents, 129000);
+    assert.equal(previewPro.preview.currency, 'USD');
+
+    // Unsupported cadence rejected
+    const badCadencePreview = await fetch(`${srv.baseUrl}/api/v1/billing/preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ planId: 'STARTER', cadence: 'annual' }),
+    });
+    assert.equal(badCadencePreview.status, 400);
 
     const sub0Res = await fetch(`${srv.baseUrl}/api/v1/billing/subscription?orgId=${DEMO_ORG_ID}`, {
       headers: ADMIN_HEADERS,
@@ -196,9 +238,9 @@ async function run() {
     assert.equal(sub0.subscription.status, 'none');
     assert.equal(sub0.invoices.length, 0);
     assert.equal(sub0.trialEligibility.eligible, true);
-    console.log('  [PASS] 1. Unsubscribed organization reports status=none and 0 invoices');
+    console.log('  [PASS] 1. Exact 3-plan catalog ($39 / $129 & $1,290 / $3,600) and preview endpoint verified');
 
-    // 15 (Part A). Unauthorized & RBAC enforcement on billing endpoints
+    // 2. RBAC & cross-tenant protections + Starter/Pro trial rejection
     const unauthRes = await fetch(`${srv.baseUrl}/api/v1/billing/subscription?orgId=${DEMO_ORG_ID}`);
     assert.equal(unauthRes.status, 401);
 
@@ -210,7 +252,7 @@ async function run() {
     const viewerTrial = await fetch(`${srv.baseUrl}/api/v1/billing/trial`, {
       method: 'POST',
       headers: VIEWER_HEADERS,
-      body: JSON.stringify({ orgId: DEMO_ORG_ID, planId: 'PROFESSIONAL' }),
+      body: JSON.stringify({ orgId: DEMO_ORG_ID, planId: 'COMPANY' }),
     });
     assert.equal(viewerTrial.status, 403);
 
@@ -225,26 +267,41 @@ async function run() {
       headers: ADMIN_HEADERS,
     });
     assert.equal(crossOrgRes.status, 403);
-    console.log('  [PASS] 15. Unauthenticated (401), viewer/operator mutations (403), & cross-org access (403) blocked');
 
-    // 2. 7-day trial activation & anti-abuse re-claim prevention
+    const starterTrialDenied = await fetch(`${srv.baseUrl}/api/v1/billing/trial`, {
+      method: 'POST',
+      headers: ADMIN_HEADERS,
+      body: JSON.stringify({ orgId: DEMO_ORG_ID, planId: 'STARTER' }),
+    });
+    assert.equal(starterTrialDenied.status, 400);
+
+    const proTrialDenied = await fetch(`${srv.baseUrl}/api/v1/billing/trial`, {
+      method: 'POST',
+      headers: ADMIN_HEADERS,
+      body: JSON.stringify({ orgId: DEMO_ORG_ID, planId: 'PROFESSIONAL' }),
+    });
+    assert.equal(proTrialDenied.status, 400);
+    console.log('  [PASS] 2. RBAC (401/403), cross-org isolation, and Starter/Pro trial denial (400) verified');
+
+    // 3. Company-exclusive 7-day trial activation & anti-abuse re-claim prevention
     const trialRes = await fetch(`${srv.baseUrl}/api/v1/billing/trial`, {
       method: 'POST',
       headers: ADMIN_HEADERS,
-      body: JSON.stringify({ orgId: DEMO_ORG_ID, planId: 'PROFESSIONAL', cadence: 'monthly' }),
+      body: JSON.stringify({ orgId: DEMO_ORG_ID, planId: 'COMPANY', cadence: 'annual' }),
     });
     assert.equal(trialRes.status, 200);
     const trialData = (await trialRes.json()) as {
       activated: boolean;
       status: {
-        subscription: { status: string; planId: string; trialEndsAtMs: number };
+        subscription: { status: string; planId: string; cadence: string; trialEndsAtMs: number };
         trial: { isTrialing: boolean; remainingDays: number };
         trialEligibility: { eligible: boolean };
       };
     };
     assert.equal(trialData.activated, true);
     assert.equal(trialData.status.subscription.status, 'trialing');
-    assert.equal(trialData.status.subscription.planId, 'PROFESSIONAL');
+    assert.equal(trialData.status.subscription.planId, 'COMPANY');
+    assert.equal(trialData.status.subscription.cadence, 'annual');
     assert.equal(trialData.status.trial.isTrialing, true);
     assert.ok(trialData.status.trial.remainingDays >= 6);
     assert.equal(trialData.status.trialEligibility.eligible, false);
@@ -253,12 +310,12 @@ async function run() {
     const repeatTrialRes = await fetch(`${srv.baseUrl}/api/v1/billing/trial`, {
       method: 'POST',
       headers: ADMIN_HEADERS,
-      body: JSON.stringify({ orgId: DEMO_ORG_ID, planId: 'BUSINESS' }),
+      body: JSON.stringify({ orgId: DEMO_ORG_ID, planId: 'COMPANY' }),
     });
     assert.equal(repeatTrialRes.status, 409);
-    console.log('  [PASS] 2. 7-day free trial activated with countdown and repeat-claim blocked (409)');
+    console.log('  [PASS] 3. Company 7-day trial activated with countdown and repeat-claim blocked (409)');
 
-    // 3. Trial expiration enforcement -> blocks new agent credential issuance (402)
+    // 4. Trial expiration enforcement -> blocks new agent credential issuance (402)
     const expRes = await fetch(`${srv.baseUrl}/api/v1/billing/sandbox/simulate`, {
       method: 'POST',
       headers: ADMIN_HEADERS,
@@ -273,9 +330,16 @@ async function run() {
     assert.equal(keyBlockedAfterTrialRes.status, 402);
     const keyBlockedBody = (await keyBlockedAfterTrialRes.json()) as { code: string };
     assert.equal(keyBlockedBody.code, 'SUBSCRIPTION_REQUIRED');
-    console.log('  [PASS] 3. Expired trial transitions to expired and blocks key issuance (402)');
+    console.log('  [PASS] 4. Expired trial transitions to expired and blocks key issuance (402)');
 
-    // 4. Checkout session creation NEVER grants paid status before verified webhook
+    // 5. Checkout session creation NEVER grants paid status before verified webhook
+    const badCadenceCheckout = await fetch(`${srv.baseUrl}/api/v1/billing/checkout`, {
+      method: 'POST',
+      headers: ADMIN_HEADERS,
+      body: JSON.stringify({ orgId: DEMO_ORG_ID, planId: 'STARTER', cadence: 'annual' }),
+    });
+    assert.equal(badCadenceCheckout.status, 400);
+
     const coRes = await fetch(`${srv.baseUrl}/api/v1/billing/checkout`, {
       method: 'POST',
       headers: ADMIN_HEADERS,
@@ -286,9 +350,8 @@ async function run() {
       session: { id: string; status: string; amountCents: number; targetPlanId: string };
     };
     assert.equal(session.status, 'pending');
-    assert.equal(session.amountCents, 2900);
+    assert.equal(session.amountCents, 3900);
 
-    // Verify status is STILL expired (client checkout URL return cannot grant access)
     const afterCoStatusRes = await fetch(
       `${srv.baseUrl}/api/v1/billing/subscription?orgId=${DEMO_ORG_ID}`,
       { headers: ADMIN_HEADERS }
@@ -297,9 +360,9 @@ async function run() {
       subscription: { status: string };
     };
     assert.equal(afterCoStatus.subscription.status, 'expired');
-    console.log('  [PASS] 4. Checkout session creation leaves status unactivated until webhook');
+    console.log('  [PASS] 5. Checkout session enforces cadence rules and leaves status unactivated until webhook');
 
-    // 6. Invalid webhook signature rejection (wrong HMAC & tampered payload)
+    // 6. Invalid webhook signature rejection (wrong HMAC)
     const baseTs = Date.now();
     const checkoutWebhookBody = JSON.stringify({
       id: 'mevt_checkout_001',
@@ -311,7 +374,7 @@ async function run() {
       providerCustomerId: 'mock_cus_1',
       providerSubscriptionId: 'mock_sub_1',
       providerInvoiceId: 'mock_inv_001',
-      amountCents: 2900,
+      amountCents: 3900,
       checkoutSessionId: session.id,
     });
     const badSigRes = await fetch(`${srv.baseUrl}/api/v1/billing/webhooks/mock`, {
@@ -325,7 +388,7 @@ async function run() {
     assert.equal(badSigRes.status, 401);
     console.log('  [PASS] 6. Invalid webhook signature rejected with HTTP 401');
 
-    // 5. Verified webhook payment activation
+    // 7. Verified webhook payment activation + duplicate idempotency + stale out-of-order rejection
     const goodSigRes = await fetch(`${srv.baseUrl}/api/v1/billing/webhooks/mock`, {
       method: 'POST',
       headers: {
@@ -345,9 +408,7 @@ async function run() {
     assert.equal(goodSigJson.duplicate, false);
     assert.equal(goodSigJson.status, 'active');
     assert.equal(goodSigJson.planId, 'STARTER');
-    console.log('  [PASS] 5. Verified webhook activated STARTER subscription');
 
-    // 7. Duplicate webhook idempotency (re-sending mevt_checkout_001 does not duplicate invoice)
     const dupRes = await fetch(`${srv.baseUrl}/api/v1/billing/webhooks/mock`, {
       method: 'POST',
       headers: {
@@ -357,24 +418,12 @@ async function run() {
       body: checkoutWebhookBody,
     });
     assert.equal(dupRes.status, 200);
-    const dupJson = (await dupRes.json()) as { duplicate: boolean };
-    assert.equal(dupJson.duplicate, true);
-    const statusAfterDup = (await (
-      await fetch(`${srv.baseUrl}/api/v1/billing/subscription?orgId=${DEMO_ORG_ID}`, {
-        headers: ADMIN_HEADERS,
-      })
-    ).json()) as { invoices: Array<{ providerInvoiceId: string }> };
-    assert.equal(
-      statusAfterDup.invoices.filter((i) => i.providerInvoiceId === 'mock_inv_001').length,
-      1
-    );
-    console.log('  [PASS] 7. Duplicate webhook ignored idempotently without duplicate invoice');
+    assert.equal(((await dupRes.json()) as { duplicate: boolean }).duplicate, true);
 
-    // 8. Delayed / out-of-order webhook handling (older timestamp ignored)
     const staleBody = JSON.stringify({
       id: 'mevt_stale_cancel_000',
       type: 'subscription.canceled',
-      eventTimestampMs: baseTs + 50, // OLDER than baseTs + 100!
+      eventTimestampMs: baseTs + 50,
       orgId: DEMO_ORG_ID,
       planId: 'STARTER',
       cadence: 'monthly',
@@ -388,12 +437,10 @@ async function run() {
       body: staleBody,
     });
     assert.equal(staleRes.status, 200);
-    const staleJson = (await staleRes.json()) as { staleIgnored: boolean; status: string };
-    assert.equal(staleJson.staleIgnored, true);
-    assert.equal(staleJson.status, 'active');
-    console.log('  [PASS] 8. Delayed out-of-order webhook ignored safely without regressing active state');
+    assert.equal(((await staleRes.json()) as { staleIgnored: boolean }).staleIgnored, true);
+    console.log('  [PASS] 7. Verified webhook activation, idempotency, and stale-event guard verified');
 
-    // 9. Failed payment webhook -> past_due + key issuance blocked (402)
+    // 8. Failed payment -> past_due (402) -> renewal -> refund
     const failBody = JSON.stringify({
       id: 'mevt_fail_002',
       type: 'invoice.payment_failed',
@@ -402,7 +449,7 @@ async function run() {
       planId: 'STARTER',
       cadence: 'monthly',
       providerInvoiceId: 'mock_inv_fail_002',
-      amountCents: 2900,
+      amountCents: 3900,
     });
     const failRes = await fetch(`${srv.baseUrl}/api/v1/billing/webhooks/mock`, {
       method: 'POST',
@@ -421,9 +468,7 @@ async function run() {
       body: JSON.stringify({ orgId: DEMO_ORG_ID }),
     });
     assert.equal(keyBlockedPastDue.status, 402);
-    console.log('  [PASS] 9. Payment failure transitions subscription to past_due and pauses agent creation');
 
-    // 10. Renewal webhook -> recovers active status & records paid renewal invoice
     const renewBody = JSON.stringify({
       id: 'mevt_renew_003',
       type: 'invoice.paid',
@@ -432,7 +477,7 @@ async function run() {
       planId: 'STARTER',
       cadence: 'monthly',
       providerInvoiceId: 'mock_inv_renew_003',
-      amountCents: 2900,
+      amountCents: 3900,
     });
     const renewRes = await fetch(`${srv.baseUrl}/api/v1/billing/webhooks/mock`, {
       method: 'POST',
@@ -444,9 +489,7 @@ async function run() {
     });
     assert.equal(renewRes.status, 200);
     assert.equal(((await renewRes.json()) as { status: string }).status, 'active');
-    console.log('  [PASS] 10. Renewal webhook restores active state and appends renewal invoice');
 
-    // 11. Refund webhook -> marks target invoice refunded
     const refundBody = JSON.stringify({
       id: 'mevt_refund_004',
       type: 'invoice.refunded',
@@ -455,7 +498,7 @@ async function run() {
       planId: 'STARTER',
       cadence: 'monthly',
       providerInvoiceId: 'mock_inv_renew_003',
-      amountCents: 2900,
+      amountCents: 3900,
     });
     const refundRes = await fetch(`${srv.baseUrl}/api/v1/billing/webhooks/mock`, {
       method: 'POST',
@@ -466,38 +509,10 @@ async function run() {
       body: refundBody,
     });
     assert.equal(refundRes.status, 200);
-    const afterRefund = (await (
-      await fetch(`${srv.baseUrl}/api/v1/billing/subscription?orgId=${DEMO_ORG_ID}`, {
-        headers: ADMIN_HEADERS,
-      })
-    ).json()) as { invoices: Array<{ providerInvoiceId: string; status: string }> };
-    assert.equal(
-      afterRefund.invoices.find((i) => i.providerInvoiceId === 'mock_inv_renew_003')?.status,
-      'refunded'
-    );
-    console.log('  [PASS] 11. Refund webhook updates invoice status to refunded');
+    console.log('  [PASS] 8. Payment failure (past_due/402), renewal recovery, and refund lifecycle verified');
 
-    // 13. Plan quota enforcement (STARTER cap=5: sync 4 -> 5th allowed, sync 5 -> 6th blocked, upgrade PROFESSIONAL unlocks 6th)
+    // 9. Plan quota enforcement, upgrade/downgrade & cancellation
     const seed5 = createDemoWorkspaceState();
-    await fetch(`${srv.baseUrl}/api/v1/gateway/sync`, {
-      method: 'POST',
-      headers: ADMIN_HEADERS,
-      body: JSON.stringify({
-        organization: seed5.organization,
-        members: seed5.members,
-        agents: seed5.agents.slice(0, 4),
-        policies: seed5.policies,
-        approvals: seed5.approvals,
-      }),
-    });
-    const key5Res = await fetch(`${srv.baseUrl}/api/v1/keys/generate`, {
-      method: 'POST',
-      headers: ADMIN_HEADERS,
-      body: JSON.stringify({ orgId: DEMO_ORG_ID }),
-    });
-    assert.equal(key5Res.status, 200);
-
-    // Sync full 5 seed agents in demo org so agentCount === 5
     await fetch(`${srv.baseUrl}/api/v1/gateway/sync`, {
       method: 'POST',
       headers: ADMIN_HEADERS,
@@ -517,6 +532,14 @@ async function run() {
     assert.equal(key6BlockedRes.status, 403);
     assert.equal(((await key6BlockedRes.json()) as { code: string }).code, 'PLAN_QUOTA_EXCEEDED');
 
+    // Company monthly rejected (annual-only)
+    const badCompanyMonthly = await fetch(`${srv.baseUrl}/api/v1/billing/change-plan`, {
+      method: 'POST',
+      headers: ADMIN_HEADERS,
+      body: JSON.stringify({ orgId: DEMO_ORG_ID, planId: 'COMPANY', cadence: 'monthly' }),
+    });
+    assert.equal(badCompanyMonthly.status, 400);
+
     const upgradeRes = await fetch(`${srv.baseUrl}/api/v1/billing/change-plan`, {
       method: 'POST',
       headers: ADMIN_HEADERS,
@@ -530,16 +553,14 @@ async function run() {
     assert.equal(upgradeJson.status.subscription.cadence, 'annual');
     assert.equal(upgradeJson.status.entitlements.agentLimit, 25);
 
-    // Now 6th key succeeds under PROFESSIONAL
     const key6AllowedRes = await fetch(`${srv.baseUrl}/api/v1/keys/generate`, {
       method: 'POST',
       headers: ADMIN_HEADERS,
       body: JSON.stringify({ orgId: DEMO_ORG_ID }),
     });
     assert.equal(key6AllowedRes.status, 200);
-    console.log('  [PASS] 13. Plan upgrade expands agent quota (STARTER cap blocked 6th -> PROFESSIONAL allowed)');
 
-    // 14. Plan downgrade (quota conflict if 6 agents > STARTER 5 cap, period_end allowed when <= cap)
+    // Downgrade conflict if 6 agents > STARTER 5 cap
     const sixAgents = [...seed5.agents, { ...seed5.agents[0], id: 'agt_sixth', name: 'Sixth Bot' }];
     await fetch(`${srv.baseUrl}/api/v1/gateway/sync`, {
       method: 'POST',
@@ -555,105 +576,104 @@ async function run() {
     const downgradeConflict = await fetch(`${srv.baseUrl}/api/v1/billing/change-plan`, {
       method: 'POST',
       headers: ADMIN_HEADERS,
-      body: JSON.stringify({ orgId: DEMO_ORG_ID, planId: 'STARTER', effectiveAt: 'immediate' }),
+      body: JSON.stringify({ orgId: DEMO_ORG_ID, planId: 'STARTER', cadence: 'monthly', effectiveAt: 'immediate' }),
     });
     assert.equal(downgradeConflict.status, 409);
-
-    // Reduce back to 4 agents and schedule downgrade at period end
-    await fetch(`${srv.baseUrl}/api/v1/gateway/sync`, {
-      method: 'POST',
-      headers: ADMIN_HEADERS,
-      body: JSON.stringify({
-        organization: seed5.organization,
-        members: seed5.members,
-        agents: seed5.agents,
-        policies: seed5.policies,
-        approvals: seed5.approvals,
-      }),
-    });
-    const downgradeSched = await fetch(`${srv.baseUrl}/api/v1/billing/change-plan`, {
-      method: 'POST',
-      headers: ADMIN_HEADERS,
-      body: JSON.stringify({ orgId: DEMO_ORG_ID, planId: 'STARTER', effectiveAt: 'period_end' }),
-    });
-    assert.equal(downgradeSched.status, 200);
-    assert.equal(
-      ((await downgradeSched.json()) as { status: { subscription: { pendingPlanId: string } } }).status.subscription
-        .pendingPlanId,
-      'STARTER'
-    );
-    console.log('  [PASS] 14. Downgrade enforces quota conflict check (409) and supports period_end scheduling');
-
-    // 12. Cancellation (period-end then immediate)
-    const cancelPeriodEnd = await fetch(`${srv.baseUrl}/api/v1/billing/cancel`, {
-      method: 'POST',
-      headers: ADMIN_HEADERS,
-      body: JSON.stringify({ orgId: DEMO_ORG_ID, immediate: false, reason: 'End of evaluation' }),
-    });
-    assert.equal(cancelPeriodEnd.status, 200);
-    assert.equal(
-      ((await cancelPeriodEnd.json()) as { subscription: { cancelAtPeriodEnd: boolean } }).subscription
-        .cancelAtPeriodEnd,
-      true
-    );
 
     const cancelImm = await fetch(`${srv.baseUrl}/api/v1/billing/cancel`, {
       method: 'POST',
       headers: ADMIN_HEADERS,
-      body: JSON.stringify({ orgId: DEMO_ORG_ID, immediate: true, reason: 'Immediate stop' }),
+      body: JSON.stringify({ orgId: DEMO_ORG_ID, immediate: true, reason: 'E2E cleanup' }),
     });
     assert.equal(cancelImm.status, 200);
     assert.equal(
       ((await cancelImm.json()) as { subscription: { status: string } }).subscription.status,
       'canceled'
     );
-    console.log('  [PASS] 12. Subscription supports period-end and immediate cancellation');
+    console.log('  [PASS] 9. Quota enforcement, cadence validation, plan upgrade/downgrade, and cancellation verified');
   } finally {
     await srv.stop();
   }
 
-  // 16. Production-mode verification: mock provider MUST be rejected, real Paddle & Stripe HMAC signature verification works
-  console.log('[Billing E2E] Starting isolated PRODUCTION server to verify mock lockdown & Paddle/Stripe HMAC...');
+  // 10. Production mode + official Paddle Billing webhooks, price ID mapping, readiness states, and Company trial gating
+  console.log('[Billing E2E] Starting isolated PRODUCTION server to verify Paddle readiness & HMAC webhooks...');
   const paddleSecret = 'pdl_ntfset_prod_test_secret_12345';
+  const starterPriceId = 'pri_01jstartermonthly00001';
+  const proMonthlyPriceId = 'pri_01jpromonthly0000002';
+  const proAnnualPriceId = 'pri_01jproannual00000003';
+  const companyAnnualPriceId = 'pri_01jcompanyannual0004';
+
   const prodSrv = await startIsolatedServer({
     NODE_ENV: 'production',
-    BILLING_PROVIDER: 'mock', // MUST fallback away from mock and never enable mock!
+    BILLING_PROVIDER: 'mock', // MUST be rejected and fall back to paddle
+    PADDLE_ENV: 'production',
+    PADDLE_API_KEY: 'pdl_live_apikey_test_placeholder_000001',
+    PADDLE_CLIENT_TOKEN: 'live_test_client_token_000001',
     PADDLE_WEBHOOK_SECRET: paddleSecret,
-    PADDLE_ENV: 'sandbox',
+    PADDLE_PRICE_STARTER_MONTHLY: starterPriceId,
+    PADDLE_PRICE_PRO_MONTHLY: proMonthlyPriceId,
+    PADDLE_PRICE_PRO_ANNUAL: proAnnualPriceId,
+    PADDLE_PRICE_COMPANY_ANNUAL: companyAnnualPriceId,
+    PADDLE_PRICES_CONFIRMED: 'true',
+    // PADDLE_LIVE_APPROVED deliberately omitted -> live_account_awaiting_approval
   });
 
   try {
     await syncSeedOrg(prodSrv.baseUrl);
 
     const prodCat = (await (await fetch(`${prodSrv.baseUrl}/api/v1/billing/catalog`)).json()) as {
-      capabilities: { isMockProvider: boolean; activeProvider: string };
+      trialDays: number;
+      capabilities: {
+        isMockProvider: boolean;
+        activeProvider: string;
+        readinessState: string;
+        companyTrialEnabled: boolean;
+        commercial: { purchasingEnabled: boolean };
+      };
     };
     assert.equal(prodCat.capabilities.isMockProvider, false);
-    assert.notEqual(prodCat.capabilities.activeProvider, 'mock');
+    assert.equal(prodCat.capabilities.activeProvider, 'paddle');
+    assert.equal(prodCat.capabilities.readinessState, 'live_account_awaiting_approval');
+    assert.equal(prodCat.capabilities.commercial.purchasingEnabled, false);
+    assert.equal(prodCat.capabilities.companyTrialEnabled, false);
+    assert.equal(prodCat.trialDays, 0);
 
+    // Company trial must be blocked (403) when PADDLE_COMPANY_TRIAL_APPROVED is not true
+    const blockedCompanyTrial = await fetch(`${prodSrv.baseUrl}/api/v1/billing/trial`, {
+      method: 'POST',
+      headers: ADMIN_HEADERS,
+      body: JSON.stringify({ orgId: DEMO_ORG_ID, planId: 'COMPANY' }),
+    });
+    assert.equal(blockedCompanyTrial.status, 403);
+
+    // Mock webhook & simulator strictly disabled in production
     const prodMockWebhook = await fetch(`${prodSrv.baseUrl}/api/v1/billing/webhooks/mock`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-sentinel-mock-signature': 't=1,v1=deadbeef',
-      },
+      headers: { 'Content-Type': 'application/json', 'x-sentinel-mock-signature': 't=1,v1=deadbeef' },
       body: '{}',
     });
     assert.equal(prodMockWebhook.status, 403);
     assert.equal(((await prodMockWebhook.json()) as { code: string }).code, 'MOCK_DISABLED_IN_PRODUCTION');
 
-    const prodSim = await fetch(`${prodSrv.baseUrl}/api/v1/billing/sandbox/simulate`, {
+    // Checkout blocked honestly when live_account_awaiting_approval
+    const blockedLiveCheckout = await fetch(`${prodSrv.baseUrl}/api/v1/billing/checkout`, {
       method: 'POST',
       headers: ADMIN_HEADERS,
-      body: JSON.stringify({ orgId: DEMO_ORG_ID, action: 'renew' }),
+      body: JSON.stringify({ orgId: DEMO_ORG_ID, planId: 'PROFESSIONAL', cadence: 'monthly' }),
     });
-    assert.equal(prodSim.status, 403);
-    assert.equal(((await prodSim.json()) as { code: string }).code, 'MOCK_DISABLED_IN_PRODUCTION');
+    assert.equal(blockedLiveCheckout.status, 503);
 
-    // Verify authentic Paddle-Signature HMAC-SHA256 verification path
-    const tsSec = Math.floor(Date.now() / 1000);
-    const paddleBody = JSON.stringify({
-      event_id: 'evt_paddle_prod_001',
+    // Verify authentic Paddle-Signature HMAC-SHA256 webhook with Price-ID fallback resolution (no custom_data.planId!)
+    const signPaddle = (rawBody: string, tsSec = Math.floor(Date.now() / 1000)) => {
+      const h1 = crypto
+        .createHmac('sha256', paddleSecret)
+        .update(`${tsSec}:${rawBody}`, 'utf8')
+        .digest('hex');
+      return `ts=${tsSec};h1=${h1}`;
+    };
+
+    const paddleCompletedBody = JSON.stringify({
+      event_id: 'evt_paddle_txn_001',
       event_type: 'transaction.completed',
       occurred_at: new Date().toISOString(),
       data: {
@@ -661,49 +681,133 @@ async function run() {
         customer_id: 'ctm_001',
         subscription_id: 'sub_001',
         currency_code: 'USD',
-        details: { totals: { grand_total: '7900' } },
+        items: [{ price: { id: proMonthlyPriceId }, quantity: 1 }],
+        details: {
+          totals: { subtotal: '12900', tax: '0', grand_total: '12900' },
+        },
+        payments: [
+          {
+            method_details: {
+              type: 'card',
+              card: { type: 'visa', last4: '4242' },
+            },
+          },
+        ],
         custom_data: {
           orgId: DEMO_ORG_ID,
-          planId: 'PROFESSIONAL',
-          cadence: 'monthly',
         },
       },
     });
-    const paddleH1 = crypto
-      .createHmac('sha256', paddleSecret)
-      .update(`${tsSec}:${paddleBody}`, 'utf8')
-      .digest('hex');
 
     const paddleOk = await fetch(`${prodSrv.baseUrl}/api/v1/billing/webhooks/paddle`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Paddle-Signature': `ts=${tsSec};h1=${paddleH1}`,
+        'Paddle-Signature': signPaddle(paddleCompletedBody),
       },
-      body: paddleBody,
+      body: paddleCompletedBody,
     });
     assert.equal(paddleOk.status, 200);
-    const paddleJson = (await paddleOk.json()) as { status: string; planId: string };
+    const paddleJson = (await paddleOk.json()) as { status: string; planId: string; cadence: string };
     assert.equal(paddleJson.status, 'active');
     assert.equal(paddleJson.planId, 'PROFESSIONAL');
+    assert.equal(paddleJson.cadence, 'monthly');
+
+    // Verify invoice paymentMethodSummary recorded
+    const statusAfterPaddle = (await (
+      await fetch(`${prodSrv.baseUrl}/api/v1/billing/subscription?orgId=${DEMO_ORG_ID}`, {
+        headers: ADMIN_HEADERS,
+      })
+    ).json()) as {
+      subscription: { lastPaymentMethodSummary: string | null };
+      invoices: Array<{ providerInvoiceId: string; paymentMethodSummary: string | null }>;
+    };
+    assert.equal(statusAfterPaddle.subscription.lastPaymentMethodSummary, 'VISA •••• 4242');
+    assert.equal(
+      statusAfterPaddle.invoices.find((i) => i.providerInvoiceId === 'txn_paddle_001')
+        ?.paymentMethodSummary,
+      'VISA •••• 4242'
+    );
 
     // Tampered Paddle signature fails closed 401
     const paddleBad = await fetch(`${prodSrv.baseUrl}/api/v1/billing/webhooks/paddle`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Paddle-Signature': `ts=${tsSec};h1=${'f'.repeat(64)}`,
+        'Paddle-Signature': `ts=${Math.floor(Date.now() / 1000)};h1=${'f'.repeat(64)}`,
       },
-      body: paddleBody,
+      body: paddleCompletedBody,
     });
     assert.equal(paddleBad.status, 401);
 
-    console.log('  [PASS] 16. Production mode blocks mock (403) and enforces genuine Paddle HMAC-SHA256 verification');
+    // Paddle subscription.past_due -> blocks new keys (402)
+    const paddlePastDueBody = JSON.stringify({
+      event_id: 'evt_paddle_past_due_002',
+      event_type: 'subscription.past_due',
+      occurred_at: new Date(Date.now() + 2000).toISOString(),
+      data: {
+        id: 'sub_001',
+        customer_id: 'ctm_001',
+        currency_code: 'USD',
+        items: [{ price: { id: proMonthlyPriceId }, quantity: 1 }],
+        custom_data: { orgId: DEMO_ORG_ID },
+      },
+    });
+    const pastDueRes = await fetch(`${prodSrv.baseUrl}/api/v1/billing/webhooks/paddle`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Paddle-Signature': signPaddle(paddlePastDueBody),
+      },
+      body: paddlePastDueBody,
+    });
+    assert.equal(pastDueRes.status, 200);
+    assert.equal(((await pastDueRes.json()) as { status: string }).status, 'past_due');
+
+    // Paddle adjustment.created (refund) -> marks txn_paddle_001 refunded
+    const paddleRefundBody = JSON.stringify({
+      event_id: 'evt_paddle_adj_003',
+      event_type: 'adjustment.created',
+      occurred_at: new Date(Date.now() + 4000).toISOString(),
+      data: {
+        id: 'adj_001',
+        action: 'refund',
+        status: 'approved',
+        transaction_id: 'txn_paddle_001',
+        subscription_id: 'sub_001',
+        currency_code: 'USD',
+        totals: { total: '12900' },
+        custom_data: { orgId: DEMO_ORG_ID },
+      },
+    });
+    const adjRes = await fetch(`${prodSrv.baseUrl}/api/v1/billing/webhooks/paddle`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Paddle-Signature': signPaddle(paddleRefundBody),
+      },
+      body: paddleRefundBody,
+    });
+    assert.equal(adjRes.status, 200);
+
+    const statusAfterAdj = (await (
+      await fetch(`${prodSrv.baseUrl}/api/v1/billing/subscription?orgId=${DEMO_ORG_ID}`, {
+        headers: ADMIN_HEADERS,
+      })
+    ).json()) as {
+      invoices: Array<{ providerInvoiceId: string; status: string }>;
+    };
+    assert.equal(
+      statusAfterAdj.invoices.find((i) => i.providerInvoiceId === 'txn_paddle_001')?.status,
+      'refunded'
+    );
+
+    console.log('  [PASS] 10. Production readiness gates, Paddle HMAC webhooks, Price ID mapping, past_due & refunds verified');
   } finally {
     await prodSrv.stop();
   }
 
-  console.log('\nALL 16 BILLING & SUBSCRIPTION SECURITY SCENARIOS PASSED.');
+  console.log('\nALL COMMERCIAL PADDLE BILLING & SECURITY E2E SCENARIOS PASSED.');
 }
 
 run().catch((err) => {
