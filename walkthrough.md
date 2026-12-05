@@ -1,7 +1,7 @@
 # Security Summary
 
-**Reviewed Files**: 9 (`server.ts`, `src/lib/sentinelEngine.ts`, `src/lib/sentinelStore.tsx`, `firestore.rules`, `firebase-blueprint.json`, `security_spec.md`, `package.json`, `bun.lock`, and test suites)
-**Issues Resolved**: 10 Fixed, 1 Needs Follow-Up (upstream transitive dependency)
+**Reviewed Files**: 11 (`server.ts`, `server/billing/billingService.ts`, `src/lib/sentinelEngine.ts`, `src/lib/sentinelStore.tsx`, `firestore.rules`, `firebase-blueprint.json`, `security_spec.md`, `vite.config.ts`, `package.json`, `bun.lock`, and test suites)
+**Issues Resolved**: 15 Fixed, 1 Needs Follow-Up (upstream transitive dependency)
 
 ### Issues Resolved
 | Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
@@ -15,7 +15,12 @@
 | Audit Chain Fail-Open & Demo Reset | `server.ts`, `src/lib/sentinelStore.tsx` | `383`, `2948`, `1677` | `POST /api/v1/audit/verify` defaulted `requireMac` to `false`, the demo seed lacked server-side v2 HMAC signatures, audit log trimming could pop the genesis link, and the UI only verified the local client cache. | High | Fixed | Defaulted `requireMac` to `true`, signed demo seed chains with server HMACs, preserved the genesis record when capping retained audit entries at 5,000, and updated `verifyAuditIntegrity` to verify against `/api/v1/audit/verify`. |
 | Outbound Webhook SSRF & Redirects | `server.ts` | `1088`, `2987`, `3418` | Integration test/validation endpoints lacked async DNS resolution checks against private/reserved IPs, and DLQ retry delivery followed HTTP redirects that could bounce to internal hosts. | High | Fixed | Added `validateOutboundWebhookUrl` with `dns.lookup(..., { all: true })` private-range blocking across test/validation routes, and set `redirect: 'manual'` rejecting 3xx responses on DLQ retries. |
 | Runtime Activity Event Persistence | `server.ts` | `120` | Runtime snapshots omitted `orgState.events`, clearing gateway telemetry activity across restarts. | Low | Fixed | Persisted `events` in runtime snapshots and restored them per organization on gateway initialization. |
-| Firestore Rules Evidence & Decider Checks | `firestore.rules`, `firebase-blueprint.json` | `233`, `377`, `421` | Firestore client rules did not block forged v2/MAC/receipt fields on `auditLogs` creates, did not enforce lowercase 64-hex digests, and did not verify `decidedByUid`, approval expiry, or strict receipt format (`^rcp_[0-9a-f]{12}$`). | Medium | Fixed | Restricted client `auditLogs` creates from supplying `entryMac`, `canonicalVersion: 2`, or execution evidence fields; required 64-hex hash formats; bound `decidedByUid`, expiry window, `resolvedByUid`, and `^rcp_[0-9a-f]{12}$` receipt format; deployed via Firebase rules deployment. |
+| Firestore Rules Evidence & Decider Checks | `firestore.rules`, `firebase-blueprint.json` | `233`, `377`, `421` | Firestore client rules did not block forged v2/MAC/receipt fields on `auditLogs` creates, did not enforce lowercase 64-hex digests, and did not verify `decidedByUid`, approval expiry, or strict receipt format (`^rcp_[0-9a-f]{12}$`). | Medium | Fixed | Restricted client `auditLogs` creates from supplying `entryMac`, `canonicalVersion: 2`, or execution evidence fields; required 64-hex hash formats; bound `decidedByUid`, expiry window, `resolvedByUid`, and `^rcp_[0-9a-f]{12}$` receipt format. |
+| Host Header Injection in Billing Origin URLs | `server.ts` | `5503` | `resolveAppOriginUrl` trusted an arbitrary incoming `Host` header when building billing checkout and portal return URLs if `APP_URL` was unset. | Medium | Fixed | Validated `APP_URL` strictly, restricted dynamic `Host` acceptance to valid loopback hosts or explicitly allowlisted origins in `ALLOWED_ORIGIN_HOSTS`, and added a safe `127.0.0.1` fallback. |
+| Unthrottled Public Billing & Webhook Endpoints | `server.ts` | `400`, `5589`, `5905` | Public `/api/v1/billing/catalog`, `/api/v1/billing/preview`, and `/api/v1/billing/webhooks/:provider` accepted unlimited unauthenticated request bursts. | Medium | Fixed | Added per-IP sliding-window rate limiters (`120/60s` public catalog/preview, `300/60s` webhooks) returning HTTP `429` with `Retry-After` and `BILLING_RATE_LIMITED`. |
+| Emergency Bulk Containment Gateway Desync | `src/lib/sentinelStore.tsx` | `2857` | `bulkSetAgentStatus` updated only local UI/Firestore state without calling the gateway `/revoke` or `/status` endpoints, leaving paused/revoked agents active at the server gateway until later sync. | High | Fixed | Updated `bulkSetAgentStatus` to call `/api/v1/agents/:id/revoke` or `/api/v1/agents/:id/status` on the server first and apply local/Firestore containment only for agents confirmed by the gateway. |
+| Synthetic Proration Invoice in Live Billing Mode | `server/billing/billingService.ts` | `764` | Immediate plan changes created local synthetic `prorate_*` invoices even when `sub.provider === 'paddle'`, risking divergence from authoritative Paddle transaction webhooks. | Medium | Fixed | Restricted synthetic proration invoice creation to non-Paddle simulation mode so live Paddle invoices project exclusively from signed Paddle webhook transactions. |
+| Missing COOP & CSP Baseline Headers | `server.ts` | `1415` | Express responses omitted `Cross-Origin-Opener-Policy`, `Content-Security-Policy` base/object directives, and conditional HSTS headers. | Low | Fixed | Added `Cross-Origin-Opener-Policy: same-origin-allow-popups`, `Content-Security-Policy: base-uri 'self'; object-src 'none'`, and conditional `Strict-Transport-Security` without breaking iframe or popup flows. |
 | Upstream Transitive gRPC Package | `package.json`, `bun.lock` | `—` | `bun audit` flags two advisories in transitive `@grpc/grpc-js@1.9.16` pulled by `firebase` / `firebase-admin` Firestore Node bindings (`firebase@13.4.0` and `firebase-admin@14.5.1` are already current). This server uses `firebase-admin/auth` over HTTPS and the browser Firestore SDK rather than Node gRPC Firestore. | Low | Needs Follow-Up | Upgrade `firebase` / `firebase-admin` once Google ships a release pinning `@grpc/grpc-js >= 1.13.6` without breaking transitive bindings. |
 
 ### Safeguards Verified
@@ -26,6 +31,7 @@
 | Tenant & Role Isolation | `server.ts`, `firestore.rules` | Every control-plane API validates workspace membership (`viewer` / `operator` / `admin`) against verified Firebase ID tokens (or explicit dev-only demo mode disabled by default in production), mirrored by fail-closed Firestore security rules. |
 | Tamper-Evident Audit Chain | `server.ts`, `src/lib/sentinelStore.tsx` | Server audit commits use canonical v2 JSON SHA-256 chaining paired with server-secret HMAC (`entryMac`) and immutable execution receipts verified by `POST /api/v1/audit/verify`. |
 | Outbound Webhook SSRF Guard | `server.ts` | Webhook URL validators block private/loopback/link-local IPv4/IPv6 ranges, perform DNS resolution checks before dialing, and refuse HTTP 3xx redirects. |
+| Origin Binding, Headers & Billing Rate Limits | `server.ts`, `server/billing/billingService.ts` | Checkout/portal redirects validate allowlisted origins, public billing/webhook routes enforce sliding-window rate limits, live Paddle invoices derive solely from signed webhooks, and baseline COOP/CSP/nosniff headers protect browser sessions. |
 
 ## PoC Verification
 
@@ -98,10 +104,33 @@ Non-reset `/gateway/sync` ignores credential mutations on existing agents and le
 #### Conclusion
 **Fix Verified** - Control-plane synchronization, indirect RBAC routes, outbound webhooks, and audit integrity verification all fail closed under adversarial input.
 
+### Billing Origin Spoofing, Endpoint Rate Limiting & Emergency Containment Parity
+
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Redirect Origin Injection, Missing Rate Limits & Control/Gateway Containment Desync |
+| Impact | High |
+| Affected File | `server.ts:5503`, `server.ts:5589`, `server.ts:5905`, `src/lib/sentinelStore.tsx:2857` |
+| Test Scenario | Client sends forged `Host: evil.attacker.com` to `POST /api/v1/billing/checkout`; burst requests hit `GET /api/v1/billing/catalog` above threshold; administrator invokes revoke/status containment on active agents and agents immediately call `POST /api/v1/gateway/authorize`. |
+
+#### How It Was Fixed
+`resolveAppOriginUrl` rejects untrusted `Host` headers outside configured loopback or CORS-allowlisted origins, public billing and webhook endpoints enforce per-IP sliding-window limits returning `429 BILLING_RATE_LIMITED`, HTTP responses emit `COOP`/`CSP`/`nosniff` security headers, live Paddle plan changes avoid synthetic local proration invoices, and `bulkSetAgentStatus` commits `/revoke` or `/status` to the gateway before updating workspace state.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | `POST /api/v1/billing/checkout` arrives with `Host: evil.attacker.com`; `resolveAppOriginUrl` (`server.ts:5503`) checks `ALLOWED_ORIGIN_HOSTS` and loopback rules. | **Falls back to `http://127.0.0.1:${PORT}` (attacker domain excluded)** |
+| 2 | Requests exceeding 120/60s reach `enforceBillingRateLimit` (`server.ts:5589`). | **Blocked (`429 BILLING_RATE_LIMITED` + `Retry-After`)** |
+| 3 | `bulkSetAgentStatus` (`src/lib/sentinelStore.tsx:2857`) calls `/api/v1/agents/:id/revoke` and `/status` synchronously before updating local state, followed by agent `/gateway/authorize`. | **Rejected immediately (`403`)** |
+
+#### Conclusion
+**Fix Verified** - Forged origin headers cannot poison billing redirects, public billing routes throttle bursts, and bulk agent containment takes immediate effect at the server gateway.
+
 ---
 
 ## Final Engineering & Commercialization Alignment Delta (2026-12-05)
 
 - **Firestore Blueprint & Security Rules Sync:** Synchronized `firebase-blueprint.json` and `firestore.rules` with policy constraint arrays (`allowedEnvironments`, `allowedIpPrefixes`, `requiredPermissions`), agent permission scopes (`allowedPermissions`), and incident audit target enums (`incident`, `security_response`); validated locally with `npx eslint firestore.rules` (0 warnings/errors). *(Note: Remote rules push to `gen-lang-client-0280344709` requires project-owner IAM permissions and was blocked in this session with caller permission denied.)*
-- **Monochrome Enterprise UI & Policy/Scope Parity:** Completed policy creation controls (`allowedEnvironments`, `allowedIpPrefixes`, `requiredPermissions`), Dry-Run Simulator (`sourceIp`, `requestedPermissions`), agent `allowedPermissions` editing, Support & Security Disclosure diagnostics (`SettingsView` + `AuthGate`), and unified button/KPI styles strictly under the monochrome visual system.
-- **Commercial, Threat & Due-Diligence Documentation:** Authored `/docs/threat-model.md`, `/docs/product-capability-matrix.md`, `/docs/competitive-landscape.md`, `/docs/pricing-and-onboarding.md`, `/docs/investor-and-due-diligence.md`, and corrected `/docs/known-limitations.md` item #5 to accurately reflect `server/billing/providers.ts`.
+- **Billing, Midnight Dark Polarity & State Hardening:** Re-themed `BillingView.tsx` and `paddleClient.ts` checkout overlays to Midnight SOC dark polarity matching the rest of the console; suppressed synthetic `prorate_*` invoice fabrication for live Paddle subscriptions; fixed `bulkSetAgentStatus` server containment, `runLiveEnforcementVerification` key/JTI parsing, `PermissionsView`/`SettingsView` workspace state hydration, `IntegrationsView` clipboard error handling, `vite.config.ts` ESM `__dirname` replacement, and aligned commercial docs to the 3-plan Paddle catalog (`Starter $39/mo`, `Professional $129/mo or $1,290/yr`, `Company $3,600/yr`).
+- **Commercial, Threat & Due-Diligence Documentation:** Authored and synchronized `/docs/threat-model.md`, `/docs/product-capability-matrix.md`, `/docs/competitive-landscape.md`, `/docs/pricing-and-onboarding.md`, `/docs/investor-and-due-diligence.md`, `/docs/terms-of-service.md`, `/docs/privacy-notice.md`, and `/docs/known-limitations.md`.

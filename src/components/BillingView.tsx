@@ -37,6 +37,13 @@ import type { SaasPlanId } from '../lib/sentinelEngine';
 import { useSentinel } from '../lib/sentinelStore';
 import { formatRelativeTime } from './StatusText';
 
+import {
+  SNT_BTN_CRITICAL,
+  SNT_BTN_PRIMARY,
+  SNT_BTN_SECONDARY,
+  SNT_INPUT_CLASS,
+} from './SentinelPrimitives';
+
 type BillingViewTab = 'overview' | 'invoices' | 'events';
 
 const COUNTRY_OPTIONS: Array<{ code: string; label: string }> = [
@@ -49,12 +56,9 @@ const COUNTRY_OPTIONS: Array<{ code: string; label: string }> = [
   { code: 'JP', label: 'Japan' },
 ];
 
-const BTN_PRIMARY =
-  'inline-flex items-center justify-center gap-2 px-4 py-2 rounded-md text-xs font-medium bg-neutral-950 text-white hover:bg-neutral-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap';
-const BTN_SECONDARY =
-  'inline-flex items-center justify-center gap-2 px-4 py-2 rounded-md text-xs font-medium bg-white text-neutral-900 border border-neutral-300 hover:bg-neutral-50 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap';
-const BTN_CRITICAL =
-  'inline-flex items-center justify-center gap-2 px-4 py-2 rounded-md text-xs font-medium bg-red-600 text-white hover:bg-red-700 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap';
+const BTN_PRIMARY = SNT_BTN_PRIMARY;
+const BTN_SECONDARY = SNT_BTN_SECONDARY;
+const BTN_CRITICAL = SNT_BTN_CRITICAL;
 
 function resolveInitialBillingTab(
   section: 'billing-overview' | 'billing-invoices',
@@ -81,12 +85,12 @@ function formatDate(ms: number | null | undefined): string {
 
 function SubscriptionStatusText({ status }: { status: SubscriptionStatus }) {
   const styles: Record<SubscriptionStatus, { label: string; cls: string }> = {
-    none: { label: 'No Active Subscription', cls: 'text-neutral-700' },
-    trialing: { label: '7-Day Company Trial', cls: 'text-neutral-950' },
-    active: { label: 'Active', cls: 'text-emerald-700' },
-    past_due: { label: 'Past Due', cls: 'text-amber-700' },
-    canceled: { label: 'Canceled', cls: 'text-red-700' },
-    expired: { label: 'Trial Expired', cls: 'text-red-700' },
+    none: { label: 'No Active Subscription', cls: 'text-[var(--snt-text-secondary)]' },
+    trialing: { label: '7-Day Company Trial', cls: 'text-[var(--snt-text-primary)]' },
+    active: { label: 'Active', cls: 'text-[var(--snt-ok-text)]' },
+    past_due: { label: 'Past Due', cls: 'text-[var(--snt-warn-text)]' },
+    canceled: { label: 'Canceled', cls: 'text-[var(--snt-crit-text)]' },
+    expired: { label: 'Trial Expired', cls: 'text-[var(--snt-crit-text)]' },
   };
   const meta = styles[status] ?? styles.none;
   return <span className={`font-mono font-semibold ${meta.cls}`}>{meta.label}</span>;
@@ -95,13 +99,13 @@ function SubscriptionStatusText({ status }: { status: SubscriptionStatus }) {
 function InvoiceStatusText({ status }: { status: BillingInvoiceRecord['status'] }) {
   switch (status) {
     case 'paid':
-      return <span className="font-mono font-medium text-emerald-700">Paid</span>;
+      return <span className="font-mono font-medium text-[var(--snt-ok-text)]">Paid</span>;
     case 'refunded':
-      return <span className="font-mono font-medium text-neutral-700">Refunded</span>;
+      return <span className="font-mono font-medium text-[var(--snt-text-secondary)]">Refunded</span>;
     case 'failed':
-      return <span className="font-mono font-medium text-red-700">Failed</span>;
+      return <span className="font-mono font-medium text-[var(--snt-crit-text)]">Failed</span>;
     case 'open':
-      return <span className="font-mono font-medium text-amber-700">Open</span>;
+      return <span className="font-mono font-medium text-[var(--snt-warn-text)]">Open</span>;
   }
 }
 
@@ -109,15 +113,15 @@ function ReadinessToneClass(state: PaddleReadinessState | undefined): string {
   switch (state) {
     case 'live_checkout_enabled':
     case 'sandbox_tested':
-      return 'text-emerald-700 border-emerald-200 bg-emerald-50';
+      return 'text-[var(--snt-ok-text)] border-[var(--snt-ok-border)] bg-[var(--snt-ok-bg)]';
     case 'live_account_approved':
     case 'sandbox_configured':
-      return 'text-neutral-900 border-neutral-300 bg-neutral-100';
+      return 'text-[var(--snt-text-primary)] border-[var(--snt-border-strong)] bg-[var(--snt-bg-elevated)]';
     case 'live_account_awaiting_approval':
     case 'live_credentials_missing':
     case 'not_configured':
     default:
-      return 'text-amber-800 border-amber-200 bg-amber-50';
+      return 'text-[var(--snt-warn-text)] border-[var(--snt-warn-border)] bg-[var(--snt-warn-bg)]';
   }
 }
 
@@ -608,19 +612,19 @@ export function BillingView({
     : null;
 
   return (
-    <div className="bg-white text-neutral-950 border border-neutral-200 rounded-lg p-5 sm:p-8 space-y-7">
+    <div className="bg-[var(--snt-bg-surface)] text-[var(--snt-text-primary)] border border-[var(--snt-border)] rounded-lg p-5 sm:p-8 space-y-7">
       {/* Header */}
-      <header className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-neutral-200 pb-6">
+      <header className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-[var(--snt-border)] pb-6">
         <div className="space-y-1.5">
-          <p className="text-[11px] font-mono uppercase tracking-[0.12em] text-neutral-500">
+          <p className="text-[11px] font-mono uppercase tracking-[0.12em] text-[var(--snt-text-muted)]">
             Commercial Governance &amp; Paddle Billing
           </p>
-          <h1 className="font-display text-2xl font-semibold tracking-tight text-neutral-950">
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-[var(--snt-text-primary)]">
             Billing &amp; Subscription Management
           </h1>
-          <p className="text-xs sm:text-sm text-neutral-600 max-w-2xl">
+          <p className="text-xs sm:text-sm text-[var(--snt-text-secondary)] max-w-2xl">
             Webhook-verified subscription lifecycle, localized Paddle PricingPreview, server-enforced fleet quotas, and auditable invoices for{' '}
-            <span className="font-medium text-neutral-950">{workspace.organization.name}</span>.
+            <span className="font-medium text-[var(--snt-text-primary)]">{workspace.organization.name}</span>.
           </p>
         </div>
 
@@ -674,10 +678,10 @@ export function BillingView({
           role="status"
           className={`flex items-start justify-between gap-3 rounded-md border px-4 py-3 text-xs ${
             feedback.tone === 'success'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              ? 'bg-[var(--snt-ok-bg)] border-[var(--snt-ok-border)] text-[var(--snt-ok-text)]'
               : feedback.tone === 'error'
-                ? 'bg-red-50 border-red-200 text-red-900'
-                : 'bg-neutral-50 border-neutral-300 text-neutral-900'
+                ? 'bg-[var(--snt-crit-bg)] border-[var(--snt-crit-border)] text-[var(--snt-crit-text)]'
+                : 'bg-[var(--snt-bg-inset)] border-[var(--snt-border-strong)] text-[var(--snt-text-primary)]'
           }`}
         >
           <span>{feedback.message}</span>
@@ -685,7 +689,7 @@ export function BillingView({
             type="button"
             onClick={() => setFeedback(null)}
             aria-label="Dismiss billing notification"
-            className="text-neutral-500 hover:text-neutral-950 shrink-0"
+            className="text-[var(--snt-text-muted)] hover:text-[var(--snt-text-primary)] shrink-0"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -694,29 +698,29 @@ export function BillingView({
 
       {/* Role Notice */}
       {!isAdmin && (
-        <div className="rounded-md border border-neutral-300 bg-neutral-50 px-4 py-3 text-xs text-neutral-700">
-          Read-only access (<span className="font-mono font-medium">{userRole}</span>). Workspace administrators manage plan upgrades, Paddle Checkout, and subscription cancellations.
+        <div className="rounded-md border border-[var(--snt-border-strong)] bg-[var(--snt-bg-inset)] px-4 py-3 text-xs text-[var(--snt-text-secondary)]">
+          Read-only access (<span className="font-mono font-medium text-[var(--snt-text-primary)]">{userRole}</span>). Workspace administrators manage plan upgrades, Paddle Checkout, and subscription cancellations.
         </div>
       )}
 
       {/* Honest Readiness / Configuration Notice */}
       {capabilities && !capabilities.commercial.purchasingEnabled && capabilities.commercial.purchasingBlockedReason && (
-        <div className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950 space-y-1">
+        <div className="rounded-md border border-[var(--snt-warn-border)] bg-[var(--snt-warn-bg)] px-4 py-3 text-xs text-[var(--snt-warn-text)] space-y-1">
           <p className="font-medium">
             Checkout Activation Status: {capabilities.readinessLabel}
           </p>
-          <p className="text-amber-900">{capabilities.commercial.purchasingBlockedReason}</p>
+          <p className="opacity-90">{capabilities.commercial.purchasingBlockedReason}</p>
         </div>
       )}
 
       {/* Customer Portal Ready Link */}
       {portalSessionLink && (
-        <div className="bg-neutral-50 border border-neutral-300 rounded-md px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="bg-[var(--snt-bg-inset)] border border-[var(--snt-border-strong)] rounded-md px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="min-w-0">
-            <p className="font-medium text-neutral-950">
+            <p className="font-medium text-[var(--snt-text-primary)]">
               Authenticated Customer Billing Portal Session Ready ({portalSessionLink.provider})
             </p>
-            <p className="font-mono text-[11px] text-neutral-600 truncate max-w-xl">
+            <p className="font-mono text-[11px] text-[var(--snt-text-secondary)] truncate max-w-xl">
               {portalSessionLink.portalUrl}
             </p>
           </div>
@@ -746,10 +750,10 @@ export function BillingView({
 
       {/* Past Due / Expired / Pending Alerts */}
       {status === 'past_due' && (
-        <div className="rounded-md border border-amber-300 bg-amber-50 px-4 py-3.5 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-3">
+        <div className="rounded-md border border-[var(--snt-warn-border)] bg-[var(--snt-warn-bg)] px-4 py-3.5 text-xs text-[var(--snt-warn-text)] flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-0.5">
             <p className="font-semibold">Payment Past Due — New Agent Key Provisioning Suspended</p>
-            <p className="text-amber-900">
+            <p className="opacity-90">
               {entitlements?.restrictionReason ||
                 'Your most recent charge failed. Update payment details in Paddle Customer Portal to restore agent registration.'}
             </p>
@@ -768,7 +772,7 @@ export function BillingView({
       )}
 
       {(status === 'expired' || status === 'canceled') && (
-        <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-900 space-y-0.5">
+        <div className="rounded-md border border-[var(--snt-crit-border)] bg-[var(--snt-crit-bg)] px-4 py-3 text-xs text-[var(--snt-crit-text)] space-y-0.5">
           <p className="font-semibold">
             {status === 'expired' ? 'Company Trial Expired' : 'Subscription Canceled'}
           </p>
@@ -780,17 +784,17 @@ export function BillingView({
       )}
 
       {sub?.cancelAtPeriodEnd && status === 'active' && (
-        <div className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+        <div className="rounded-md border border-[var(--snt-warn-border)] bg-[var(--snt-warn-bg)] px-4 py-3 text-xs text-[var(--snt-warn-text)]">
           Cancellation scheduled for end of current billing period on{' '}
           <strong className="font-mono">{formatDate(sub.currentPeriodEndMs)}</strong>. Service remains active until that date.
         </div>
       )}
 
       {sub?.pendingPlanId && (
-        <div className="rounded-md border border-neutral-300 bg-neutral-50 px-4 py-3 text-xs text-neutral-800">
+        <div className="rounded-md border border-[var(--snt-border-strong)] bg-[var(--snt-bg-inset)] px-4 py-3 text-xs text-[var(--snt-text-secondary)]">
           Scheduled plan change: transitioning to{' '}
-          <strong className="font-mono">{sub.pendingPlanId}</strong> on{' '}
-          <strong className="font-mono">{formatDate(sub.currentPeriodEndMs)}</strong>.
+          <strong className="font-mono text-[var(--snt-text-primary)]">{sub.pendingPlanId}</strong> on{' '}
+          <strong className="font-mono text-[var(--snt-text-primary)]">{formatDate(sub.currentPeriodEndMs)}</strong>.
         </div>
       )}
 
@@ -798,18 +802,18 @@ export function BillingView({
       {(sandboxSession || billingStatus?.pendingCheckout?.isSandboxCheckout) && (
         <div
           ref={sandboxPanelRef}
-          className="rounded-lg border border-neutral-300 bg-neutral-50 p-5 space-y-4"
+          className="rounded-lg border border-[var(--snt-border-strong)] bg-[var(--snt-bg-inset)] p-5 space-y-4"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--snt-border)] pb-3">
             <div>
-              <h2 className="font-display text-sm font-semibold text-neutral-950">
+              <h2 className="font-display text-sm font-semibold text-[var(--snt-text-primary)]">
                 Development Sandbox Checkout Session
               </h2>
-              <p className="text-xs text-neutral-600">
+              <p className="text-xs text-[var(--snt-text-secondary)]">
                 Test webhook delivery before live Paddle keys are activated. Entitlements unlock strictly on verified HMAC webhook delivery.
               </p>
             </div>
-            <span className="font-mono text-[11px] text-neutral-600">
+            <span className="font-mono text-[11px] text-[var(--snt-text-muted)]">
               {(sandboxSession ?? billingStatus?.pendingCheckout)?.id}
             </span>
           </div>
@@ -822,28 +826,28 @@ export function BillingView({
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
                 <div className="lg:col-span-7 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                   <div>
-                    <span className="text-neutral-500 block">Plan</span>
-                    <span className="font-mono font-semibold text-neutral-950">
+                    <span className="text-[var(--snt-text-muted)] block">Plan</span>
+                    <span className="font-mono font-semibold text-[var(--snt-text-primary)]">
                       {targetSpec.name} ({activeSess.cadence})
                     </span>
                   </div>
                   <div>
-                    <span className="text-neutral-500 block">Due Today</span>
-                    <span className="font-mono font-semibold text-neutral-950 tabular-nums">
+                    <span className="text-[var(--snt-text-muted)] block">Due Today</span>
+                    <span className="font-mono font-semibold text-[var(--snt-text-primary)] tabular-nums">
                       {activeSess.startWithTrial
                         ? formatUsdCents(0, activeSess.currency)
                         : formatUsdCents(activeSess.amountCents, activeSess.currency)}
                     </span>
                   </div>
                   <div>
-                    <span className="text-neutral-500 block">Recurring</span>
-                    <span className="font-mono text-neutral-900 tabular-nums">
+                    <span className="text-[var(--snt-text-muted)] block">Recurring</span>
+                    <span className="font-mono text-[var(--snt-text-primary)] tabular-nums">
                       {formatUsdCents(activeSess.amountCents, activeSess.currency)}
                     </span>
                   </div>
                   <div>
-                    <span className="text-neutral-500 block">Status</span>
-                    <span className="font-mono uppercase text-neutral-800">{activeSess.status}</span>
+                    <span className="text-[var(--snt-text-muted)] block">Status</span>
+                    <span className="font-mono uppercase text-[var(--snt-text-secondary)]">{activeSess.status}</span>
                   </div>
                 </div>
                 <div className="lg:col-span-5 flex flex-wrap items-center justify-end gap-2">
@@ -892,14 +896,14 @@ export function BillingView({
         aria-label="Subscription posture metrics"
         className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
       >
-        <div className="bg-neutral-50 border border-neutral-200 rounded-md p-4 space-y-1.5">
-          <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-neutral-500">
+        <div className="bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-md p-4 space-y-1.5">
+          <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--snt-text-muted)]">
             Current Workspace Plan
           </p>
-          <p className="font-display text-lg font-semibold text-neutral-950">
+          <p className="font-display text-lg font-semibold text-[var(--snt-text-primary)]">
             {currentPlanSpec.name}
           </p>
-          <p className="text-xs text-neutral-600 font-mono tabular-nums">
+          <p className="text-xs text-[var(--snt-text-secondary)] font-mono tabular-nums">
             {computePlanPricing(
               currentPlanSpec.id,
               resolvePlanCadence(currentPlanSpec.id, sub?.cadence)
@@ -911,32 +915,32 @@ export function BillingView({
           </p>
         </div>
 
-        <div className="bg-neutral-50 border border-neutral-200 rounded-md p-4 space-y-1.5">
-          <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-neutral-500">
+        <div className="bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-md p-4 space-y-1.5">
+          <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--snt-text-muted)]">
             Subscription Status
           </p>
           <p className="text-lg">
             <SubscriptionStatusText status={status} />
           </p>
-          <p className="text-xs text-neutral-600 font-mono truncate">
+          <p className="text-xs text-[var(--snt-text-secondary)] font-mono truncate">
             {sub?.lastPaymentMethodSummary
               ? `Method: ${sub.lastPaymentMethodSummary}`
               : `Provider: ${capabilities?.providerDisplayName ?? 'Paddle Billing'}`}
           </p>
         </div>
 
-        <div className="bg-neutral-50 border border-neutral-200 rounded-md p-4 space-y-1.5">
-          <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-neutral-500">
+        <div className="bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-md p-4 space-y-1.5">
+          <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--snt-text-muted)]">
             {status === 'trialing' ? 'Trial Countdown' : 'Current Billing Period'}
           </p>
-          <p className="font-mono text-lg font-semibold text-neutral-950 tabular-nums">
+          <p className="font-mono text-lg font-semibold text-[var(--snt-text-primary)] tabular-nums">
             {status === 'trialing'
               ? trialInfo?.countdownLabel || `${companyTrialDays}d trial`
               : sub?.currentPeriodEndMs
                 ? formatDate(sub.currentPeriodEndMs)
                 : 'Not subscribed'}
           </p>
-          <p className="text-xs text-neutral-600">
+          <p className="text-xs text-[var(--snt-text-secondary)]">
             {status === 'trialing' && sub?.trialEndsAtMs
               ? `Trial ends ${formatDate(sub.trialEndsAtMs)}`
               : status === 'active'
@@ -947,24 +951,24 @@ export function BillingView({
           </p>
         </div>
 
-        <div className="bg-neutral-50 border border-neutral-200 rounded-md p-4 space-y-1.5">
-          <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-neutral-500">
+        <div className="bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-md p-4 space-y-1.5">
+          <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--snt-text-muted)]">
             Enforced Fleet Quotas
           </p>
-          <p className="font-mono text-lg font-semibold text-neutral-950 tabular-nums">
+          <p className="font-mono text-lg font-semibold text-[var(--snt-text-primary)] tabular-nums">
             {usage.agentsUsed} / {usage.agentLimit} agents
           </p>
-          <p className="text-xs text-neutral-600 font-mono tabular-nums">
+          <p className="text-xs text-[var(--snt-text-secondary)] font-mono tabular-nums">
             {currentPlanSpec.auditRetentionDays}-day retention · {usage.membersUsed}/{usage.seatLimit} seats
           </p>
         </div>
       </section>
 
-      {/* Clean White Navigation Tabs */}
+      {/* Monochrome Navigation Tabs */}
       <div
         role="tablist"
         aria-label="Billing sections"
-        className="flex flex-wrap items-center gap-2 border-b border-neutral-200 pb-3"
+        className="flex flex-wrap items-center gap-2 border-b border-[var(--snt-border)] pb-3"
       >
         {(
           [
@@ -986,10 +990,10 @@ export function BillingView({
                 else onNavigate('billing-invoices', 'events');
               }
             }}
-            className={`px-3.5 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+            className={`px-3.5 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
               tab === item.id
-                ? 'bg-neutral-950 text-white'
-                : 'bg-white text-neutral-700 border border-neutral-200 hover:bg-neutral-50 hover:text-neutral-950'
+                ? 'bg-[var(--snt-accent-bg)] text-[var(--snt-accent-fg)]'
+                : 'bg-[var(--snt-bg-inset)] text-[var(--snt-text-secondary)] border border-[var(--snt-border)] hover:bg-[var(--snt-bg-hover)] hover:text-[var(--snt-text-primary)]'
             }`}
           >
             {item.label}
@@ -1002,22 +1006,22 @@ export function BillingView({
         <div className="space-y-8">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div className="space-y-1">
-              <h2 className="font-display text-base font-semibold text-neutral-950">
+              <h2 className="font-display text-base font-semibold text-[var(--snt-text-primary)]">
                 Commercial Subscription Plans
               </h2>
-              <p className="text-xs text-neutral-600">
+              <p className="text-xs text-[var(--snt-text-secondary)]">
                 Base pricing in USD. Select your country for localized tax preview via Paddle PricingPreview before checkout.
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
-              <label className="inline-flex items-center gap-2 text-xs text-neutral-700 border border-neutral-300 rounded-md px-2.5 py-1.5 bg-white">
-                <Globe className="w-3.5 h-3.5 text-neutral-500" aria-hidden="true" />
+              <label className="inline-flex items-center gap-2 text-xs text-[var(--snt-text-secondary)] border border-[var(--snt-border-strong)] rounded-md px-2.5 py-1.5 bg-[var(--snt-bg-inset)]">
+                <Globe className="w-3.5 h-3.5 text-[var(--snt-text-muted)]" aria-hidden="true" />
                 <span className="sr-only">Country for tax preview</span>
                 <select
                   value={countryCode}
                   onChange={(e) => setCountryCode(e.target.value)}
-                  className="bg-transparent text-xs font-medium text-neutral-950 focus:outline-none"
+                  className="bg-[var(--snt-bg-inset)] text-xs font-medium text-[var(--snt-text-primary)] focus:outline-none"
                 >
                   {COUNTRY_OPTIONS.map((c) => (
                     <option key={c.code} value={c.code}>
@@ -1028,17 +1032,17 @@ export function BillingView({
               </label>
 
               <div
-                className="inline-flex items-center border border-neutral-300 rounded-md p-0.5 bg-neutral-100"
+                className="inline-flex items-center border border-[var(--snt-border-strong)] rounded-md p-0.5 bg-[var(--snt-bg-inset)]"
                 role="group"
                 aria-label="Billing interval"
               >
                 <button
                   type="button"
                   onClick={() => setCadence('monthly')}
-                  className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                  className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
                     cadence === 'monthly'
-                      ? 'bg-neutral-950 text-white'
-                      : 'text-neutral-700 hover:text-neutral-950'
+                      ? 'bg-[var(--snt-accent-bg)] text-[var(--snt-accent-fg)]'
+                      : 'text-[var(--snt-text-secondary)] hover:text-[var(--snt-text-primary)]'
                   }`}
                 >
                   Monthly
@@ -1046,10 +1050,10 @@ export function BillingView({
                 <button
                   type="button"
                   onClick={() => setCadence('annual')}
-                  className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                  className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
                     cadence === 'annual'
-                      ? 'bg-neutral-950 text-white'
-                      : 'text-neutral-700 hover:text-neutral-950'
+                      ? 'bg-[var(--snt-accent-bg)] text-[var(--snt-accent-fg)]'
+                      : 'text-[var(--snt-text-secondary)] hover:text-[var(--snt-text-primary)]'
                   }`}
                 >
                   Annual
@@ -1082,28 +1086,28 @@ export function BillingView({
               return (
                 <div
                   key={plan.id}
-                  className={`rounded-lg p-6 flex flex-col justify-between gap-6 bg-white ${
+                  className={`rounded-lg p-6 flex flex-col justify-between gap-6 bg-[var(--snt-bg-inset)] ${
                     isCurrentTier || plan.recommended
-                      ? 'border-2 border-neutral-950'
-                      : 'border border-neutral-200'
+                      ? 'border-2 border-[var(--snt-text-primary)]'
+                      : 'border border-[var(--snt-border)]'
                   }`}
                 >
                   <div className="space-y-4">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <p className="font-mono text-[11px] uppercase tracking-wider text-neutral-500">
+                        <p className="font-mono text-[11px] uppercase tracking-wider text-[var(--snt-text-muted)]">
                           {plan.id}
                         </p>
-                        <h3 className="font-display text-xl font-semibold text-neutral-950 mt-0.5">
+                        <h3 className="font-display text-xl font-semibold text-[var(--snt-text-primary)] mt-0.5">
                           {plan.name}
                         </h3>
                       </div>
                       {isCurrentTier ? (
-                        <span className="font-mono text-[11px] font-semibold text-emerald-700 whitespace-nowrap">
+                        <span className="font-mono text-[11px] font-semibold text-[var(--snt-ok-text)] whitespace-nowrap">
                           {status === 'trialing' ? 'Active Trial' : 'Current Plan'}
                         </span>
                       ) : plan.recommended ? (
-                        <span className="font-mono text-[11px] font-semibold text-neutral-950 whitespace-nowrap">
+                        <span className="font-mono text-[11px] font-semibold text-[var(--snt-text-primary)] whitespace-nowrap">
                           Recommended
                         </span>
                       ) : null}
@@ -1111,19 +1115,19 @@ export function BillingView({
 
                     <div>
                       <div className="flex items-baseline gap-1.5">
-                        <span className="font-mono text-3xl font-semibold text-neutral-950 tabular-nums">
+                        <span className="font-mono text-3xl font-semibold text-[var(--snt-text-primary)] tabular-nums">
                           {localizedPreview?.taxSource === 'paddle_pricing_preview'
                             ? localizedPreview.formattedSubtotal
                             : pricing.displayAmount}
                         </span>
-                        <span className="text-xs font-medium text-neutral-600">
+                        <span className="text-xs font-medium text-[var(--snt-text-secondary)]">
                           {localizedPreview?.taxSource === 'paddle_pricing_preview'
                             ? `${localizedPreview.currency} ${pricing.cadenceLabel}`
                             : `USD ${pricing.cadenceLabel}`}
                         </span>
                       </div>
 
-                      <p className="text-[11px] font-mono text-neutral-500 mt-1">
+                      <p className="text-[11px] font-mono text-[var(--snt-text-muted)] mt-1">
                         {plan.id === 'STARTER'
                           ? 'Monthly billing only · No free trial'
                           : plan.id === 'COMPANY'
@@ -1136,7 +1140,7 @@ export function BillingView({
                       </p>
 
                       {localizedPreview && localizedPreview.taxSource === 'paddle_pricing_preview' && (
-                        <p className="text-[11px] font-mono text-neutral-600 mt-1 tabular-nums">
+                        <p className="text-[11px] font-mono text-[var(--snt-text-secondary)] mt-1 tabular-nums">
                           Est. total ({countryCode}): {localizedPreview.formattedTotal}{' '}
                           {localizedPreview.taxCents > 0
                             ? `(incl. ${localizedPreview.formattedTax} tax)`
@@ -1144,23 +1148,23 @@ export function BillingView({
                         </p>
                       )}
 
-                      <p className="text-xs text-neutral-600 mt-2.5 leading-relaxed">
+                      <p className="text-xs text-[var(--snt-text-secondary)] mt-2.5 leading-relaxed">
                         {plan.audience}
                       </p>
                     </div>
 
-                    <div className="border-t border-b border-neutral-200 py-3 space-y-1 text-xs font-mono text-neutral-800 tabular-nums">
+                    <div className="border-t border-b border-[var(--snt-border)] py-3 space-y-1 text-xs font-mono text-[var(--snt-text-primary)] tabular-nums">
                       <p>Up to {plan.agentLimit} registered AI agents</p>
                       <p>{plan.eventsPerMonthLabel}</p>
                       <p>{plan.auditRetentionDays.toLocaleString('en-US')}-day audit retention</p>
                       <p>Up to {plan.seatLimit} RBAC workspace members</p>
                     </div>
 
-                    <ul className="space-y-2.5 text-xs text-neutral-700">
+                    <ul className="space-y-2.5 text-xs text-[var(--snt-text-secondary)]">
                       {plan.features.map((feat) => (
                         <li key={feat} className="flex items-start gap-2.5">
                           <CheckCircle2
-                            className="w-3.5 h-3.5 text-neutral-950 shrink-0 mt-0.5"
+                            className="w-3.5 h-3.5 text-[var(--snt-text-primary)] shrink-0 mt-0.5"
                             aria-hidden="true"
                           />
                           <span>{feat}</span>
@@ -1296,29 +1300,29 @@ export function BillingView({
 
           {/* Trial Governance & Cancellation Controls */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="bg-neutral-50 border border-neutral-200 rounded-lg p-5 space-y-3">
+            <div className="bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-lg p-5 space-y-3">
               <div className="flex items-center justify-between">
-                <h3 className="font-display text-sm font-semibold text-neutral-950">
+                <h3 className="font-display text-sm font-semibold text-[var(--snt-text-primary)]">
                   Trial Policy &amp; Eligibility
                 </h3>
-                <ShieldCheck className="w-4 h-4 text-neutral-700" aria-hidden="true" />
+                <ShieldCheck className="w-4 h-4 text-[var(--snt-text-secondary)]" aria-hidden="true" />
               </div>
-              <div className="space-y-2 text-xs text-neutral-700">
-                <div className="flex justify-between border-b border-neutral-200 pb-2">
-                  <span className="text-neutral-500">Starter &amp; Professional Trials</span>
-                  <span className="font-mono text-neutral-950">Disabled (No Free Trial)</span>
+              <div className="space-y-2 text-xs text-[var(--snt-text-secondary)]">
+                <div className="flex justify-between border-b border-[var(--snt-border)] pb-2">
+                  <span className="text-[var(--snt-text-muted)]">Starter &amp; Professional Trials</span>
+                  <span className="font-mono text-[var(--snt-text-primary)]">Disabled (No Free Trial)</span>
                 </div>
-                <div className="flex justify-between border-b border-neutral-200 pb-2">
-                  <span className="text-neutral-500">Company Plan 7-Day Trial</span>
-                  <span className="font-mono text-neutral-950">
+                <div className="flex justify-between border-b border-[var(--snt-border)] pb-2">
+                  <span className="text-[var(--snt-text-muted)]">Company Plan 7-Day Trial</span>
+                  <span className="font-mono text-[var(--snt-text-primary)]">
                     {capabilities?.companyTrialEnabled
                       ? `Enabled (${companyTrialDays} days)`
                       : 'Not Enabled'}
                   </span>
                 </div>
-                <div className="flex justify-between border-b border-neutral-200 pb-2">
-                  <span className="text-neutral-500">Organization Eligibility</span>
-                  <span className="font-mono text-neutral-950">
+                <div className="flex justify-between border-b border-[var(--snt-border)] pb-2">
+                  <span className="text-[var(--snt-text-muted)]">Organization Eligibility</span>
+                  <span className="font-mono text-[var(--snt-text-primary)]">
                     {!capabilities?.companyTrialEnabled
                       ? 'Unavailable'
                       : trialEligibility?.eligible
@@ -1326,23 +1330,23 @@ export function BillingView({
                         : 'Claimed / Exhausted'}
                   </span>
                 </div>
-                <p className="text-neutral-600 leading-relaxed pt-1">
+                <p className="text-[var(--snt-text-secondary)] leading-relaxed pt-1">
                   {trialEligibility?.reason ||
                     'Company 7-day trials are only available when configured in Paddle Billing and explicitly enabled by an administrator.'}
                 </p>
               </div>
             </div>
 
-            <div className="bg-neutral-50 border border-neutral-200 rounded-lg p-5 space-y-4">
+            <div className="bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-lg p-5 space-y-4">
               <div className="flex items-center justify-between">
-                <h3 className="font-display text-sm font-semibold text-neutral-950">
+                <h3 className="font-display text-sm font-semibold text-[var(--snt-text-primary)]">
                   Subscription Cancellation &amp; Billing Controls
                 </h3>
-                <Calendar className="w-4 h-4 text-neutral-700" aria-hidden="true" />
+                <Calendar className="w-4 h-4 text-[var(--snt-text-secondary)]" aria-hidden="true" />
               </div>
-              <p className="text-xs text-neutral-600 leading-relaxed">
+              <p className="text-xs text-[var(--snt-text-secondary)] leading-relaxed">
                 Schedule cancellation for the end of your current period (
-                <span className="font-mono text-neutral-950">{formatDate(sub?.currentPeriodEndMs)}</span>
+                <span className="font-mono text-[var(--snt-text-primary)]">{formatDate(sub?.currentPeriodEndMs)}</span>
                 ) or terminate immediately. Paid subscriptions can also manage payment methods inside the Paddle Customer Portal.
               </p>
               <div className="flex flex-wrap items-center gap-2.5">
@@ -1369,12 +1373,12 @@ export function BillingView({
           </div>
 
           {capabilities?.isMockProvider && isAdmin && (
-            <div className="bg-neutral-50 border border-neutral-200 rounded-lg p-5 space-y-3">
+            <div className="bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-lg p-5 space-y-3">
               <div>
-                <h3 className="font-display text-sm font-semibold text-neutral-950">
+                <h3 className="font-display text-sm font-semibold text-[var(--snt-text-primary)]">
                   Development Sandbox Webhook Simulator
                 </h3>
-                <p className="text-xs text-neutral-600">
+                <p className="text-xs text-[var(--snt-text-secondary)]">
                   Active only in non-production environments when BILLING_PROVIDER=mock. Every action dispatches a signed webhook.
                 </p>
               </div>
@@ -1421,51 +1425,51 @@ export function BillingView({
       {tab === 'invoices' && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-5 bg-neutral-50 border border-neutral-200 rounded-lg p-5 space-y-4">
+            <div className="lg:col-span-5 bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-lg p-5 space-y-4">
               <div className="flex items-center justify-between">
-                <h2 className="font-display text-sm font-semibold text-neutral-950">
+                <h2 className="font-display text-sm font-semibold text-[var(--snt-text-primary)]">
                   Payment Gateway &amp; Enabled Methods
                 </h2>
-                <CreditCard className="w-4 h-4 text-neutral-600" aria-hidden="true" />
+                <CreditCard className="w-4 h-4 text-[var(--snt-text-secondary)]" aria-hidden="true" />
               </div>
 
               <div className="space-y-2.5 text-xs">
-                <div className="flex justify-between border-b border-neutral-200 pb-2">
-                  <span className="text-neutral-500">Billing Provider</span>
-                  <span className="font-mono font-semibold text-neutral-950">
+                <div className="flex justify-between border-b border-[var(--snt-border)] pb-2">
+                  <span className="text-[var(--snt-text-muted)]">Billing Provider</span>
+                  <span className="font-mono font-semibold text-[var(--snt-text-primary)]">
                     {capabilities?.providerDisplayName ?? 'Paddle Billing'}
                   </span>
                 </div>
-                <div className="flex justify-between border-b border-neutral-200 pb-2">
-                  <span className="text-neutral-500">Environment</span>
-                  <span className="font-mono uppercase text-neutral-950">
+                <div className="flex justify-between border-b border-[var(--snt-border)] pb-2">
+                  <span className="text-[var(--snt-text-muted)]">Environment</span>
+                  <span className="font-mono uppercase text-[var(--snt-text-primary)]">
                     {capabilities?.environment ?? 'sandbox'}
                   </span>
                 </div>
-                <div className="flex justify-between border-b border-neutral-200 pb-2">
-                  <span className="text-neutral-500">Readiness State</span>
-                  <span className="font-mono text-neutral-950">
+                <div className="flex justify-between border-b border-[var(--snt-border)] pb-2">
+                  <span className="text-[var(--snt-text-muted)]">Readiness State</span>
+                  <span className="font-mono text-[var(--snt-text-primary)]">
                     {capabilities?.readinessLabel ?? 'Not configured'}
                   </span>
                 </div>
-                <div className="flex justify-between border-b border-neutral-200 pb-2">
-                  <span className="text-neutral-500">Paddle.js Overlay Token</span>
-                  <span className="font-mono text-neutral-950">
+                <div className="flex justify-between border-b border-[var(--snt-border)] pb-2">
+                  <span className="text-[var(--snt-text-muted)]">Paddle.js Overlay Token</span>
+                  <span className="font-mono text-[var(--snt-text-primary)]">
                     {capabilities?.clientTokenConfigured ? 'Configured' : 'Not Configured'}
                   </span>
                 </div>
               </div>
 
               <div className="space-y-2">
-                <p className="text-xs text-neutral-500">Enabled Payment Methods</p>
+                <p className="text-xs text-[var(--snt-text-muted)]">Enabled Payment Methods</p>
                 <div className="flex flex-wrap gap-2">
                   {(capabilities?.supportedPaymentMethods ?? []).length === 0 ? (
-                    <span className="text-xs text-neutral-500">No methods configured.</span>
+                    <span className="text-xs text-[var(--snt-text-muted)]">No methods configured.</span>
                   ) : (
                     capabilities!.supportedPaymentMethods.map((method) => (
                       <span
                         key={method}
-                        className="px-2.5 py-1 text-xs font-mono bg-white border border-neutral-200 rounded text-neutral-800"
+                        className="px-2.5 py-1 text-xs font-mono bg-[var(--snt-bg-surface)] border border-[var(--snt-border-strong)] rounded text-[var(--snt-text-primary)]"
                       >
                         {normalizePaymentMethodLabel(method)}
                       </span>
@@ -1475,13 +1479,13 @@ export function BillingView({
               </div>
             </div>
 
-            <div className="lg:col-span-7 bg-white border border-neutral-200 rounded-lg overflow-hidden">
-              <div className="px-5 py-4 border-b border-neutral-200 flex flex-wrap items-center justify-between gap-2">
+            <div className="lg:col-span-7 bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-lg overflow-hidden">
+              <div className="px-5 py-4 border-b border-[var(--snt-border)] flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h2 className="font-display text-sm font-semibold text-neutral-950">
+                  <h2 className="font-display text-sm font-semibold text-[var(--snt-text-primary)]">
                     Paddle Catalog Price Mapping
                   </h2>
-                  <p className="text-xs text-neutral-600">
+                  <p className="text-xs text-[var(--snt-text-secondary)]">
                     Centralized environment mapping for Starter, Professional, and Company prices.
                   </p>
                 </div>
@@ -1499,34 +1503,34 @@ export function BillingView({
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs border-collapse">
                   <thead>
-                    <tr className="border-b border-neutral-200 bg-neutral-50 text-[11px] text-neutral-600">
+                    <tr className="border-b border-[var(--snt-border)] bg-[var(--snt-bg-table-head)] text-[11px] text-[var(--snt-text-muted)]">
                       <th className="py-2.5 px-4 font-medium">Plan</th>
                       <th className="py-2.5 px-4 font-medium">Env Var</th>
                       <th className="py-2.5 px-4 font-medium">Price ID</th>
                       <th className="py-2.5 px-4 font-medium">Catalog Check</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-neutral-200">
+                  <tbody className="divide-y divide-[var(--snt-border)]">
                     {priceMappings.map((entry) => (
-                      <tr key={`${entry.planId}_${entry.cadence}`}>
-                        <td className="py-2.5 px-4 font-mono text-neutral-950 whitespace-nowrap">
+                      <tr key={`${entry.planId}_${entry.cadence}`} className="hover:bg-[var(--snt-bg-hover)]">
+                        <td className="py-2.5 px-4 font-mono text-[var(--snt-text-primary)] whitespace-nowrap">
                           {entry.planId} ({entry.cadence})
                         </td>
-                        <td className="py-2.5 px-4 font-mono text-neutral-600 whitespace-nowrap">
+                        <td className="py-2.5 px-4 font-mono text-[var(--snt-text-secondary)] whitespace-nowrap">
                           {entry.envVar}
                         </td>
-                        <td className="py-2.5 px-4 font-mono text-neutral-800 whitespace-nowrap">
+                        <td className="py-2.5 px-4 font-mono text-[var(--snt-text-primary)] whitespace-nowrap">
                           {entry.priceIdMasked ?? 'Unset'}
                         </td>
                         <td className="py-2.5 px-4 font-mono whitespace-nowrap">
                           {entry.verifiedWithPaddle ? (
-                            <span className="text-emerald-700">
+                            <span className="text-[var(--snt-ok-text)]">
                               Verified {entry.paddleUnitAmountCents !== null ? formatUsdCents(entry.paddleUnitAmountCents, entry.paddleCurrency || 'USD') : ''}
                             </span>
                           ) : entry.configured ? (
-                            <span className="text-neutral-700">Configured (unverified)</span>
+                            <span className="text-[var(--snt-text-secondary)]">Configured (unverified)</span>
                           ) : (
-                            <span className="text-amber-700">Missing</span>
+                            <span className="text-[var(--snt-warn-text)]">Missing</span>
                           )}
                         </td>
                       </tr>
@@ -1538,25 +1542,25 @@ export function BillingView({
           </div>
 
           {/* Invoices Table */}
-          <div className="bg-white border border-neutral-200 rounded-lg overflow-hidden">
-            <div className="px-5 py-4 border-b border-neutral-200 flex items-center justify-between">
+          <div className="bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-lg overflow-hidden">
+            <div className="px-5 py-4 border-b border-[var(--snt-border)] flex items-center justify-between">
               <div>
-                <h2 className="font-display text-sm font-semibold text-neutral-950">
+                <h2 className="font-display text-sm font-semibold text-[var(--snt-text-primary)]">
                   Invoices &amp; Payment History ({invoices.length})
                 </h2>
-                <p className="text-xs text-neutral-600">
+                <p className="text-xs text-[var(--snt-text-secondary)]">
                   Recorded exclusively from verified Paddle transactions, renewals, and refunds.
                 </p>
               </div>
-              <FileText className="w-4 h-4 text-neutral-500" aria-hidden="true" />
+              <FileText className="w-4 h-4 text-[var(--snt-text-muted)]" aria-hidden="true" />
             </div>
 
             {invoices.length === 0 ? (
               <div className="px-6 py-12 text-center space-y-1.5">
-                <p className="text-sm font-medium text-neutral-900">
+                <p className="text-sm font-medium text-[var(--snt-text-primary)]">
                   No invoices or payment transactions yet
                 </p>
-                <p className="text-xs text-neutral-600 max-w-md mx-auto">
+                <p className="text-xs text-[var(--snt-text-secondary)] max-w-md mx-auto">
                   Invoices appear automatically after a verified subscription transaction or renewal webhook completes.
                 </p>
               </div>
@@ -1564,7 +1568,7 @@ export function BillingView({
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs border-collapse">
                   <thead>
-                    <tr className="border-b border-neutral-200 bg-neutral-50 text-[11px] text-neutral-600">
+                    <tr className="border-b border-[var(--snt-border)] bg-[var(--snt-bg-table-head)] text-[11px] text-[var(--snt-text-muted)]">
                       <th className="py-2.5 px-4 font-medium">Reference</th>
                       <th className="py-2.5 px-4 font-medium">Date</th>
                       <th className="py-2.5 px-4 font-medium">Description</th>
@@ -1574,33 +1578,33 @@ export function BillingView({
                       <th className="py-2.5 px-4 font-medium text-right">Invoice PDF</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-neutral-200">
+                  <tbody className="divide-y divide-[var(--snt-border)]">
                     {invoices.map((inv) => {
                       const pdfUrl = invoicePdfUrls[inv.id] ?? inv.hostedInvoiceUrl;
                       return (
-                        <tr key={inv.id} className="hover:bg-neutral-50">
-                          <td className="py-3 px-4 font-mono text-neutral-950 whitespace-nowrap">
+                        <tr key={inv.id} className="hover:bg-[var(--snt-bg-hover)]">
+                          <td className="py-3 px-4 font-mono text-[var(--snt-text-primary)] whitespace-nowrap">
                             {inv.providerInvoiceId}
                           </td>
-                          <td className="py-3 px-4 font-mono text-neutral-600 whitespace-nowrap">
+                          <td className="py-3 px-4 font-mono text-[var(--snt-text-secondary)] whitespace-nowrap">
                             {formatDate(inv.createdAtMs)}
                           </td>
-                          <td className="py-3 px-4 text-neutral-700">{inv.description}</td>
-                          <td className="py-3 px-4 font-mono text-neutral-600 whitespace-nowrap">
+                          <td className="py-3 px-4 text-[var(--snt-text-secondary)]">{inv.description}</td>
+                          <td className="py-3 px-4 font-mono text-[var(--snt-text-secondary)] whitespace-nowrap">
                             {inv.paymentMethodSummary || inv.provider.toUpperCase()}
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap">
                             <InvoiceStatusText status={inv.status} />
                           </td>
-                          <td className="py-3 px-4 text-right font-mono text-neutral-950 tabular-nums whitespace-nowrap">
+                          <td className="py-3 px-4 text-right font-mono text-[var(--snt-text-primary)] tabular-nums whitespace-nowrap">
                             {formatUsdCents(inv.amountCents, inv.currency)}
                             {inv.taxCents && inv.taxCents > 0 ? (
-                              <span className="block text-[11px] text-neutral-500">
+                              <span className="block text-[11px] text-[var(--snt-text-muted)]">
                                 Incl. {formatUsdCents(inv.taxCents, inv.currency)} tax
                               </span>
                             ) : null}
                             {inv.refundedAmountCents && inv.refundedAmountCents > 0 ? (
-                              <span className="block text-[11px] text-neutral-500">
+                              <span className="block text-[11px] text-[var(--snt-text-muted)]">
                                 Refunded {formatUsdCents(inv.refundedAmountCents, inv.currency)}
                               </span>
                             ) : null}
@@ -1611,7 +1615,7 @@ export function BillingView({
                                 href={pdfUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-950 underline underline-offset-4 hover:text-neutral-700"
+                                className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--snt-text-primary)] underline underline-offset-4 hover:opacity-80"
                               >
                                 <Download className="w-3.5 h-3.5" />
                                 <span>Download PDF</span>
@@ -1622,7 +1626,7 @@ export function BillingView({
                                 type="button"
                                 disabled={busyAction === `pdf_${inv.id}`}
                                 onClick={() => handleLoadInvoicePdf(inv.id)}
-                                className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-700 hover:text-neutral-950 underline underline-offset-4"
+                                className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--snt-text-secondary)] hover:text-[var(--snt-text-primary)] underline underline-offset-4 cursor-pointer"
                               >
                                 <Download className="w-3.5 h-3.5" />
                                 <span>
@@ -1630,7 +1634,7 @@ export function BillingView({
                                 </span>
                               </button>
                             ) : (
-                              <span className="font-mono text-[11px] text-neutral-400">—</span>
+                              <span className="font-mono text-[11px] text-[var(--snt-text-muted)]">—</span>
                             )}
                           </td>
                         </tr>
@@ -1646,46 +1650,46 @@ export function BillingView({
 
       {/* TAB 3: BILLING EVENT LEDGER */}
       {tab === 'events' && (
-        <div className="bg-white border border-neutral-200 rounded-lg overflow-hidden">
-          <div className="px-5 py-4 border-b border-neutral-200">
-            <h2 className="font-display text-sm font-semibold text-neutral-950">
+        <div className="bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-lg overflow-hidden">
+          <div className="px-5 py-4 border-b border-[var(--snt-border)]">
+            <h2 className="font-display text-sm font-semibold text-[var(--snt-text-primary)]">
               Verified Billing Event Ledger ({events.length})
             </h2>
-            <p className="text-xs text-neutral-600">
+            <p className="text-xs text-[var(--snt-text-secondary)]">
               Chronological audit record of trial activations, Paddle webhooks, plan changes, and replay protections.
             </p>
           </div>
           {events.length === 0 ? (
             <div className="px-6 py-12 text-center space-y-1.5">
-              <p className="text-sm font-medium text-neutral-900">
+              <p className="text-sm font-medium text-[var(--snt-text-primary)]">
                 No billing lifecycle events recorded yet
               </p>
-              <p className="text-xs text-neutral-600">
+              <p className="text-xs text-[var(--snt-text-secondary)]">
                 Verified payment webhooks, renewals, and plan updates appear here.
               </p>
             </div>
           ) : (
-            <div className="divide-y divide-neutral-200">
+            <div className="divide-y divide-[var(--snt-border)]">
               {events.map((evt) => (
                 <div
                   key={evt.id}
-                  className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                  className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs hover:bg-[var(--snt-bg-hover)]"
                 >
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono font-semibold text-neutral-950">
+                      <span className="font-mono font-semibold text-[var(--snt-text-primary)]">
                         {evt.eventType}
                       </span>
-                      <span className="font-mono text-[11px] text-neutral-500">
+                      <span className="font-mono text-[11px] text-[var(--snt-text-muted)]">
                         {evt.statusBefore} → {evt.statusAfter} ({evt.planAfter})
                       </span>
                     </div>
-                    <p className="text-neutral-700">{evt.summary}</p>
-                    <p className="font-mono text-[11px] text-neutral-500 truncate">
+                    <p className="text-[var(--snt-text-secondary)]">{evt.summary}</p>
+                    <p className="font-mono text-[11px] text-[var(--snt-text-muted)] truncate">
                       Provider: {evt.provider} · Event ID: {evt.providerEventId}
                     </p>
                   </div>
-                  <span className="font-mono text-[11px] text-neutral-500 tabular-nums shrink-0">
+                  <span className="font-mono text-[11px] text-[var(--snt-text-muted)] tabular-nums shrink-0">
                     {formatRelativeTime(evt.receivedAtMs)}
                   </span>
                 </div>
@@ -1695,21 +1699,21 @@ export function BillingView({
         </div>
       )}
 
-      {/* Pre-Checkout Review Modal (Clean White) */}
+      {/* Pre-Checkout Review Modal */}
       {checkoutDraft && checkoutDraftPricing && (
         <div
-          className="fixed inset-0 z-50 bg-neutral-950/50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="checkout-review-title"
         >
-          <div className="bg-white text-neutral-950 border border-neutral-200 rounded-lg max-w-lg w-full p-6 space-y-5 shadow-xl max-h-[92vh] overflow-y-auto">
-            <div className="flex items-start justify-between gap-3 border-b border-neutral-200 pb-4">
+          <div className="bg-[var(--snt-bg-surface)] text-[var(--snt-text-primary)] border border-[var(--snt-border-strong)] rounded-lg max-w-lg w-full p-6 space-y-5 shadow-2xl max-h-[92vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--snt-border)] pb-4">
               <div>
-                <h2 id="checkout-review-title" className="font-display text-lg font-semibold text-neutral-950">
+                <h2 id="checkout-review-title" className="font-display text-lg font-semibold text-[var(--snt-text-primary)]">
                   Review Subscription &amp; Order Summary
                 </h2>
-                <p className="font-mono text-xs text-neutral-600 mt-0.5">
+                <p className="font-mono text-xs text-[var(--snt-text-secondary)] mt-0.5">
                   {checkoutDraftPricing.plan.name} · {checkoutDraft.cadence.toUpperCase()}
                 </p>
               </div>
@@ -1717,28 +1721,28 @@ export function BillingView({
                 type="button"
                 onClick={() => setCheckoutDraft(null)}
                 aria-label="Close checkout review"
-                className="text-neutral-500 hover:text-neutral-950 p-1"
+                className="text-[var(--snt-text-muted)] hover:text-[var(--snt-text-primary)] p-1 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="bg-neutral-50 border border-neutral-200 rounded-md p-4 space-y-2.5 text-xs">
+            <div className="bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-md p-4 space-y-2.5 text-xs">
               <div className="flex justify-between">
-                <span className="text-neutral-600">Selected Plan</span>
-                <span className="font-mono font-semibold text-neutral-950">
+                <span className="text-[var(--snt-text-secondary)]">Selected Plan</span>
+                <span className="font-mono font-semibold text-[var(--snt-text-primary)]">
                   {checkoutDraftPricing.plan.name}
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-neutral-600">Billing Interval</span>
-                <span className="font-mono uppercase text-neutral-900">
+                <span className="text-[var(--snt-text-secondary)]">Billing Interval</span>
+                <span className="font-mono uppercase text-[var(--snt-text-primary)]">
                   {checkoutDraft.cadence}
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-neutral-600">Subtotal</span>
-                <span className="font-mono text-neutral-900 tabular-nums">
+                <span className="text-[var(--snt-text-secondary)]">Subtotal</span>
+                <span className="font-mono text-[var(--snt-text-primary)] tabular-nums">
                   {draftPreviewLoading
                     ? 'Calculating...'
                     : draftPreview
@@ -1747,11 +1751,11 @@ export function BillingView({
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-neutral-600">
+                <span className="text-[var(--snt-text-secondary)]">
                   Estimated Tax ({countryCode}
                   {draftPreview?.taxRate ? ` · ${draftPreview.taxRate}%` : ''})
                 </span>
-                <span className="font-mono text-neutral-900 tabular-nums">
+                <span className="font-mono text-[var(--snt-text-primary)] tabular-nums">
                   {draftPreviewLoading
                     ? 'Calculating...'
                     : draftPreview
@@ -1759,9 +1763,9 @@ export function BillingView({
                       : formatUsdCents(0, currency)}
                 </span>
               </div>
-              <div className="border-t border-neutral-200 pt-2.5 flex justify-between">
-                <span className="font-semibold text-neutral-950">Total Due Today</span>
-                <span className="font-mono text-sm font-semibold text-neutral-950 tabular-nums">
+              <div className="border-t border-[var(--snt-border)] pt-2.5 flex justify-between">
+                <span className="font-semibold text-[var(--snt-text-primary)]">Total Due Today</span>
+                <span className="font-mono text-sm font-semibold text-[var(--snt-text-primary)] tabular-nums">
                   {checkoutDraft.startWithTrial
                     ? formatUsdCents(0, draftPreview?.currency ?? currency)
                     : draftPreview
@@ -1769,7 +1773,7 @@ export function BillingView({
                       : formatUsdCents(checkoutDraftPricing.billedAmountCents ?? 0, currency)}
                 </span>
               </div>
-              <div className="flex justify-between text-[11px] text-neutral-600">
+              <div className="flex justify-between text-[11px] text-[var(--snt-text-muted)]">
                 <span>
                   {checkoutDraft.startWithTrial
                     ? `Recurring after ${companyTrialDays}-day trial`
@@ -1785,18 +1789,18 @@ export function BillingView({
             </div>
 
             {draftPreview?.note && (
-              <p className="text-[11px] text-neutral-600 leading-relaxed">{draftPreview.note}</p>
+              <p className="text-[11px] text-[var(--snt-text-secondary)] leading-relaxed">{draftPreview.note}</p>
             )}
 
-            <div className="space-y-2 text-xs text-neutral-700 leading-relaxed">
+            <div className="space-y-2 text-xs text-[var(--snt-text-secondary)] leading-relaxed">
               <p>
-                <strong className="text-neutral-950">Activation &amp; Webhooks:</strong> Workspace entitlements activate strictly after Paddle verifies payment via signed webhook.
+                <strong className="text-[var(--snt-text-primary)]">Activation &amp; Webhooks:</strong> Workspace entitlements activate strictly after Paddle verifies payment via signed webhook.
               </p>
               <p>
-                <strong className="text-neutral-950">Cancellation Policy:</strong> Cancel anytime from Billing &amp; Subscription to stop future renewals at period end, or cancel immediately.
+                <strong className="text-[var(--snt-text-primary)]">Cancellation Policy:</strong> Cancel anytime from Billing &amp; Subscription to stop future renewals at period end, or cancel immediately.
               </p>
               <p>
-                <strong className="text-neutral-950">Payment Methods:</strong>{' '}
+                <strong className="text-[var(--snt-text-primary)]">Payment Methods:</strong>{' '}
                 {(draftPreview?.availablePaymentMethods ?? capabilities?.supportedPaymentMethods ?? []).length > 0
                   ? (draftPreview?.availablePaymentMethods ?? capabilities?.supportedPaymentMethods ?? [])
                       .map((m) => normalizePaymentMethodLabel(m))
@@ -1807,13 +1811,13 @@ export function BillingView({
             </div>
 
             {capabilities && !capabilities.commercial.purchasingEnabled && (
-              <div className="rounded-md border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+              <div className="rounded-md border border-[var(--snt-warn-border)] bg-[var(--snt-warn-bg)] px-3.5 py-2.5 text-xs text-[var(--snt-warn-text)]">
                 {capabilities.commercial.purchasingBlockedReason ||
                   'Paddle checkout credentials or catalog configuration are incomplete on this server.'}
               </div>
             )}
 
-            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-neutral-200">
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[var(--snt-border)]">
               <button
                 type="button"
                 onClick={() => setCheckoutDraft(null)}
@@ -1843,21 +1847,21 @@ export function BillingView({
         </div>
       )}
 
-      {/* Cancellation Modal (Clean White) */}
+      {/* Cancellation Modal */}
       {cancelDrawerOpen && (
         <div
-          className="fixed inset-0 z-50 bg-neutral-950/50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="cancel-sub-title"
         >
-          <div className="bg-white text-neutral-950 border border-neutral-200 rounded-lg max-w-md w-full p-6 space-y-5 shadow-xl">
-            <div className="flex items-start justify-between gap-3 border-b border-neutral-200 pb-3">
+          <div className="bg-[var(--snt-bg-surface)] text-[var(--snt-text-primary)] border border-[var(--snt-border-strong)] rounded-lg max-w-md w-full p-6 space-y-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--snt-border)] pb-3">
               <div>
-                <h2 id="cancel-sub-title" className="font-display text-lg font-semibold text-neutral-950">
+                <h2 id="cancel-sub-title" className="font-display text-lg font-semibold text-[var(--snt-text-primary)]">
                   Cancel Subscription
                 </h2>
-                <p className="font-mono text-xs text-neutral-600 mt-0.5">
+                <p className="font-mono text-xs text-[var(--snt-text-secondary)] mt-0.5">
                   {currentPlanSpec.name} ({status})
                 </p>
               </div>
@@ -1865,18 +1869,18 @@ export function BillingView({
                 type="button"
                 onClick={() => setCancelDrawerOpen(false)}
                 aria-label="Close cancellation dialog"
-                className="text-neutral-500 hover:text-neutral-950 p-1"
+                className="text-[var(--snt-text-muted)] hover:text-[var(--snt-text-primary)] p-1 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <p className="text-xs text-neutral-700 leading-relaxed">
+            <p className="text-xs text-[var(--snt-text-secondary)] leading-relaxed">
               Choose whether to keep your workspace active through the end of the current period or terminate immediately.
             </p>
 
             <div>
-              <label className="block text-xs font-medium text-neutral-700 mb-1.5">
+              <label className="block text-xs font-medium text-[var(--snt-text-secondary)] mb-1.5">
                 Cancellation Reason (optional, recorded in audit logs)
               </label>
               <input
@@ -1884,12 +1888,12 @@ export function BillingView({
                 value={cancelReason}
                 onChange={(e) => setCancelReason(e.target.value)}
                 placeholder="e.g. Consolidating environments or switching billing accounts"
-                className="w-full px-3 py-2 text-xs bg-white text-neutral-950 border border-neutral-300 rounded-md focus:outline-none focus:border-neutral-950"
+                className={SNT_INPUT_CLASS}
               />
             </div>
 
             {confirmImmediateCancel ? (
-              <div className="rounded-md border border-red-200 bg-red-50 p-3.5 space-y-3 text-xs text-red-900">
+              <div className="rounded-md border border-[var(--snt-crit-border)] bg-[var(--snt-crit-bg)] p-3.5 space-y-3 text-xs text-[var(--snt-crit-text)]">
                 <p className="font-semibold">
                   Confirm immediate termination? New agent registration and key issuance will be locked immediately.
                 </p>

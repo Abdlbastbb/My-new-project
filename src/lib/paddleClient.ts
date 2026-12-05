@@ -37,7 +37,7 @@ export async function getPaddleClient(input: {
       checkout: {
         settings: {
           displayMode: 'overlay',
-          theme: 'light',
+          theme: 'dark',
           locale: 'en',
         },
       },
@@ -71,7 +71,7 @@ export async function openPaddleOverlayCheckout(
     transactionId: options.transactionId,
     settings: {
       displayMode: 'overlay',
-      theme: 'light',
+      theme: 'dark',
       locale: 'en',
       allowLogout: false,
       ...(options.successUrl ? { successUrl: options.successUrl } : {}),

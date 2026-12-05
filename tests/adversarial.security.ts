@@ -2692,6 +2692,66 @@ async function main(): Promise<void> {
         return `Keys org/RBAC enforced (400/403), viewer cap peek blocked (403), default /audit/verify rejected un-MACd chain, SSRF hosts blocked (400)`;
       }
     );
+
+    await runCheck(
+      'P6-13',
+      'Phase 6: Remediation Verification',
+      'Security response headers present and agent revoke/status endpoints enforce immediate gateway containment',
+      'Verify COOP/CSP/nosniff headers on /api/health and verify /agents/:id/revoke & /status block subsequent /gateway/authorize',
+      resource,
+      async () => {
+        const hdrRes = await fetch(`${srv.baseUrl}/api/health`);
+        assert.equal(hdrRes.status, 200);
+        assert.equal(hdrRes.headers.get('cross-origin-opener-policy'), 'same-origin-allow-popups');
+        assert.equal(hdrRes.headers.get('content-security-policy'), "base-uri 'self'; object-src 'none'");
+        assert.equal(hdrRes.headers.get('x-content-type-options'), 'nosniff');
+
+        const revRes = await fetch(`${srv.baseUrl}/api/v1/agents/agt_support_triage/revoke`, {
+          method: 'POST',
+          headers: DEMO_HEADERS,
+          body: JSON.stringify({ orgId: DEMO_ORG_ID, reason: 'Emergency bulk containment parity test' }),
+        });
+        assert.equal(revRes.status, 200);
+
+        const pauseRes = await fetch(`${srv.baseUrl}/api/v1/agents/agt_fin_reconciler/status`, {
+          method: 'POST',
+          headers: DEMO_HEADERS,
+          body: JSON.stringify({ orgId: DEMO_ORG_ID, status: 'PAUSED' }),
+        });
+        assert.equal(pauseRes.status, 200);
+
+        const revAuth = await fetch(`${srv.baseUrl}/api/v1/gateway/authorize`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-sentinel-api-key': DEMO_AGENT_KEYS.agt_support_triage,
+          },
+          body: JSON.stringify({
+            actionCategory: 'data_read',
+            toolName: 'zendesk.read_ticket',
+            targetResource: 'tickets/revoked_check',
+          }),
+        });
+        assert.equal(revAuth.status, 403, `Revoked agent must be blocked immediately (403), got ${revAuth.status}`);
+
+        const pauseAuth = await fetch(`${srv.baseUrl}/api/v1/gateway/authorize`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-sentinel-api-key': DEMO_AGENT_KEYS.agt_fin_reconciler,
+          },
+          body: JSON.stringify({
+            actionCategory: 'data_read',
+            toolName: 'ledger.read',
+            targetResource: 'inv/paused_check',
+          }),
+        });
+        assert.equal(pauseAuth.status, 403, `Paused agent must be blocked immediately (403), got ${pauseAuth.status}`);
+
+        return `Security headers verified (COOP/CSP/nosniff) and /revoke + /status enforced immediately on /gateway/authorize (403)`;
+      },
+      async () => resetSentinelDemo(srv.baseUrl)
+    );
   } finally {
     await resource.close();
     await srv.stop();

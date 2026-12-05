@@ -25,8 +25,8 @@ When authenticated with Firebase Auth (Google Sign-In), SENTINEL stores:
 - Redacted payload summaries (`redactSensitiveData()` masks detected tokens/PII patterns before storage and export).
 - Approval decisions, security alerts, risk incidents, and SHA-256 hash-chained + HMAC-signed audit entries.
 
-### 2.4 Billing Records (When Live Billing Adapter Configured)
-- Subscription tier, cadence, trial timestamps, and webhook-verified billing provider metadata (no raw cardholder numbers or CVVs are handled or stored by SENTINEL; live checkout delegates to configured Paddle, Stripe, or PayPal adapters).
+### 2.4 Billing Records (When Live Paddle Adapter Configured)
+- Subscription tier, cadence, trial timestamps, and webhook-verified billing provider metadata (no raw cardholder numbers or CVVs are handled or stored by SENTINEL; live checkout and invoice generation delegate to **Paddle Billing**).
 
 ## 3. Infrastructure Sub-Processors & Storage Locations
 

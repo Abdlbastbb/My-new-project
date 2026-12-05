@@ -136,10 +136,14 @@ export function IntegrationsView({
 
   if (!workspace) return null;
 
-  const handleCopy = (id: string, text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 2000);
+  const handleCopy = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard?.writeText(text);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(null), 2000);
+    } catch {
+      setCopiedId(null);
+    }
   };
 
   const confirmRotate = async () => {
@@ -646,7 +650,8 @@ const result = await client.executeProtectedAction(
               contention; 429 includes{' '}
               <code className="font-mono text-[var(--snt-text-primary)]">Retry-After</code>.
               Current gateway state persistence targets a single Node instance; external WORM
-              object-lock storage and Stripe payment collection are not enabled.
+              object-lock storage and KMS/HSM custody require external infrastructure configuration
+              (live checkout requires Paddle Billing credentials &amp; account approval).
             </p>
           </SurfacePanel>
         </div>

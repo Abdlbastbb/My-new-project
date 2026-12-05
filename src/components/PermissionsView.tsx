@@ -106,6 +106,27 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
   }, [initialTab]);
 
   useEffect(() => {
+    if (!workspace?.organization) return;
+    setTtlMinutes(String(workspace.organization.approvalTtlMinutes ?? 60));
+    setRateLimit(String(workspace.organization.rateLimitPerMinute ?? 60));
+    setBudgetUsd(String(workspace.organization.monthlyBudgetUsd ?? 2500));
+    setAutoBlockThreshold(String(workspace.organization.autoBlockThreshold ?? 95));
+  }, [
+    workspace?.organization?.id,
+    workspace?.organization?.approvalTtlMinutes,
+    workspace?.organization?.rateLimitPerMinute,
+    workspace?.organization?.monthlyBudgetUsd,
+    workspace?.organization?.autoBlockThreshold,
+  ]);
+
+  useEffect(() => {
+    if (!workspace?.agents.length) return;
+    if (!simAgentId || !workspace.agents.some((a) => a.id === simAgentId)) {
+      setSimAgentId(workspace.agents[0].id);
+    }
+  }, [workspace?.agents, simAgentId]);
+
+  useEffect(() => {
     if (!showCreate) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setShowCreate(false);

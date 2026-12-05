@@ -26,9 +26,9 @@
    - Full Express + TypeScript backend control plane & React enterprise security console.
    - TypeScript SDK (`SentinelAgentClient`) + 5 composable PEP guards (`REST`, `DB`, `Financial`, `Confined File Export`, `Business`).
    - Runnable integrations (`examples/langchain-tool-guard.ts`, `examples/langgraph-node-guard.ts`, `examples/n8n-workflow.json`, `examples/nodejs-pep-resource-agent.ts`).
-4. **Business Model (Proposed Tiers in `SAAS_PLANS`):**
-   - Land with developer self-serve (`Starter $29/mo`, `Professional $79/mo`, `Business $199/mo`) and expand to regulated `Enterprise` contracts (custom pricing, 7-year retention, dedicated KMS/HSM & SIEM integration).
-   - *Explicit Assumption:* Conversion rates, willingness-to-pay at each tier, and enterprise sales cycle length have **not yet been validated in market** and represent commercialization assumptions to be tested with design-partner pilots.
+4. **Business Model (Implemented Paddle Billing Tiers in `BILLING_PLANS` / `SAAS_PLANS`):**
+   - Self-serve developer tier (`Starter $39/mo`), growing-fleet tier (`Professional $129/mo` or `$1,290/yr`), and organization-wide centralized governance (`Company $3,600/yr` annual-only).
+   - *Explicit Assumption:* Conversion rates, willingness-to-pay at each tier, and sales cycle length have **not yet been validated in market** and represent commercialization assumptions to be tested with design-partner pilots.
 
 ---
 
@@ -58,5 +58,5 @@ Rather than generic milestones, the roadmap prioritizes closing real technical a
 
 ### Phase B — Ecosystem Expansion & Enterprise Go-Live
 4. **Native Python & Go PEP SDKs:** Port `SentinelAgentClient` and `SOEP-1.0` Ed25519 JWKS + `operationParamsDigest` verifier into PyPI (`sentinel-sdk`) and Go modules for Python-native agent backends.
-5. **Live Merchant Billing & Telemetry Usage Metering:** Wire production `PADDLE_*` / `STRIPE_*` keys and automate quota enforcement telemetry against workspace plan ceilings.
+5. **Live Merchant Billing & Telemetry Usage Metering:** Wire approved production `PADDLE_*` keys (`PADDLE_LIVE_APPROVED=true`, catalog Price IDs) and automate quota enforcement telemetry against workspace plan ceilings.
 6. **External Security Audit & Design-Partner Pilots:** Conduct an independent third-party cryptographic/application penetration test on `SOEP-1.0`, publish a signed security assessment summary, and run 3–5 scoped enterprise design-partner pilots (FinTech/ops workflows) to validate pricing and latency SLAs under production load.

@@ -2859,51 +2859,79 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
       if (!workspace || agentIds.length === 0) return;
       const orgId = workspace.organization.id;
       const ownerUid = workspace.organization.ownerId;
-      const idSet = new Set(agentIds);
+      const headers = await getAuthHeaders();
 
-      if (modeRef.current === 'demo') {
-        setWorkspace((prev) =>
-          prev
-            ? {
-                ...prev,
-                agents: prev.agents.map((a) =>
-                  idSet.has(a.id)
-                    ? {
-                        ...a,
-                        status,
-                        keyRevoked: status === 'REVOKED' ? true : a.keyRevoked,
-                        updatedAtMs: Date.now(),
-                      }
-                    : a
-                ),
-              }
-            : prev
-        );
-      } else {
-        for (const id of agentIds) {
-          try {
-            await updateDoc(doc(db, 'organizations', orgId, 'agents', id), {
-              status,
-              ...(status === 'REVOKED' ? { keyRevoked: true } : {}),
-              updatedAt: serverTimestamp(),
-            });
-          } catch (error) {
-            handleFirestoreError(error, OperationType.UPDATE, `organizations/${orgId}/agents/${id}`);
-          }
+      const succeededIds: string[] = [];
+      const failures: string[] = [];
+      for (const id of agentIds) {
+        const endpoint =
+          status === 'REVOKED'
+            ? `/api/v1/agents/${encodeURIComponent(id)}/revoke`
+            : `/api/v1/agents/${encodeURIComponent(id)}/status`;
+        const body = status === 'REVOKED' ? { orgId } : { orgId, status };
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+        });
+        if (res.ok) {
+          succeededIds.push(id);
+        } else {
+          const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+          failures.push(`${id}: ${errBody.error || `HTTP ${res.status}`}`);
         }
       }
 
-      await appendAudit(
-        orgId,
-        ownerUid,
-        `EMERGENCY_BULK_${status}`,
-        'emergency',
-        agentIds.join(',').slice(0, 120),
-        `Bulk set ${agentIds.length} agent(s) to ${status}. Reason: ${reason}`,
-        status === 'REVOKED' || status === 'BLOCKED' ? 'CRITICAL' : 'HIGH'
-      );
+      const idSet = new Set(succeededIds);
+      if (succeededIds.length > 0) {
+        if (modeRef.current === 'demo') {
+          setWorkspace((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  agents: prev.agents.map((a) =>
+                    idSet.has(a.id)
+                      ? {
+                          ...a,
+                          status,
+                          keyRevoked: status === 'REVOKED' ? true : a.keyRevoked,
+                          updatedAtMs: Date.now(),
+                        }
+                      : a
+                  ),
+                }
+              : prev
+          );
+        } else {
+          for (const id of succeededIds) {
+            try {
+              await updateDoc(doc(db, 'organizations', orgId, 'agents', id), {
+                status,
+                ...(status === 'REVOKED' ? { keyRevoked: true } : {}),
+                updatedAt: serverTimestamp(),
+              });
+            } catch (error) {
+              handleFirestoreError(error, OperationType.UPDATE, `organizations/${orgId}/agents/${id}`);
+            }
+          }
+        }
+
+        await appendAudit(
+          orgId,
+          ownerUid,
+          `EMERGENCY_BULK_${status}`,
+          'emergency',
+          succeededIds.join(',').slice(0, 120),
+          `Bulk set ${succeededIds.length} agent(s) to ${status}. Reason: ${reason}`,
+          status === 'REVOKED' || status === 'BLOCKED' ? 'CRITICAL' : 'HIGH'
+        );
+      }
+
+      if (failures.length > 0) {
+        throw new Error(`Bulk containment failed for ${failures.length} agent(s): ${failures.join('; ')}`);
+      }
     },
-    [workspace, appendAudit]
+    [workspace, appendAudit, getAuthHeaders]
   );
 
   const revokeAndBlockAgent = useCallback(
@@ -4460,9 +4488,14 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
       });
       const startBody = (await startRes.json().catch(() => ({}))) as {
         capabilityToken?: string;
+        keyId?: string;
         capabilityKeyId?: string;
         capabilityJti?: string;
         operationParamsDigest?: string;
+        execution?: {
+          capabilityJti?: string;
+          capabilityKeyId?: string;
+        };
         error?: string;
       };
       if (!startRes.ok || !startBody.capabilityToken) {
@@ -4474,11 +4507,15 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
         });
         return { executionId, audience, replayBlocked: false, tamperBlocked: false, steps, ranAtMs: Date.now() };
       }
+      const mintedKeyId =
+        startBody.keyId ?? startBody.capabilityKeyId ?? startBody.execution?.capabilityKeyId ?? 'unknown';
+      const mintedJti =
+        startBody.execution?.capabilityJti ?? startBody.capabilityJti ?? 'unknown';
       steps.push({
         step: '2. Mint Ed25519 Capability Token',
         httpStatus: startRes.status,
         passed: true,
-        detail: `kid=${startBody.capabilityKeyId ?? 'unknown'} jti=${startBody.capabilityJti ?? 'unknown'}`,
+        detail: `kid=${mintedKeyId} jti=${mintedJti}`,
       });
 
       const pepAuthHeaders: Record<string, string> = input.serviceKey?.trim()

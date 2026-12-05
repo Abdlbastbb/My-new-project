@@ -26,5 +26,5 @@ Customers and self-hosting operators acknowledge the exact technical boundaries 
 
 ## 4. Commercial Subscriptions (When Enabled)
 
-- Commercial plans (`STARTER`, `PROFESSIONAL`, `BUSINESS`, `ENTERPRISE`) and trial parameters are defined in `src/lib/billingDomain.ts`.
-- Live payment processing requires configuring verified Stripe, Paddle, or PayPal credentials. Simulated sandbox billing actions are blocked in `NODE_ENV=production`.
+- Commercial plans (`STARTER`, `PROFESSIONAL`, `COMPANY`) and trial rules are defined in `src/lib/billingDomain.ts`.
+- Live payment processing delegates strictly to **Paddle Billing** and requires verified `PADDLE_*` merchant credentials and account approval (`PADDLE_LIVE_APPROVED=true`). Simulated sandbox billing actions are blocked in `NODE_ENV=production`.

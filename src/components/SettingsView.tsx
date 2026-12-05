@@ -132,6 +132,22 @@ export function SettingsView({
     setTeamTab(resolveTeamTab(initialTab));
   }, [initialTab]);
 
+  useEffect(() => {
+    if (!workspace?.organization) return;
+    setOrgName(workspace.organization.name || '');
+    setMonthlyBudgetUsd(String(workspace.organization.monthlyBudgetUsd ?? 2500));
+    setRateLimitPerMinute(String(workspace.organization.rateLimitPerMinute ?? 60));
+    setApprovalTtlMinutes(String(workspace.organization.approvalTtlMinutes ?? 60));
+    setRetentionDays(String(workspace.organization.retentionDays ?? 90));
+  }, [
+    workspace?.organization?.id,
+    workspace?.organization?.name,
+    workspace?.organization?.monthlyBudgetUsd,
+    workspace?.organization?.rateLimitPerMinute,
+    workspace?.organization?.approvalTtlMinutes,
+    workspace?.organization?.retentionDays,
+  ]);
+
   if (!workspace) return null;
 
   const handleSaveOrg = async (e: FormEvent) => {
@@ -197,7 +213,10 @@ export function SettingsView({
 
         {teamTab === 'directory' && (
           <div className="space-y-6">
-            <SurfacePanel title="Invite or Add Organization Operator">
+            <SurfacePanel
+              title="Invite or Add Organization Operator"
+              description="Adds a workspace RBAC operator record to the tenant directory. External Google accounts require UID-matched membership for Firestore session access."
+            >
               <form
                 onSubmit={handleAddMember}
                 className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end"

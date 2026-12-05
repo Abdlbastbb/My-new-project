@@ -159,6 +159,7 @@ async function run() {
   const srv = await startIsolatedServer({
     NODE_ENV: 'test',
     BILLING_PROVIDER: 'mock',
+    APP_URL: '',
     SENTINEL_BILLING_MOCK_SECRET: MOCK_WEBHOOK_SECRET,
     PADDLE_COMPANY_TRIAL_APPROVED: 'true',
     PADDLE_COMPANY_TRIAL_DAYS: '7',
@@ -591,6 +592,40 @@ async function run() {
       'canceled'
     );
     console.log('  [PASS] 9. Quota enforcement, cadence validation, plan upgrade/downgrade, and cancellation verified');
+
+    // 9b. Host header injection on checkout redirect/origin URL fails closed to loopback fallback
+    const forgedCheckoutRes = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const target = new URL(srv.baseUrl);
+      const payload = JSON.stringify({ orgId: DEMO_ORG_ID, planId: 'STARTER', cadence: 'monthly' });
+      const req = http.request(
+        {
+          hostname: target.hostname,
+          port: Number(target.port),
+          path: '/api/v1/billing/checkout',
+          method: 'POST',
+          headers: {
+            ...ADMIN_HEADERS,
+            Host: 'evil.attacker.com',
+            'Content-Length': Buffer.byteLength(payload),
+          },
+        },
+        (res) => {
+          let data = '';
+          res.on('data', (chunk) => {
+            data += chunk.toString('utf8');
+          });
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, body: data }));
+        }
+      );
+      req.on('error', reject);
+      req.write(payload);
+      req.end();
+    });
+    assert.equal(forgedCheckoutRes.status, 200);
+    const forgedSession = (JSON.parse(forgedCheckoutRes.body) as { session: { checkoutUrl: string } }).session;
+    assert.equal(forgedSession.checkoutUrl.includes('evil.attacker.com'), false, 'Untrusted Host header must never enter checkoutUrl');
+    assert.ok(forgedSession.checkoutUrl.includes('127.0.0.1'), 'Expected safe loopback fallback origin in checkoutUrl');
+    console.log('  [PASS] 9b. Forged Host header rejected cleanly in checkout origin resolution');
   } finally {
     await srv.stop();
   }
@@ -803,6 +838,22 @@ async function run() {
     );
 
     console.log('  [PASS] 10. Production readiness gates, Paddle HMAC webhooks, Price ID mapping, past_due & refunds verified');
+
+    // 11. Public billing catalog rate limiting (120/60s -> 429 BILLING_RATE_LIMITED + Retry-After)
+    let rateLimitedResponse: Response | null = null;
+    for (let i = 0; i < 125; i++) {
+      const r = await fetch(`${prodSrv.baseUrl}/api/v1/billing/catalog`);
+      if (r.status === 429) {
+        rateLimitedResponse = r;
+        break;
+      }
+      assert.equal(r.status, 200);
+    }
+    assert.ok(rateLimitedResponse, 'Expected public billing rate limiter to return HTTP 429 after 120 requests');
+    assert.ok(rateLimitedResponse.headers.get('retry-after'), 'Expected Retry-After header on 429');
+    const rlBody = (await rateLimitedResponse.json()) as { code: string };
+    assert.equal(rlBody.code, 'BILLING_RATE_LIMITED');
+    console.log('  [PASS] 11. Public billing catalog rate limiter returns 429 BILLING_RATE_LIMITED + Retry-After');
   } finally {
     await prodSrv.stop();
   }

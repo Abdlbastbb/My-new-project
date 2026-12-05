@@ -2,18 +2,17 @@
 
 ---
 
-## 1. Proposed SaaS Plan Structure (`SAAS_PLANS` in `src/lib/sentinelEngine.ts`)
+## 1. Commercial SaaS Plan Structure (`SAAS_PLANS` & `BILLING_PLANS`)
 
-SENTINEL structures workspace entitlement tiers cleanly around autonomous fleet size, governed event volume, audit log retention, and compliance/integration depth. All self-serve paid tiers include a **7-day free trial** and **20% annual billing discount** (calculated dynamically via `computePlanPricing` in `src/lib/billingDomain.ts`), backed by webhook-verified provider adapters (`Paddle`, `Stripe`, `PayPal` in `server/billing/providers.ts`).
+SENTINEL structures workspace entitlement tiers around autonomous fleet size, governed event volume, audit log retention, and compliance/integration depth via official **Paddle Billing** (`@paddle/paddle-node-sdk` and `@paddle/paddle-js`). Starter and Professional carry no free trial; an optional **7-day trial** on the **Company** plan activates only when explicitly configured and approved in Paddle (`PADDLE_COMPANY_TRIAL_APPROVED=true`).
 
-| Plan Tier | Monthly List Price | Registered Agents | Monthly Guarded Events | Audit Retention | Target Buyer & Core Entitlements |
+| Plan Tier | Billing & List Price | Registered Agents | Monthly Guarded Events | Audit Retention | Target Buyer & Core Entitlements |
 |---|---|---|---|---|---|
-| **Starter (`STARTER`)** | `$29 / mo` | Up to `5` agents | `50,000 / mo` | `30 days` | Individual engineers & pilot security evaluations: core policy engine, behavioral risk scoring, 5 RBAC seats. |
-| **Professional (`PROFESSIONAL`)** | `$79 / mo` | Up to `25` agents | `500,000 / mo` | `90 days` | Growing AI engineering teams: two-stage human approval workflows, TTL locks, CSV/PDF exports, LangChain / LangGraph / n8n connectors. |
-| **Business (`BUSINESS`)** | `$199 / mo` | Up to `150` agents | `3,000,000 / mo` | `365 days` | Production AI fleets: multi-agent emergency kill switch, attack-path analysis, server-MAC audit explorer, SSRF-guarded Slack & PagerDuty alert webhooks. |
-| **Enterprise (`ENTERPRISE`)** | `Custom pricing` | `Unlimited` (soft cap `10,000`) | `Unlimited volume` | `2,555 days` (7 yrs) | Regulated organizations: multi-environment isolation, custom SIEM streaming, dedicated KMS/HSM key custody & bespoke deployment SLAs. |
+| **Starter (`STARTER`)** | `$39 / mo` (Monthly only) | Up to `5` agents | `50,000 / mo` | `30 days` | Independent developers, small SaaS teams, and early AI-agent projects: core policy engine, behavioral risk scoring, 5 RBAC seats. |
+| **Professional (`PROFESSIONAL`)** | `$129 / mo` or `$1,290 / yr` | Up to `25` agents | `500,000 / mo` | `90 days` | Growing SaaS businesses operating multiple AI agents: two-stage human approval workflows, TTL locks, CSV/PDF exports, LangChain / LangGraph / n8n connectors, up to 20 RBAC seats. |
+| **Company (`COMPANY`)** | `$3,600 / yr` (Annual only) | Up to `150` agents | `3,000,000 / mo` | `365 days` | Organizations requiring centralized administration, multi-agent kill switch, attack-path analysis, server-MAC audit explorer, SSRF-guarded Slack & PagerDuty webhooks, and up to 50 RBAC seats. |
 
-*Note on Commercial Status:* These pricing tiers define the implemented subscription domain model and console plan entitlements (`BillingView.tsx`). Hosted commercial transactions require configuring live `Paddle`, `Stripe`, or `PayPal` merchant credentials per [`deployment-guide.md`](./deployment-guide.md).
+*Note on Commercial Status:* These pricing tiers match the implemented domain catalog (`src/lib/billingDomain.ts`), `SAAS_PLANS` (`src/lib/sentinelEngine.ts`), and console (`BillingView.tsx`). Hosted live checkouts require configuring live `PADDLE_*` credentials, mapped Price IDs, and `PADDLE_LIVE_APPROVED=true` per [`deployment-guide.md`](./deployment-guide.md).
 
 ---
 

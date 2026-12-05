@@ -144,8 +144,9 @@ function resolvePackageVersion(): string {
 }
 const APP_VERSION = resolvePackageVersion();
 
-function resolveAllowedCorsOrigins(): Set<string> {
-  const allowed = new Set<string>();
+function resolveAllowedCorsOrigins(): { origins: Set<string>; hosts: Set<string> } {
+  const origins = new Set<string>();
+  const hosts = new Set<string>();
   const addOrigin = (candidate: string | undefined) => {
     if (!candidate) return;
     const trimmed = candidate.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
@@ -153,7 +154,9 @@ function resolveAllowedCorsOrigins(): Set<string> {
     try {
       const parsed = new URL(trimmed);
       if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-        allowed.add(parsed.origin);
+        origins.add(parsed.origin);
+        hosts.add(parsed.host.toLowerCase());
+        hosts.add(parsed.hostname.toLowerCase());
       }
     } catch {
       // Ignore malformed origin values
@@ -165,9 +168,9 @@ function resolveAllowedCorsOrigins(): Set<string> {
   for (const part of rawCors.split(',')) {
     addOrigin(part);
   }
-  return allowed;
+  return { origins, hosts };
 }
-const ALLOWED_CORS_ORIGINS = resolveAllowedCorsOrigins();
+const { origins: ALLOWED_CORS_ORIGINS, hosts: ALLOWED_ORIGIN_HOSTS } = resolveAllowedCorsOrigins();
 
 const rawEnvPort = Number(process.env.PORT);
 const inAiStudioProxyContainer = fs.existsSync('/app/control-plane-api');
@@ -394,6 +397,8 @@ const sseStreamTickets = new Map<
 >();
 const auditWriteQueues = new Map<string, Promise<unknown>>();
 const ipRateLimiter = new SlidingWindowRateLimiter(3000, 60_000);
+const billingPublicRateLimiter = new SlidingWindowRateLimiter(120, 60_000);
+const billingWebhookRateLimiter = new SlidingWindowRateLimiter(300, 60_000);
 const agentRateLimiter = new SlidingWindowRateLimiter(60, 60_000);
 const failedAuthTracker = new SlidingWindowRateLimiter(200, 5 * 60_000);
 const dedupeGuard = new DuplicateEventGuard(3_600_000);
@@ -1407,6 +1412,11 @@ async function startServer(): Promise<void> {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    res.setHeader('Content-Security-Policy', "base-uri 'self'; object-src 'none'");
+    if (req.secure) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     res.setHeader('x-correlation-id', correlationId);
 
     const originHeader = req.header('origin');
@@ -5493,11 +5503,49 @@ async function startServer(): Promise<void> {
   function resolveAppOriginUrl(req: express.Request): string {
     const appUrl = process.env.APP_URL?.trim();
     if (appUrl && /^https?:\/\//i.test(appUrl) && !appUrl.includes('MY_APP_URL')) {
-      return appUrl.replace(/\/+$/, '');
+      try {
+        const parsed = new URL(appUrl);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          return parsed.origin;
+        }
+      } catch {
+        // Fall through to validated host check
+      }
     }
-    const host = req.get('host') || `127.0.0.1:${PORT}`;
-    const proto = req.protocol === 'https' ? 'https' : 'http';
-    return `${proto}://${host}`;
+    const rawHost = (req.get('host') || '').trim();
+    if (/^(?:[a-zA-Z0-9.-]+|\[::1\])(?::\d{1,5})?$/.test(rawHost)) {
+      const hostLower = rawHost.toLowerCase();
+      const hostnameOnly = hostLower.startsWith('[::1]')
+        ? '[::1]'
+        : hostLower.replace(/:\d{1,5}$/, '');
+      const isLoopback =
+        hostnameOnly === 'localhost' || hostnameOnly === '127.0.0.1' || hostnameOnly === '[::1]';
+      if (isLoopback || ALLOWED_ORIGIN_HOSTS.has(hostLower) || ALLOWED_ORIGIN_HOSTS.has(hostnameOnly)) {
+        const proto = req.protocol === 'https' && !isLoopback ? 'https' : 'http';
+        return `${proto}://${rawHost}`;
+      }
+    }
+    return `http://127.0.0.1:${PORT}`;
+  }
+
+  function enforceBillingRateLimit(
+    req: express.Request,
+    res: express.Response,
+    limiter: SlidingWindowRateLimiter,
+    scope: string
+  ): boolean {
+    const clientIp = req.ip || 'unknown';
+    const check = limiter.check(`${scope}:${clientIp}`);
+    if (!check.allowed) {
+      res.setHeader('Retry-After', String(check.retryAfterSec));
+      res.status(429).json({
+        code: 'BILLING_RATE_LIMITED',
+        error: 'Too many billing requests. Retry after cooldown.',
+        retryAfterSec: check.retryAfterSec,
+      });
+      return false;
+    }
+    return true;
   }
 
   function parsePlanIdParam(raw: unknown): SaasPlanId | null {
@@ -5537,7 +5585,8 @@ async function startServer(): Promise<void> {
   }
 
   // Public-safe catalog (plans, annual discount, configured provider capabilities; never secrets)
-  app.get('/api/v1/billing/catalog', (_req, res) => {
+  app.get('/api/v1/billing/catalog', (req, res) => {
+    if (!enforceBillingRateLimit(req, res, billingPublicRateLimiter, 'billing_catalog')) return;
     try {
       return res.json(billingService.getCatalog());
     } catch (err) {
@@ -5547,6 +5596,7 @@ async function startServer(): Promise<void> {
 
   // Public-safe localized pricing & tax preview via Paddle PricingPreview API
   app.post('/api/v1/billing/preview', async (req, res) => {
+    if (!enforceBillingRateLimit(req, res, billingPublicRateLimiter, 'billing_preview')) return;
     const planId = parsePlanIdParam(req.body?.planId);
     if (!planId) {
       return res.status(400).json({ code: 'INVALID_PLAN', error: 'Valid planId is required.' });
@@ -5852,6 +5902,7 @@ async function startServer(): Promise<void> {
 
   // Signed Webhook Ingestion Endpoint (raw-body HMAC verified, idempotent, monotonic timestamp ordered)
   app.post('/api/v1/billing/webhooks/:provider', async (req, res) => {
+    if (!enforceBillingRateLimit(req, res, billingWebhookRateLimiter, 'billing_webhook')) return;
     const rawBody = (req as express.Request & { rawBody?: string }).rawBody ?? '';
     try {
       const result = await billingService.processWebhookRequest({

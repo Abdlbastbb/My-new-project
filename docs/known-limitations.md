@@ -19,8 +19,8 @@ This document states the exact security boundaries of the current SENTINEL imple
    - Default local file and Firestore storage are NOT write-once-read-many (WORM) hardware/object-lock buckets; regulatory WORM deployments must export signed logs to S3 Object Lock (Compliance Mode) or an append-only SIEM.
 
 5. **Billing Provider Credentials & Hosted Checkout Boundary**:
-   - `server/billing/providers.ts` implements `PaddleProviderAdapter`, `StripeProviderAdapter`, and `PayPalProviderAdapter` with webhook HMAC-SHA256 / signature verification, idempotent invoice/subscription projection, and `MockSandboxProviderAdapter` (strictly disabled with `403 MOCK_DISABLED_IN_PRODUCTION` when `NODE_ENV=production`).
-   - Hosted live checkout requires configuring provider API keys and webhook secrets (`PADDLE_API_KEY` / `PADDLE_WEBHOOK_SECRET`, `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET`, or `PAYPAL_CLIENT_ID` / `PAYPAL_CLIENT_SECRET`); without provider credentials configured, live checkout routes fail closed with `BillingConfigurationError`.
+   - `server/billing/providers.ts` implements `PaddleProviderAdapter` (`@paddle/paddle-node-sdk`) with raw-body `Paddle-Signature` HMAC-SHA256 webhook verification, idempotent invoice/subscription projection, localized `PricingPreview`, and `MockSandboxProviderAdapter` (strictly disabled with `403 MOCK_DISABLED_IN_PRODUCTION` when `NODE_ENV=production`).
+   - Hosted live checkout requires configuring live Paddle credentials (`PADDLE_API_KEY`, `PADDLE_CLIENT_TOKEN`, `PADDLE_WEBHOOK_SECRET`, mapped `PADDLE_PRICE_*` IDs, `PADDLE_PRICES_CONFIRMED=true`, and `PADDLE_LIVE_APPROVED=true`); without them, checkout fails closed with `BillingConfigurationError`.
 
 6. **Transitive Package Advisories**:
    - Dependency tree inherits transitive `firebase-admin -> @google-cloud/firestore -> @grpc/grpc-js` packages from `package.json`; keep runtime Node TLS/gRPC packages patched through standard dependency maintenance.

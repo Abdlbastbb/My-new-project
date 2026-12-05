@@ -760,7 +760,13 @@ export class BillingService {
     const newPricing = computePlanPricing(params.targetPlanId, nextCadence);
 
     let generatedInvoice: BillingInvoiceRecord | null = null;
-    if (sub.status === 'active' && upgrade && newPricing.billedAmountCents && oldPricing.billedAmountCents) {
+    if (
+      sub.provider !== 'paddle' &&
+      sub.status === 'active' &&
+      upgrade &&
+      newPricing.billedAmountCents &&
+      oldPricing.billedAmountCents
+    ) {
       const prorationCents = Math.max(0, newPricing.billedAmountCents - oldPricing.billedAmountCents);
       if (prorationCents > 0) {
         generatedInvoice = {
