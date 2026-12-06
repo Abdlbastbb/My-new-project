@@ -12,7 +12,7 @@ SENTINEL structures workspace entitlement tiers around autonomous fleet size, go
 | **Professional (`PROFESSIONAL`)** | `$129 / mo` or `$1,290 / yr` | Up to `25` agents | `500,000 / mo` | `90 days` | Growing SaaS businesses operating multiple AI agents: two-stage human approval workflows, TTL locks, CSV/PDF exports, LangChain / LangGraph / n8n connectors, up to 20 RBAC seats. |
 | **Company (`COMPANY`)** | `$3,600 / yr` (Annual only) | Up to `150` agents | `3,000,000 / mo` | `365 days` | Organizations requiring centralized administration, multi-agent kill switch, attack-path analysis, server-MAC audit explorer, SSRF-guarded Slack & PagerDuty webhooks, and up to 50 RBAC seats. |
 
-*Note on Commercial Status:* These pricing tiers match the implemented domain catalog (`src/lib/billingDomain.ts`), `SAAS_PLANS` (`src/lib/sentinelEngine.ts`), and console (`BillingView.tsx`). Hosted live checkouts require configuring live `PADDLE_*` credentials, mapped Price IDs, and `PADDLE_LIVE_APPROVED=true` per [`deployment-guide.md`](./deployment-guide.md).
+*Note on Commercial Status:* These pricing tiers match the implemented domain catalog (`src/lib/billingDomain.ts`), `SAAS_PLANS` (`src/lib/sentinelEngine.ts`), and console (`BillingView.tsx`). Sandbox Paddle Checkout requires Sandbox `PADDLE_API_KEY`, `PADDLE_CLIENT_TOKEN`, `PADDLE_WEBHOOK_SECRET`, and the four `PADDLE_PRICE_*` IDs (`PADDLE_ENV=sandbox`); hosted Live checkouts additionally require Live credentials plus `PADDLE_PRICES_CONFIRMED=true`, `PADDLE_LIVE_APPROVED=true`, and `PADDLE_CHECKOUT_ENABLED=true` per [`deployment-guide.md`](./deployment-guide.md).
 
 ---
 

@@ -277,6 +277,7 @@ export interface PaddlePriceMappingEntry {
   paddleCurrency: string | null;
   paddleTrialDays: number | null;
   matchesProposedPrice: boolean | null;
+  verificationError?: string | null;
 }
 
 export interface PayPalAvailabilityInfo {
@@ -657,3 +658,104 @@ export function normalizePaymentMethodLabel(method: PaymentMethodType): string {
       return 'Apple Pay';
   }
 }
+
+export function isSafeHostedCheckoutUrl(rawUrl: string | null | undefined, currentOrigin?: string): boolean {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    if (currentOrigin) {
+      try {
+        const originParsed = new URL(currentOrigin);
+        if (parsed.origin === originParsed.origin && parsed.searchParams.has('checkout')) {
+          return false;
+        }
+      } catch {
+        // Ignore malformed currentOrigin
+      }
+    }
+    if (parsed.searchParams.get('checkout') === 'success') {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export type ClientCheckoutStrategy =
+  | { mode: 'mock_simulator' }
+  | { mode: 'paddle_overlay'; transactionId: string; environment: 'sandbox' | 'production' }
+  | { mode: 'hosted_redirect'; url: string }
+  | { mode: 'error'; reason: string };
+
+export function resolveClientCheckoutStrategy(input: {
+  session: Pick<
+    BillingCheckoutSessionRecord,
+    'provider' | 'isSandboxCheckout' | 'paddleTransactionId' | 'checkoutUrl'
+  >;
+  capabilities?: Pick<
+    ProviderCapabilitySnapshot,
+    'isMockProvider' | 'supportsInlineOverlayCheckout' | 'paddleClientToken' | 'environment'
+  > | null;
+  currentOrigin?: string;
+}): ClientCheckoutStrategy {
+  const { session, capabilities, currentOrigin } = input;
+
+  // Strictly restrict the development simulator panel to BILLING_PROVIDER=mock
+  if (session.provider === 'mock' && session.isSandboxCheckout) {
+    return { mode: 'mock_simulator' };
+  }
+
+  if (session.provider === 'paddle') {
+    const txId = session.paddleTransactionId?.trim() ?? '';
+    const clientToken = capabilities?.paddleClientToken?.trim() ?? '';
+    if (
+      capabilities?.supportsInlineOverlayCheckout &&
+      clientToken.length > 0 &&
+      txId.startsWith('txn_')
+    ) {
+      return {
+        mode: 'paddle_overlay',
+        transactionId: txId,
+        environment: capabilities.environment,
+      };
+    }
+
+    if (isSafeHostedCheckoutUrl(session.checkoutUrl, currentOrigin)) {
+      return { mode: 'hosted_redirect', url: session.checkoutUrl };
+    }
+
+    if (!clientToken) {
+      return {
+        mode: 'error',
+        reason:
+          'Paddle Checkout could not launch: PADDLE_CLIENT_TOKEN is missing on the server.',
+      };
+    }
+    if (!txId.startsWith('txn_')) {
+      return {
+        mode: 'error',
+        reason:
+          'Paddle Checkout could not launch: server did not return a valid Paddle transaction ID (txn_).',
+      };
+    }
+    return {
+      mode: 'error',
+      reason:
+        'Paddle Checkout overlay is not enabled for the current capability state.',
+    };
+  }
+
+  if (isSafeHostedCheckoutUrl(session.checkoutUrl, currentOrigin)) {
+    return { mode: 'hosted_redirect', url: session.checkoutUrl };
+  }
+
+  return {
+    mode: 'error',
+    reason: 'Checkout provider did not return a valid checkout URL or transaction ID.',
+  };
+}
+

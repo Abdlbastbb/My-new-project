@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import type { Paddle } from '@paddle/paddle-node-sdk';
 import {
   BILLING_PLANS,
   computePlanPricing,
@@ -10,12 +12,20 @@ import {
   isCadenceSupportedForPlan,
   isPlanDowngrade,
   isPlanUpgrade,
+  isSafeHostedCheckoutUrl,
   isValidPaddlePriceId,
   normalizeCurrencyCode,
+  resolveClientCheckoutStrategy,
   resolvePlanCadence,
 } from './billingDomain';
 import { BillingService } from '../../server/billing/billingService';
-import { getBillingConfigFromEnv, resolvePaddleReadiness } from '../../server/billing/providers';
+import {
+  PaddleProviderAdapter,
+  detectPaddleCredentialEnvMismatch,
+  getBillingConfigFromEnv,
+  isPlaceholderSecret,
+  resolvePaddleReadiness,
+} from '../../server/billing/providers';
 import type { OrganizationRecord, SaasPlanId } from './sentinelEngine';
 
 function makeOrg(id: string, plan: SaasPlanId = 'STARTER'): OrganizationRecord {
@@ -380,3 +390,369 @@ test('Currency normalization and cents formatting fall back safely for invalid c
     else process.env.BILLING_DEFAULT_CURRENCY = prev;
   }
 });
+
+test('Client checkout routing chooses Paddle overlay in Paddle Sandbox and rejects unsafe success redirects', () => {
+  // Real Paddle Sandbox session must route to paddle_overlay, NOT mock simulator
+  const paddleStrategy = resolveClientCheckoutStrategy({
+    session: {
+      provider: 'paddle',
+      isSandboxCheckout: true,
+      paddleTransactionId: 'txn_01sandboxtx123456',
+      checkoutUrl: '',
+    },
+    capabilities: {
+      isMockProvider: false,
+      supportsInlineOverlayCheckout: true,
+      paddleClientToken: 'test_sandbox_client_token',
+      environment: 'sandbox',
+    },
+    currentOrigin: 'http://127.0.0.1:3000',
+  });
+  assert.deepEqual(paddleStrategy, {
+    mode: 'paddle_overlay',
+    transactionId: 'txn_01sandboxtx123456',
+    environment: 'sandbox',
+  });
+
+  // Only provider === 'mock' uses the mock simulator
+  const mockStrategy = resolveClientCheckoutStrategy({
+    session: {
+      provider: 'mock',
+      isSandboxCheckout: true,
+      paddleTransactionId: null,
+      checkoutUrl: 'http://127.0.0.1:3000/?nav=billing&checkout=success&sandboxCheckout=chk_1',
+    },
+    capabilities: {
+      isMockProvider: true,
+      supportsInlineOverlayCheckout: false,
+      paddleClientToken: null,
+      environment: 'sandbox',
+    },
+    currentOrigin: 'http://127.0.0.1:3000',
+  });
+  assert.deepEqual(mockStrategy, { mode: 'mock_simulator' });
+
+  // Fake same-origin ?checkout=success redirect must never be accepted
+  assert.equal(
+    isSafeHostedCheckoutUrl('http://127.0.0.1:3000/?nav=billing&checkout=success&session=chk_1', 'http://127.0.0.1:3000'),
+    false
+  );
+  assert.equal(
+    isSafeHostedCheckoutUrl('https://sandbox-checkout.paddle.com/checkout?_ptxn=txn_01abc', 'http://127.0.0.1:3000'),
+    true
+  );
+
+  // Missing client token with no safe hosted URL fails closed with error mode
+  const errorStrategy = resolveClientCheckoutStrategy({
+    session: {
+      provider: 'paddle',
+      isSandboxCheckout: true,
+      paddleTransactionId: 'txn_01sandboxtx123456',
+      checkoutUrl: 'http://127.0.0.1:3000/?nav=billing&checkout=success&session=chk_1',
+    },
+    capabilities: {
+      isMockProvider: false,
+      supportsInlineOverlayCheckout: false,
+      paddleClientToken: null,
+      environment: 'sandbox',
+    },
+    currentOrigin: 'http://127.0.0.1:3000',
+  });
+  assert.equal(errorStrategy.mode, 'error');
+});
+
+test('Placeholder secret validator & Sandbox/Live credential mismatch gate prevent unsafe cross-environment setup', () => {
+  assert.equal(isPlaceholderSecret('YOUR_PADDLE_API_KEY'), true);
+  assert.equal(isPlaceholderSecret('REPLACE_WITH_SECRET'), true);
+  assert.equal(isPlaceholderSecret('<token>'), true);
+  assert.equal(isPlaceholderSecret('pdl_sdbx_apikey_valid_test_001'), false);
+
+  const saved = {
+    PADDLE_ENV: process.env.PADDLE_ENV,
+    PADDLE_API_KEY: process.env.PADDLE_API_KEY,
+    PADDLE_CLIENT_TOKEN: process.env.PADDLE_CLIENT_TOKEN,
+    PADDLE_WEBHOOK_SECRET: process.env.PADDLE_WEBHOOK_SECRET,
+    PADDLE_PRICE_STARTER_MONTHLY: process.env.PADDLE_PRICE_STARTER_MONTHLY,
+    PADDLE_PRICE_PRO_MONTHLY: process.env.PADDLE_PRICE_PRO_MONTHLY,
+    PADDLE_PRICE_PRO_ANNUAL: process.env.PADDLE_PRICE_PRO_ANNUAL,
+    PADDLE_PRICE_COMPANY_ANNUAL: process.env.PADDLE_PRICE_COMPANY_ANNUAL,
+  };
+
+  try {
+    process.env.PADDLE_ENV = 'sandbox';
+    process.env.PADDLE_API_KEY = 'pdl_live_apikey_disallowed_in_sandbox';
+    process.env.PADDLE_CLIENT_TOKEN = 'test_sandbox_client_token_001';
+    process.env.PADDLE_WEBHOOK_SECRET = 'pdl_ntfset_sandbox_secret_001';
+    process.env.PADDLE_PRICE_STARTER_MONTHLY = 'pri_01jstartermonthly00001';
+    process.env.PADDLE_PRICE_PRO_MONTHLY = 'pri_01jpromonthly0000002';
+    process.env.PADDLE_PRICE_PRO_ANNUAL = 'pri_01jproannual00000003';
+    process.env.PADDLE_PRICE_COMPANY_ANNUAL = 'pri_01jcompanyannual0004';
+
+    const mismatch = detectPaddleCredentialEnvMismatch('sandbox');
+    assert.ok(mismatch && mismatch.includes('cannot use live Paddle credentials'));
+
+    const caps = new PaddleProviderAdapter().getCapabilities({
+      trialDays: 0,
+      annualDiscountPct: 17,
+      defaultTrialMode: 'payment_method_required',
+    });
+    assert.equal(caps.commercial.purchasingEnabled, false);
+    assert.equal(caps.supportsInlineOverlayCheckout, false);
+    assert.equal(caps.paddleClientToken, null);
+    assert.ok(caps.commercial.purchasingBlockedReason?.includes('cannot use live Paddle credentials'));
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test('PaddleProviderAdapter + BillingService checkout creation, idempotency, plan sync, and webhook lifecycle work cleanly', async () => {
+  const saved = {
+    BILLING_PROVIDER: process.env.BILLING_PROVIDER,
+    PADDLE_ENV: process.env.PADDLE_ENV,
+    PADDLE_API_KEY: process.env.PADDLE_API_KEY,
+    PADDLE_CLIENT_TOKEN: process.env.PADDLE_CLIENT_TOKEN,
+    PADDLE_WEBHOOK_SECRET: process.env.PADDLE_WEBHOOK_SECRET,
+    PADDLE_PRICE_STARTER_MONTHLY: process.env.PADDLE_PRICE_STARTER_MONTHLY,
+    PADDLE_PRICE_PRO_MONTHLY: process.env.PADDLE_PRICE_PRO_MONTHLY,
+    PADDLE_PRICE_PRO_ANNUAL: process.env.PADDLE_PRICE_PRO_ANNUAL,
+    PADDLE_PRICE_COMPANY_ANNUAL: process.env.PADDLE_PRICE_COMPANY_ANNUAL,
+    PADDLE_COMPANY_TRIAL_APPROVED: process.env.PADDLE_COMPANY_TRIAL_APPROVED,
+    PADDLE_COMPANY_TRIAL_DAYS: process.env.PADDLE_COMPANY_TRIAL_DAYS,
+  };
+
+  try {
+    const webhookSecret = 'pdl_ntfset_sandbox_unit_secret_001';
+    process.env.BILLING_PROVIDER = 'paddle';
+    process.env.PADDLE_ENV = 'sandbox';
+    process.env.PADDLE_API_KEY = 'pdl_sdbx_apikey_unit_test_000001';
+    process.env.PADDLE_CLIENT_TOKEN = 'test_unit_client_token_000001';
+    process.env.PADDLE_WEBHOOK_SECRET = webhookSecret;
+    process.env.PADDLE_PRICE_STARTER_MONTHLY = 'pri_01jstartermonthly00001';
+    process.env.PADDLE_PRICE_PRO_MONTHLY = 'pri_01jpromonthly0000002';
+    process.env.PADDLE_PRICE_PRO_ANNUAL = 'pri_01jproannual00000003';
+    process.env.PADDLE_PRICE_COMPANY_ANNUAL = 'pri_01jcompanyannual0004';
+    process.env.PADDLE_COMPANY_TRIAL_APPROVED = 'true';
+    process.env.PADDLE_COMPANY_TRIAL_DAYS = '7';
+
+    const createdTxRequests: Array<Record<string, unknown>> = [];
+    let txSeq = 0;
+
+    const fakePaddleClient = {
+      transactions: {
+        create: async (payload: Record<string, unknown>) => {
+          createdTxRequests.push(payload);
+          txSeq += 1;
+          return {
+            id: `txn_01sandbox_unit_${txSeq}`,
+            checkout: null,
+          };
+        },
+      },
+      subscriptions: {
+        update: async () => ({
+          status: 'active',
+          items: [{ price: { id: 'pri_01jproannual00000003' } }],
+          currentBillingPeriod: {
+            startsAt: new Date('2026-01-01T00:00:00Z').toISOString(),
+            endsAt: new Date('2027-01-01T00:00:00Z').toISOString(),
+          },
+          scheduledChange: null,
+          canceledAt: null,
+          customData: { orgId: 'org_paddle_u1', planId: 'PROFESSIONAL', cadence: 'annual' },
+        }),
+        cancel: async () => ({
+          status: 'active',
+          items: [{ price: { id: 'pri_01jproannual00000003' } }],
+          currentBillingPeriod: {
+            startsAt: new Date('2026-01-01T00:00:00Z').toISOString(),
+            endsAt: new Date('2027-01-01T00:00:00Z').toISOString(),
+          },
+          scheduledChange: { action: 'cancel' },
+          canceledAt: new Date('2026-02-01T00:00:00Z').toISOString(),
+          customData: { orgId: 'org_paddle_u1', planId: 'PROFESSIONAL', cadence: 'annual' },
+        }),
+      },
+    } as unknown as Paddle;
+
+    const svc = new BillingService(() => new PaddleProviderAdapter(() => fakePaddleClient));
+    const org1 = makeOrg('org_paddle_u1');
+    const org2 = makeOrg('org_paddle_u2');
+    const ctx1 = {
+      organization: org1,
+      agentCount: 2,
+      memberCount: 1,
+      billing: svc.createOrgBillingState(org1, undefined, 'none'),
+    };
+    const ctx2 = {
+      organization: org2,
+      agentCount: 0,
+      memberCount: 1,
+      billing: svc.createOrgBillingState(org2, undefined, 'none'),
+    };
+    const orgMap = new Map([
+      [org1.id, ctx1],
+      [org2.id, ctx2],
+    ]);
+
+    const nowMs = 1_760_000_000_000;
+    const sess1 = await svc.createCheckoutSession({
+      org: ctx1,
+      planId: 'COMPANY',
+      cadence: 'annual',
+      startWithTrial: true,
+      actorUid: 'uid_paddle_owner',
+      actorEmail: 'owner@acme.test',
+      originUrl: 'http://127.0.0.1:3000',
+      audit: async () => {},
+      nowMs,
+    });
+    assert.equal(sess1.paddleTransactionId, 'txn_01sandbox_unit_1');
+    assert.equal(sess1.checkoutUrl, '');
+    assert.equal('checkout' in createdTxRequests[0], false, 'transactions.create must not pass checkout.url');
+    assert.equal((createdTxRequests[0].customData as Record<string, unknown>).startWithTrial, 'true');
+
+    // Duplicate click within 15s reuses pending Paddle session
+    const sessDup = await svc.createCheckoutSession({
+      org: ctx1,
+      planId: 'COMPANY',
+      cadence: 'annual',
+      startWithTrial: true,
+      actorUid: 'uid_paddle_owner',
+      actorEmail: 'owner@acme.test',
+      originUrl: 'http://127.0.0.1:3000',
+      audit: async () => {},
+      nowMs: nowMs + 2000,
+    });
+    assert.equal(sessDup.id, sess1.id);
+    assert.equal(createdTxRequests.length, 1);
+
+    const signPaddle = (rawBody: string, tsSec: number) => {
+      const h1 = crypto
+        .createHmac('sha256', webhookSecret)
+        .update(`${tsSec}:${rawBody}`, 'utf8')
+        .digest('hex');
+      return `ts=${tsSec};h1=${h1}`;
+    };
+
+    // Expired timestamp > 300s must fail 401
+    const trialBody = JSON.stringify({
+      event_id: 'evt_trial_u1',
+      event_type: 'subscription.trialing',
+      occurred_at: new Date(nowMs + 5000).toISOString(),
+      data: {
+        id: 'sub_01u1',
+        customer_id: 'ctm_01u1',
+        status: 'trialing',
+        currency_code: 'USD',
+        items: [{ price: { id: 'pri_01jcompanyannual0004' }, quantity: 1 }],
+        current_billing_period: {
+          starts_at: new Date(nowMs + 5000).toISOString(),
+          ends_at: new Date(nowMs + 7 * 86_400_000).toISOString(),
+        },
+        custom_data: {
+          orgId: org1.id,
+          checkoutSessionId: sess1.id,
+        },
+      },
+    });
+    const staleSigTs = Math.floor((nowMs + 5000) / 1000) - 360;
+    await assert.rejects(
+      () =>
+        svc.processWebhookRequest({
+          providerParam: 'paddle',
+          rawBody: trialBody,
+          headers: { 'paddle-signature': signPaddle(trialBody, staleSigTs) },
+          resolveOrg: (id) => orgMap.get(id),
+          appendOrgAudit: async () => {},
+          nowMs: nowMs + 5000,
+        }),
+      (err: unknown) => err instanceof Error && err.message.includes('replay window')
+    );
+
+    // Valid subscription.trialing webhook activates trial + records anti-abuse principal claim
+    const validTsSec = Math.floor((nowMs + 5000) / 1000);
+    const trialRes = await svc.processWebhookRequest({
+      providerParam: 'paddle',
+      rawBody: trialBody,
+      headers: { 'paddle-signature': signPaddle(trialBody, validTsSec) },
+      resolveOrg: (id) => orgMap.get(id),
+      appendOrgAudit: async () => {},
+      nowMs: nowMs + 5000,
+    });
+    assert.equal(trialRes.subscription.status, 'trialing');
+    assert.equal(trialRes.subscription.planId, 'COMPANY');
+    assert.equal(svc.checkTrialEligibility(ctx2, 'uid_paddle_owner', 'owner@acme.test').eligible, false);
+
+    // Webhook missing custom_data.orgId resolves uniquely by providerSubscriptionId
+    const subUpdatedNoOrgBody = JSON.stringify({
+      event_id: 'evt_sub_updated_no_org',
+      event_type: 'subscription.updated',
+      occurred_at: new Date(nowMs + 10_000).toISOString(),
+      data: {
+        id: 'sub_01u1',
+        customer_id: 'ctm_01u1',
+        status: 'active',
+        currency_code: 'USD',
+        items: [{ price: { id: 'pri_01jcompanyannual0004' }, quantity: 1 }],
+        current_billing_period: {
+          starts_at: new Date(nowMs + 10_000).toISOString(),
+          ends_at: new Date(nowMs + 365 * 86_400_000).toISOString(),
+        },
+      },
+    });
+    const updRes = await svc.processWebhookRequest({
+      providerParam: 'paddle',
+      rawBody: subUpdatedNoOrgBody,
+      headers: { 'paddle-signature': signPaddle(subUpdatedNoOrgBody, Math.floor((nowMs + 10_000) / 1000)) },
+      resolveOrg: (id) => orgMap.get(id),
+      resolveOrgByProviderRefs: ({ provider, providerSubscriptionId }) => {
+        const found = Array.from(orgMap.values()).find(
+          (o) =>
+            o.billing.subscription.provider === provider &&
+            o.billing.subscription.providerSubscriptionId === providerSubscriptionId
+        );
+        return found ? { org: found } : undefined;
+      },
+      appendOrgAudit: async () => {},
+      nowMs: nowMs + 10_000,
+    });
+    assert.equal(updRes.subscription.status, 'active');
+    assert.equal(updRes.subscription.trialEndsAtMs, null);
+
+    // Paddle plan change syncs from authoritative SDK Subscription return
+    const planChange = await svc.changeSubscriptionPlan({
+      org: ctx1,
+      targetPlanId: 'PROFESSIONAL',
+      cadence: 'annual',
+      effectiveAt: 'immediate',
+      actorUid: 'uid_paddle_owner',
+      actorEmail: 'owner@acme.test',
+      audit: async () => {},
+      nowMs: nowMs + 15_000,
+    });
+    assert.equal(planChange.subscription.planId, 'PROFESSIONAL');
+    assert.equal(planChange.subscription.cadence, 'annual');
+    assert.equal(planChange.invoice, null, 'Paddle billing awaits webhook for invoice creation');
+
+    // Period-end cancel syncs scheduled_change.action === cancel from SDK
+    const canceled = await svc.cancelSubscription({
+      org: ctx1,
+      immediate: false,
+      actorUid: 'uid_paddle_owner',
+      actorEmail: 'owner@acme.test',
+      audit: async () => {},
+      nowMs: nowMs + 20_000,
+    });
+    assert.equal(canceled.status, 'active');
+    assert.equal(canceled.cancelAtPeriodEnd, true);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+

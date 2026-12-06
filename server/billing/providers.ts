@@ -1,13 +1,14 @@
 import crypto from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import {
+  ApiError,
   Environment,
   EventName,
   Paddle,
   Webhooks,
   type CountryCode,
+  type Subscription,
   type SubscriptionNotification,
-  type TransactionNotification,
 } from '@paddle/paddle-node-sdk';
 import {
   DEFAULT_ANNUAL_DISCOUNT_PCT,
@@ -106,8 +107,21 @@ export interface VerifiedBillingWebhookEvent {
   currentPeriodStartMs?: number | null;
   currentPeriodEndMs?: number | null;
   cancelAtPeriodEnd?: boolean;
+  remoteStatus?: 'trialing' | 'active' | 'past_due' | 'canceled' | 'paused';
   checkoutSessionId?: string;
   hostedInvoiceUrl?: string | null;
+}
+
+export interface PaddleSubscriptionSyncResult {
+  planId?: SaasPlanId;
+  cadence?: BillingCadence;
+  pendingPlanId?: SaasPlanId | null;
+  status: 'trialing' | 'active' | 'past_due' | 'canceled' | 'paused';
+  currentPeriodStartMs?: number | null;
+  currentPeriodEndMs?: number | null;
+  cancelAtPeriodEnd: boolean;
+  canceledAtMs?: number | null;
+  trialEndsAtMs?: number | null;
 }
 
 export interface PaymentProviderAdapter {
@@ -247,10 +261,63 @@ function buildStripePriceId(planId: SaasPlanId, cadence: BillingCadence): string
   return (key ? process.env[key] : '')?.trim() ?? '';
 }
 
-function isPlaceholderSecret(val: string | undefined): boolean {
+export function isPlaceholderSecret(val: string | undefined): boolean {
   if (!val) return true;
   const trimmed = val.trim();
-  return trimmed.length < 8 || trimmed.startsWith('MY_');
+  if (trimmed.length < 8) return true;
+  const upper = trimmed.toUpperCase();
+  return (
+    upper.startsWith('MY_') ||
+    upper.startsWith('YOUR_') ||
+    upper.startsWith('REPLACE_') ||
+    upper.startsWith('CHANGEME') ||
+    upper.startsWith('TODO_') ||
+    upper === 'CHANGE_ME' ||
+    (trimmed.startsWith('<') && trimmed.endsWith('>'))
+  );
+}
+
+export function detectPaddleCredentialEnvMismatch(env: 'sandbox' | 'production'): string | null {
+  const apiKey = process.env.PADDLE_API_KEY?.trim() ?? '';
+  const clientToken = process.env.PADDLE_CLIENT_TOKEN?.trim() ?? '';
+  if (env === 'sandbox') {
+    if (apiKey.startsWith('pdl_live_') || clientToken.startsWith('live_')) {
+      return 'Sandbox mode (PADDLE_ENV=sandbox) cannot use live Paddle credentials (pdl_live_ or live_). Use Sandbox credentials only.';
+    }
+  } else {
+    if (apiKey.startsWith('pdl_sdbx_') || clientToken.startsWith('test_')) {
+      return 'Production mode (PADDLE_ENV=production) cannot use Sandbox Paddle credentials (pdl_sdbx_ or test_).';
+    }
+  }
+  return null;
+}
+
+export function formatPaddleSdkError(err: unknown, fallback: string): string {
+  if (err instanceof ApiError) {
+    const fieldDetails = Array.isArray(err.errors)
+      ? err.errors
+          .map((item) =>
+            item && typeof item.message === 'string'
+              ? item.field
+                ? `${item.field}: ${item.message}`
+                : item.message
+              : ''
+          )
+          .filter(Boolean)
+          .slice(0, 3)
+          .join('; ')
+      : '';
+    const codePrefix = err.code ? `[${err.code}] ` : '';
+    const baseDetail = err.detail || err.message || fallback;
+    return `${codePrefix}${baseDetail}${fieldDetails ? ` (${fieldDetails})` : ''}`.slice(0, 280);
+  }
+  if (err instanceof BillingConfigurationError) {
+    return err.message;
+  }
+  if (err instanceof Error && err.message.trim()) {
+    return err.message.trim().slice(0, 280);
+  }
+  return fallback;
 }
 
 function resolvePaddleEnabledPaymentMethods(opts: {
@@ -495,10 +562,11 @@ function buildCapabilityExtras(opts: {
 
   const allRequiredPriceIdsConfigured = priceMappings.every((m) => m.configured);
   const pricesConfirmedByAdmin = process.env.PADDLE_PRICES_CONFIRMED === 'true';
+  const envMismatch = opts.isPaddle ? detectPaddleCredentialEnvMismatch(opts.env) : null;
 
   const readiness = resolvePaddleReadiness({
     isPaddle: opts.isPaddle,
-    configured: opts.configured,
+    configured: opts.configured && !envMismatch,
     isMockProvider: opts.isMockProvider,
     hasClientToken: Boolean(paddleClientToken),
     allRequiredPriceIdsConfigured,
@@ -508,21 +576,27 @@ function buildCapabilityExtras(opts: {
   const purchasingEnabled = opts.isMockProvider
     ? true
     : opts.isPaddle
-      ? opts.env === 'sandbox'
-        ? opts.configured && allRequiredPriceIdsConfigured
-        : readiness.readinessState === 'live_checkout_enabled' && pricesConfirmedByAdmin
+      ? !envMismatch &&
+        (opts.env === 'sandbox'
+          ? opts.configured && Boolean(paddleClientToken) && allRequiredPriceIdsConfigured
+          : readiness.readinessState === 'live_checkout_enabled' && pricesConfirmedByAdmin)
       : opts.configured;
 
   let purchasingBlockedReason: string | null = null;
   if (!purchasingEnabled) {
-    if (!opts.configured) {
+    if (envMismatch) {
+      purchasingBlockedReason = envMismatch;
+    } else if (!opts.configured) {
       purchasingBlockedReason =
         'Paddle server credentials (PADDLE_API_KEY and PADDLE_WEBHOOK_SECRET) are not configured.';
+    } else if (!paddleClientToken) {
+      purchasingBlockedReason =
+        opts.env === 'production'
+          ? 'Live PADDLE_CLIENT_TOKEN is missing for Paddle.js checkout.'
+          : 'Sandbox PADDLE_CLIENT_TOKEN (test_...) is missing for Paddle.js overlay checkout.';
     } else if (!allRequiredPriceIdsConfigured) {
       purchasingBlockedReason =
         'Configure all four Paddle Price IDs (PADDLE_PRICE_STARTER_MONTHLY, PADDLE_PRICE_PRO_MONTHLY, PADDLE_PRICE_PRO_ANNUAL, PADDLE_PRICE_COMPANY_ANNUAL).';
-    } else if (opts.env === 'production' && !paddleClientToken) {
-      purchasingBlockedReason = 'Live PADDLE_CLIENT_TOKEN is missing for Paddle.js checkout.';
     } else if (opts.env === 'production' && !readiness.liveAccountApproved) {
       purchasingBlockedReason =
         'Live Paddle account approval is pending (set PADDLE_LIVE_APPROVED=true once Paddle approves your account).';
@@ -536,24 +610,30 @@ function buildCapabilityExtras(opts: {
 
   return {
     clientTokenConfigured: Boolean(paddleClientToken),
-    paddleClientToken: opts.isPaddle ? paddleClientToken : null,
+    paddleClientToken: opts.isPaddle && !envMismatch ? paddleClientToken : null,
     readinessState: readiness.readinessState,
     readinessLabel: readiness.readinessLabel,
     paypal: {
       enabledInGateway: paypalEnabled,
       supportedForCurrency: currency === 'USD',
       supportedForRegion: true,
-      available: paypalEnabled && opts.configured,
+      available: paypalEnabled && opts.configured && !envMismatch,
       currency,
       countryCode: null,
       reason: !opts.configured
         ? 'PayPal availability is determined inside Paddle Checkout once Paddle credentials are configured.'
-        : paypalEnabled
-          ? 'PayPal is enabled in Paddle Billing configuration (final eligibility is determined per buyer currency & region in Paddle Checkout).'
-          : 'PayPal is not enabled in this gateway configuration.',
+        : envMismatch
+          ? envMismatch
+          : paypalEnabled
+            ? 'PayPal is enabled in Paddle Billing configuration (final eligibility is determined per buyer currency & region in Paddle Checkout).'
+            : 'PayPal is not enabled in this gateway configuration.',
     },
     supportsInlineOverlayCheckout: Boolean(
-      opts.isPaddle && opts.configured && paddleClientToken && allRequiredPriceIdsConfigured
+      opts.isPaddle &&
+        opts.configured &&
+        paddleClientToken &&
+        allRequiredPriceIdsConfigured &&
+        !envMismatch
     ),
     companyTrialDays,
     companyTrialEnabled: companyTrialApproved,
@@ -581,6 +661,8 @@ export class PaddleProviderAdapter implements PaymentProviderAdapter {
   readonly id: PaymentProviderId = 'paddle';
   readonly displayName = 'Paddle Billing';
 
+  constructor(private readonly customClientFactory?: (apiKey: string, env: Environment) => Paddle) {}
+
   private getEnvironment(): 'sandbox' | 'production' {
     return process.env.PADDLE_ENV === 'production' ? 'production' : 'sandbox';
   }
@@ -600,9 +682,48 @@ export class PaddleProviderAdapter implements PaymentProviderAdapter {
         503
       );
     }
-    const env =
-      this.getEnvironment() === 'production' ? Environment.production : Environment.sandbox;
-    return new Paddle(process.env.PADDLE_API_KEY!.trim(), { environment: env });
+    const envName = this.getEnvironment();
+    const mismatch = detectPaddleCredentialEnvMismatch(envName);
+    if (mismatch) {
+      throw new BillingConfigurationError('CREDENTIAL_ENVIRONMENT_MISMATCH', mismatch, 500);
+    }
+    const env = envName === 'production' ? Environment.production : Environment.sandbox;
+    const apiKey = process.env.PADDLE_API_KEY!.trim();
+    if (this.customClientFactory) {
+      return this.customClientFactory(apiKey, env);
+    }
+    return new Paddle(apiKey, { environment: env });
+  }
+
+  private mapSubscriptionEntity(subEntity: Subscription): PaddleSubscriptionSyncResult {
+    const firstPriceId = subEntity.items?.[0]?.price?.id ?? undefined;
+    const custom = (subEntity.customData ?? {}) as Record<string, unknown>;
+    const mapped = resolvePlanFromPaddlePriceId(firstPriceId);
+    const planId = mapped?.planId ?? normalizePlanFromMetadata(custom.planId);
+    const cadence = mapped?.cadence ?? normalizeCadenceFromMetadata(custom.cadence);
+    const nowMs = Date.now();
+    const period = subEntity.currentBillingPeriod;
+    const scheduledAction = subEntity.scheduledChange?.action;
+    const status =
+      subEntity.status === 'trialing' ||
+      subEntity.status === 'active' ||
+      subEntity.status === 'past_due' ||
+      subEntity.status === 'canceled' ||
+      subEntity.status === 'paused'
+        ? subEntity.status
+        : 'active';
+
+    return {
+      planId,
+      cadence,
+      status,
+      currentPeriodStartMs: period?.startsAt ? parseEpochMs(period.startsAt, nowMs) : null,
+      currentPeriodEndMs: period?.endsAt ? parseEpochMs(period.endsAt, nowMs) : null,
+      cancelAtPeriodEnd: scheduledAction === 'cancel',
+      canceledAtMs: subEntity.canceledAt ? parseEpochMs(subEntity.canceledAt, nowMs) : null,
+      trialEndsAtMs:
+        status === 'trialing' && period?.endsAt ? parseEpochMs(period.endsAt, nowMs) : null,
+    };
   }
 
   getCapabilities(opts: {
@@ -614,7 +735,7 @@ export class PaddleProviderAdapter implements PaymentProviderAdapter {
     const env = this.getEnvironment();
     const extras = buildCapabilityExtras({ isPaddle: true, configured, isMockProvider: false, env });
     const methods = resolvePaddleEnabledPaymentMethods({
-      configured,
+      configured: configured && !detectPaddleCredentialEnvMismatch(env),
       isMockProvider: false,
       paypalEnabled: extras.paypal.enabledInGateway,
     });
@@ -626,7 +747,7 @@ export class PaddleProviderAdapter implements PaymentProviderAdapter {
       isMockProvider: false,
       supportedPaymentMethods: methods,
       supportsHostedCheckout: configured && extras.commercial.allRequiredPriceIdsConfigured,
-      supportsCustomerPortal: configured,
+      supportsCustomerPortal: configured && !detectPaddleCredentialEnvMismatch(env),
       supportsTrialWithoutPaymentMethod: false,
       supportsTrialWithPaymentMethod: extras.companyTrialEnabled && configured,
       trialDays: extras.companyTrialEnabled ? extras.companyTrialDays : opts.trialDays,
@@ -683,6 +804,7 @@ export class PaddleProviderAdapter implements PaymentProviderAdapter {
             paddleUnitAmountCents: Number.isFinite(cents) ? cents : null,
             paddleCurrency: currency,
             paddleTrialDays: trialDays,
+            verificationError: null,
           };
           nextCache.set(entry.envVar, verified);
           return {
@@ -691,11 +813,12 @@ export class PaddleProviderAdapter implements PaymentProviderAdapter {
             matchesProposedPrice:
               Number.isFinite(cents) && cents === expectedCents && currency === 'USD',
           };
-        } catch {
+        } catch (err) {
           return {
             ...entry,
             verifiedWithPaddle: false,
             matchesProposedPrice: false,
+            verificationError: formatPaddleSdkError(err, 'Price lookup failed'),
           };
         }
       })
@@ -858,12 +981,18 @@ export class PaddleProviderAdapter implements PaymentProviderAdapter {
           cadence: input.cadence,
           checkoutSessionId: input.sessionId,
           customerUid: input.customerUid,
-        },
-        checkout: {
-          url: input.successUrl,
+          startWithTrial: input.startWithTrial ? 'true' : 'false',
         },
       });
-      const checkoutUrl = tx.checkout?.url || input.successUrl;
+      if (!tx?.id || !tx.id.startsWith('txn_')) {
+        throw new BillingConfigurationError(
+          'PROVIDER_CHECKOUT_FAILED',
+          'Paddle transaction creation did not return a valid transaction ID (txn_).',
+          502
+        );
+      }
+      const checkoutUrl =
+        typeof tx.checkout?.url === 'string' && tx.checkout.url.trim() ? tx.checkout.url.trim() : '';
       return {
         checkoutUrl,
         providerSessionId: tx.id,
@@ -871,8 +1000,12 @@ export class PaddleProviderAdapter implements PaymentProviderAdapter {
         isSandboxCheckout: env === 'sandbox',
       };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Paddle transaction creation failed.';
-      throw new BillingConfigurationError('PROVIDER_CHECKOUT_FAILED', msg, 502);
+      if (err instanceof BillingConfigurationError) throw err;
+      throw new BillingConfigurationError(
+        'PROVIDER_CHECKOUT_FAILED',
+        formatPaddleSdkError(err, 'Paddle transaction creation failed.'),
+        502
+      );
     }
   }
 
@@ -912,8 +1045,11 @@ export class PaddleProviderAdapter implements PaymentProviderAdapter {
       return { portalUrl: url, isSandboxPortal: env === 'sandbox' };
     } catch (err) {
       if (err instanceof BillingConfigurationError) throw err;
-      const msg = err instanceof Error ? err.message : 'Paddle portal session failed.';
-      throw new BillingConfigurationError('PROVIDER_PORTAL_FAILED', msg, 502);
+      throw new BillingConfigurationError(
+        'PROVIDER_PORTAL_FAILED',
+        formatPaddleSdkError(err, 'Paddle portal session failed.'),
+        502
+      );
     }
   }
 
@@ -940,8 +1076,11 @@ export class PaddleProviderAdapter implements PaymentProviderAdapter {
       return pdf.url;
     } catch (err) {
       if (err instanceof BillingConfigurationError) throw err;
-      const msg = err instanceof Error ? err.message : 'Unable to retrieve Paddle invoice PDF.';
-      throw new BillingConfigurationError('INVOICE_PDF_FAILED', msg, 502);
+      throw new BillingConfigurationError(
+        'INVOICE_PDF_FAILED',
+        formatPaddleSdkError(err, 'Unable to retrieve Paddle invoice PDF.'),
+        502
+      );
     }
   }
 
@@ -951,8 +1090,8 @@ export class PaddleProviderAdapter implements PaymentProviderAdapter {
     cadence: BillingCadence;
     effectiveAt: 'immediate' | 'period_end';
     orgId: string;
-  }): Promise<void> {
-    if (!this.isConfigured()) return;
+  }): Promise<PaddleSubscriptionSyncResult | null> {
+    if (!this.isConfigured()) return null;
     const priceId = buildPaddlePriceId(params.planId, params.cadence);
     if (!isValidPaddlePriceId(priceId)) {
       throw new BillingConfigurationError(
@@ -963,7 +1102,7 @@ export class PaddleProviderAdapter implements PaymentProviderAdapter {
     }
     const paddle = this.createSdkClient();
     try {
-      await paddle.subscriptions.update(params.providerSubscriptionId, {
+      const updated = await paddle.subscriptions.update(params.providerSubscriptionId, {
         items: [{ priceId, quantity: 1 }],
         prorationBillingMode:
           params.effectiveAt === 'immediate' ? 'prorated_immediately' : 'do_not_bill',
@@ -973,25 +1112,35 @@ export class PaddleProviderAdapter implements PaymentProviderAdapter {
           cadence: params.cadence,
         },
       });
+      return this.mapSubscriptionEntity(updated);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Paddle subscription update failed.';
-      throw new BillingConfigurationError('PROVIDER_SUBSCRIPTION_UPDATE_FAILED', msg, 502);
+      if (err instanceof BillingConfigurationError) throw err;
+      throw new BillingConfigurationError(
+        'PROVIDER_SUBSCRIPTION_UPDATE_FAILED',
+        formatPaddleSdkError(err, 'Paddle subscription update failed.'),
+        502
+      );
     }
   }
 
   async cancelRemoteSubscription(params: {
     providerSubscriptionId: string;
     immediate: boolean;
-  }): Promise<void> {
-    if (!this.isConfigured()) return;
+  }): Promise<PaddleSubscriptionSyncResult | null> {
+    if (!this.isConfigured()) return null;
     const paddle = this.createSdkClient();
     try {
-      await paddle.subscriptions.cancel(params.providerSubscriptionId, {
+      const canceled = await paddle.subscriptions.cancel(params.providerSubscriptionId, {
         effectiveFrom: params.immediate ? 'immediately' : 'next_billing_period',
       });
+      return this.mapSubscriptionEntity(canceled);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Paddle subscription cancellation failed.';
-      throw new BillingConfigurationError('PROVIDER_CANCEL_FAILED', msg, 502);
+      if (err instanceof BillingConfigurationError) throw err;
+      throw new BillingConfigurationError(
+        'PROVIDER_CANCEL_FAILED',
+        formatPaddleSdkError(err, 'Paddle subscription cancellation failed.'),
+        502
+      );
     }
   }
 
@@ -1113,20 +1262,48 @@ export class PaddleProviderAdapter implements PaymentProviderAdapter {
     const data = (eventEntity.data ?? rawParsed.data ?? {}) as Record<string, any>;
     const custom = (data?.customData ?? data?.custom_data ?? {}) as Record<string, unknown>;
     const orgId = typeof custom.orgId === 'string' ? custom.orgId.trim() : '';
-    if (!orgId) {
+
+    const providerCustomerId =
+      typeof data?.customerId === 'string'
+        ? data.customerId
+        : typeof data?.customer_id === 'string'
+          ? data.customer_id
+          : undefined;
+    const providerSubscriptionId =
+      typeof data?.subscriptionId === 'string'
+        ? data.subscriptionId
+        : typeof data?.subscription_id === 'string'
+          ? data.subscription_id
+          : rawType.startsWith('subscription.') && typeof data?.id === 'string'
+            ? data.id
+            : undefined;
+
+    if (!orgId && !providerSubscriptionId && !providerCustomerId) {
       throw new BillingConfigurationError(
         'MISSING_TENANT_METADATA',
-        'Webhook payload missing custom_data.orgId.',
+        'Webhook payload missing custom_data.orgId and subscription/customer references.',
         400
       );
     }
 
-    if (rawType === EventName.SubscriptionUpdated) {
+    let remoteStatus: VerifiedBillingWebhookEvent['remoteStatus'];
+    if (rawType.startsWith('subscription.')) {
       const subData = data as Partial<SubscriptionNotification>;
-      if (subData.status === 'past_due') canonicalType = 'subscription.past_due';
-      else if (subData.status === 'canceled') canonicalType = 'subscription.canceled';
-      else if (subData.status === 'trialing' || subData.status === 'active') {
-        canonicalType = 'subscription.updated';
+      if (
+        subData.status === 'trialing' ||
+        subData.status === 'active' ||
+        subData.status === 'past_due' ||
+        subData.status === 'canceled' ||
+        subData.status === 'paused'
+      ) {
+        remoteStatus = subData.status;
+      }
+      if (rawType === EventName.SubscriptionUpdated) {
+        if (subData.status === 'past_due') canonicalType = 'subscription.past_due';
+        else if (subData.status === 'canceled') canonicalType = 'subscription.canceled';
+        else if (subData.status === 'trialing' || subData.status === 'active') {
+          canonicalType = 'subscription.updated';
+        }
       }
     }
 
@@ -1194,20 +1371,8 @@ export class PaddleProviderAdapter implements PaymentProviderAdapter {
       orgId,
       planId,
       cadence,
-      providerCustomerId:
-        typeof data?.customerId === 'string'
-          ? data.customerId
-          : typeof data?.customer_id === 'string'
-            ? data.customer_id
-            : undefined,
-      providerSubscriptionId:
-        typeof data?.subscriptionId === 'string'
-          ? data.subscriptionId
-          : typeof data?.subscription_id === 'string'
-            ? data.subscription_id
-            : rawType.startsWith('subscription.') && typeof data?.id === 'string'
-              ? data.id
-              : undefined,
+      providerCustomerId,
+      providerSubscriptionId,
       providerInvoiceId:
         rawType.startsWith('transaction.') && typeof data?.id === 'string'
           ? data.id
@@ -1231,6 +1396,7 @@ export class PaddleProviderAdapter implements PaymentProviderAdapter {
           ? parseEpochMs(currentPeriod.endsAt ?? currentPeriod.ends_at, effectiveNowMs)
           : undefined,
       cancelAtPeriodEnd: scheduledAction === 'cancel',
+      remoteStatus,
       checkoutSessionId:
         typeof custom.checkoutSessionId === 'string' ? custom.checkoutSessionId : undefined,
       hostedInvoiceUrl: null,

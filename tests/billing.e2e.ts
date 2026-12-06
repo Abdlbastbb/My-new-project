@@ -858,6 +858,166 @@ async function run() {
     await prodSrv.stop();
   }
 
+  // 12. Paddle Sandbox mode gates, secret redaction, and webhook provider-ref fallback
+  console.log('[Billing E2E] Starting isolated SANDBOX server (BILLING_PROVIDER=paddle, missing client token)...');
+  const sandboxWebhookSecret = 'pdl_ntfset_sandbox_e2e_secret_98765';
+  const sandboxApiKey = 'pdl_sdbx_apikey_e2e_secret_must_never_leak';
+  const sandboxSrv = await startIsolatedServer({
+    NODE_ENV: 'test',
+    BILLING_PROVIDER: 'paddle',
+    PADDLE_ENV: 'sandbox',
+    PADDLE_API_KEY: sandboxApiKey,
+    PADDLE_WEBHOOK_SECRET: sandboxWebhookSecret,
+    // Intentionally omit PADDLE_CLIENT_TOKEN to confirm purchasingEnabled & overlay gate fail closed
+    PADDLE_PRICE_STARTER_MONTHLY: starterPriceId,
+    PADDLE_PRICE_PRO_MONTHLY: proMonthlyPriceId,
+    PADDLE_PRICE_PRO_ANNUAL: proAnnualPriceId,
+    PADDLE_PRICE_COMPANY_ANNUAL: companyAnnualPriceId,
+    PADDLE_COMPANY_TRIAL_APPROVED: 'true',
+    PADDLE_COMPANY_TRIAL_DAYS: '7',
+  });
+
+  try {
+    await syncSeedOrg(sandboxSrv.baseUrl);
+
+    const catRes = await fetch(`${sandboxSrv.baseUrl}/api/v1/billing/catalog`);
+    assert.equal(catRes.status, 200);
+    const rawCatText = await catRes.text();
+    assert.equal(rawCatText.includes(sandboxApiKey), false, 'PADDLE_API_KEY must never appear in catalog response');
+    assert.equal(rawCatText.includes(sandboxWebhookSecret), false, 'PADDLE_WEBHOOK_SECRET must never appear in catalog response');
+    const sandboxCat = JSON.parse(rawCatText) as {
+      capabilities: {
+        activeProvider: string;
+        environment: string;
+        clientTokenConfigured: boolean;
+        supportsInlineOverlayCheckout: boolean;
+        commercial: { purchasingEnabled: boolean; purchasingBlockedReason: string | null };
+      };
+    };
+    assert.equal(sandboxCat.capabilities.activeProvider, 'paddle');
+    assert.equal(sandboxCat.capabilities.environment, 'sandbox');
+    assert.equal(sandboxCat.capabilities.clientTokenConfigured, false);
+    assert.equal(sandboxCat.capabilities.supportsInlineOverlayCheckout, false);
+    assert.equal(sandboxCat.capabilities.commercial.purchasingEnabled, false);
+    assert.ok(
+      sandboxCat.capabilities.commercial.purchasingBlockedReason?.includes('PADDLE_CLIENT_TOKEN'),
+      'Sandbox catalog must report missing PADDLE_CLIENT_TOKEN'
+    );
+
+    const checkoutBlockedRes = await fetch(`${sandboxSrv.baseUrl}/api/v1/billing/checkout`, {
+      method: 'POST',
+      headers: ADMIN_HEADERS,
+      body: JSON.stringify({ orgId: DEMO_ORG_ID, planId: 'STARTER', cadence: 'monthly' }),
+    });
+    assert.equal(checkoutBlockedRes.status, 503);
+
+    const signSandboxPaddle = (rawBody: string, tsSec = Math.floor(Date.now() / 1000)) => {
+      const h1 = crypto
+        .createHmac('sha256', sandboxWebhookSecret)
+        .update(`${tsSec}:${rawBody}`, 'utf8')
+        .digest('hex');
+      return `ts=${tsSec};h1=${h1}`;
+    };
+
+    // Expired webhook timestamp (> 300s) rejected 401
+    const trialStartMs = Date.now();
+    const trialingBody = JSON.stringify({
+      event_id: 'evt_sdbx_trial_001',
+      event_type: 'subscription.trialing',
+      occurred_at: new Date(trialStartMs).toISOString(),
+      data: {
+        id: 'sub_sdbx_001',
+        customer_id: 'ctm_sdbx_001',
+        status: 'trialing',
+        currency_code: 'USD',
+        items: [{ price: { id: companyAnnualPriceId }, quantity: 1 }],
+        current_billing_period: {
+          starts_at: new Date(trialStartMs).toISOString(),
+          ends_at: new Date(trialStartMs + 7 * 86_400_000).toISOString(),
+        },
+        custom_data: { orgId: DEMO_ORG_ID },
+      },
+    });
+    const expiredSigRes = await fetch(`${sandboxSrv.baseUrl}/api/v1/billing/webhooks/paddle`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Paddle-Signature': signSandboxPaddle(trialingBody, Math.floor(trialStartMs / 1000) - 400),
+      },
+      body: trialingBody,
+    });
+    assert.equal(expiredSigRes.status, 401);
+
+    // Valid subscription.trialing webhook binds sub_sdbx_001 -> DEMO_ORG_ID
+    const trialingOkRes = await fetch(`${sandboxSrv.baseUrl}/api/v1/billing/webhooks/paddle`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Paddle-Signature': signSandboxPaddle(trialingBody),
+      },
+      body: trialingBody,
+    });
+    assert.equal(trialingOkRes.status, 200);
+    const trialingOkJson = (await trialingOkRes.json()) as { status: string; planId: string };
+    assert.equal(trialingOkJson.status, 'trialing');
+    assert.equal(trialingOkJson.planId, 'COMPANY');
+
+    // Subsequent subscription.updated WITHOUT custom_data.orgId resolves via sub_sdbx_001 -> active
+    const subUpdatedNoOrgBody = JSON.stringify({
+      event_id: 'evt_sdbx_upd_no_org_002',
+      event_type: 'subscription.updated',
+      occurred_at: new Date(trialStartMs + 3000).toISOString(),
+      data: {
+        id: 'sub_sdbx_001',
+        customer_id: 'ctm_sdbx_001',
+        status: 'active',
+        currency_code: 'USD',
+        items: [{ price: { id: companyAnnualPriceId }, quantity: 1 }],
+        current_billing_period: {
+          starts_at: new Date(trialStartMs + 3000).toISOString(),
+          ends_at: new Date(trialStartMs + 365 * 86_400_000).toISOString(),
+        },
+      },
+    });
+    const updNoOrgRes = await fetch(`${sandboxSrv.baseUrl}/api/v1/billing/webhooks/paddle`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Paddle-Signature': signSandboxPaddle(subUpdatedNoOrgBody),
+      },
+      body: subUpdatedNoOrgBody,
+    });
+    assert.equal(updNoOrgRes.status, 200);
+    const updNoOrgJson = (await updNoOrgRes.json()) as { status: string; planId: string };
+    assert.equal(updNoOrgJson.status, 'active');
+    assert.equal(updNoOrgJson.planId, 'COMPANY');
+
+    // Webhook referencing unknown subscription/customer without orgId fails closed 400
+    const unknownSubBody = JSON.stringify({
+      event_id: 'evt_sdbx_unknown_003',
+      event_type: 'subscription.updated',
+      occurred_at: new Date(trialStartMs + 5000).toISOString(),
+      data: {
+        id: 'sub_unknown_999',
+        customer_id: 'ctm_unknown_999',
+        status: 'active',
+      },
+    });
+    const unknownRes = await fetch(`${sandboxSrv.baseUrl}/api/v1/billing/webhooks/paddle`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Paddle-Signature': signSandboxPaddle(unknownSubBody),
+      },
+      body: unknownSubBody,
+    });
+    assert.equal(unknownRes.status, 400);
+
+    console.log('  [PASS] 12. Sandbox client-token gate, secret redaction, replay expiry, and webhook tenant fallback verified');
+  } finally {
+    await sandboxSrv.stop();
+  }
+
   console.log('\nALL COMMERCIAL PADDLE BILLING & SECURITY E2E SCENARIOS PASSED.');
 }
 

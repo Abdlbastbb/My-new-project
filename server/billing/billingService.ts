@@ -76,12 +76,24 @@ export class BillingService {
   private readonly processedWebhookEvents = new Map<string, number>();
   private readonly trialClaims = new Map<string, { orgId: string; claimedAtMs: number }>();
 
+  constructor(
+    private readonly paddleAdapterFactory: () => PaddleProviderAdapter = () =>
+      new PaddleProviderAdapter()
+  ) {}
+
   getConfig() {
     return getBillingConfigFromEnv();
   }
 
   getCapabilities(): ProviderCapabilitySnapshot {
     const cfg = this.getConfig();
+    if (cfg.providerId === 'paddle') {
+      return this.paddleAdapterFactory().getCapabilities({
+        trialDays: cfg.trialDays,
+        annualDiscountPct: cfg.annualDiscountPct,
+        defaultTrialMode: cfg.defaultTrialMode,
+      });
+    }
     const adapter = getProviderAdapter(cfg.providerId);
     return adapter.getCapabilities({
       trialDays: cfg.trialDays,
@@ -110,7 +122,7 @@ export class BillingService {
   }
 
   async verifyPaddleCatalog() {
-    const adapter = new PaddleProviderAdapter();
+    const adapter = this.paddleAdapterFactory();
     const priceMappings = await adapter.verifyCatalogPrices();
     return {
       priceMappings,
@@ -132,7 +144,7 @@ export class BillingService {
     }
     const cfg = this.getConfig();
     if (cfg.providerId === 'paddle') {
-      const paddle = new PaddleProviderAdapter();
+      const paddle = this.paddleAdapterFactory();
       return paddle.previewPricing(params);
     }
     const pricing = computePlanPricing(params.planId, params.cadence);
@@ -171,7 +183,7 @@ export class BillingService {
       return { url: invoice.hostedInvoiceUrl, invoiceId: invoice.id };
     }
     if (invoice.provider === 'paddle' && invoice.providerInvoiceId.startsWith('txn_')) {
-      const paddle = new PaddleProviderAdapter();
+      const paddle = this.paddleAdapterFactory();
       const url = await paddle.getInvoicePdfUrl(invoice.providerInvoiceId);
       invoice.hostedInvoiceUrl = url;
       return { url, invoiceId: invoice.id };
@@ -580,7 +592,28 @@ export class BillingService {
       }
     }
 
-    const adapter = getProviderAdapter(cfg.providerId);
+    const adapter =
+      cfg.providerId === 'paddle' ? this.paddleAdapterFactory() : getProviderAdapter(cfg.providerId);
+
+    if (adapter.id === 'paddle') {
+      const existingPending = Array.from(params.org.billing.checkoutSessions.values())
+        .filter(
+          (s) =>
+            s.status === 'pending' &&
+            s.provider === 'paddle' &&
+            s.targetPlanId === params.planId &&
+            s.cadence === params.cadence &&
+            s.startWithTrial === params.startWithTrial &&
+            s.expiresAtMs > nowMs &&
+            nowMs - s.createdAtMs < 15_000 &&
+            Boolean(s.paddleTransactionId?.startsWith('txn_'))
+        )
+        .sort((a, b) => b.createdAtMs - a.createdAtMs)[0];
+      if (existingPending) {
+        return existingPending;
+      }
+    }
+
     const sessionId = `chk_${crypto.randomBytes(7).toString('hex')}`;
     const cleanOrigin = params.originUrl.replace(/\/+$/, '');
     const successUrl = `${cleanOrigin}/?nav=billing&checkout=success&session=${encodeURIComponent(sessionId)}`;
@@ -646,7 +679,8 @@ export class BillingService {
   }): Promise<{ portalUrl: string; isSandboxPortal: boolean; provider: string }> {
     const sub = params.org.billing.subscription;
     const providerId = sub.provider ?? this.getConfig().providerId;
-    const adapter = getProviderAdapter(providerId);
+    const adapter =
+      providerId === 'paddle' ? this.paddleAdapterFactory() : getProviderAdapter(providerId);
     const cleanOrigin = params.originUrl.replace(/\/+$/, '');
     const res = await adapter.createPortalSession({
       orgId: params.org.organization.id,
@@ -712,12 +746,13 @@ export class BillingService {
         ? 'period_end'
         : 'immediate';
 
+    let remoteSync: Awaited<ReturnType<PaddleProviderAdapter['updateRemoteSubscriptionPlan']>> = null;
     if (
       sub.provider === 'paddle' &&
       sub.providerSubscriptionId &&
       sub.providerSubscriptionId.startsWith('sub_')
     ) {
-      await new PaddleProviderAdapter().updateRemoteSubscriptionPlan({
+      remoteSync = await this.paddleAdapterFactory().updateRemoteSubscriptionPlan({
         providerSubscriptionId: sub.providerSubscriptionId,
         planId: params.targetPlanId,
         cadence: nextCadence,
@@ -730,6 +765,10 @@ export class BillingService {
     if (effectiveMode === 'period_end') {
       sub.pendingPlanId = params.targetPlanId;
       sub.cadence = nextCadence;
+      if (remoteSync) {
+        if (remoteSync.currentPeriodStartMs) sub.currentPeriodStartMs = remoteSync.currentPeriodStartMs;
+        if (remoteSync.currentPeriodEndMs) sub.currentPeriodEndMs = remoteSync.currentPeriodEndMs;
+      }
       sub.updatedAtMs = nowMs;
       params.org.billing.events.unshift({
         id: `bevt_${crypto.randomBytes(6).toString('hex')}`,
@@ -790,12 +829,24 @@ export class BillingService {
       }
     }
 
-    sub.planId = params.targetPlanId;
+    const authoritativePlan = remoteSync?.planId ?? params.targetPlanId;
+    const authoritativeCadence = remoteSync?.cadence ?? nextCadence;
+    const authoritativeSpec = getBillingPlanSpec(authoritativePlan);
+    if (remoteSync) {
+      if (remoteSync.status === 'active' || remoteSync.status === 'trialing' || remoteSync.status === 'past_due' || remoteSync.status === 'canceled') {
+        sub.status = remoteSync.status;
+      }
+      if (remoteSync.currentPeriodStartMs) sub.currentPeriodStartMs = remoteSync.currentPeriodStartMs;
+      if (remoteSync.currentPeriodEndMs) sub.currentPeriodEndMs = remoteSync.currentPeriodEndMs;
+      sub.cancelAtPeriodEnd = remoteSync.cancelAtPeriodEnd;
+    }
+
+    sub.planId = authoritativePlan;
     sub.pendingPlanId = null;
-    sub.cadence = nextCadence;
+    sub.cadence = authoritativeCadence;
     sub.updatedAtMs = nowMs;
-    params.org.organization.plan = params.targetPlanId;
-    params.org.organization.retentionDays = targetSpec.auditRetentionDays;
+    params.org.organization.plan = authoritativePlan;
+    params.org.organization.retentionDays = authoritativeSpec.auditRetentionDays;
     params.org.organization.updatedAtMs = nowMs;
 
     params.org.billing.events.unshift({
@@ -804,11 +855,11 @@ export class BillingService {
       provider: sub.provider ?? cfg.providerId,
       providerEventId: `local_plan_chg_${nowMs}`,
       eventType: upgrade ? 'subscription.upgraded' : 'subscription.downgraded',
-      summary: `${upgrade ? 'Upgraded' : 'Changed'} subscription from ${prevPlan} to ${params.targetPlanId} (${nextCadence}).`,
+      summary: `${upgrade ? 'Upgraded' : 'Changed'} subscription from ${prevPlan} to ${authoritativePlan} (${authoritativeCadence}).`,
       statusBefore: prevStatus,
       statusAfter: sub.status,
       planBefore: prevPlan,
-      planAfter: params.targetPlanId,
+      planAfter: authoritativePlan,
       eventTimestampMs: nowMs,
       receivedAtMs: nowMs,
     });
@@ -819,7 +870,7 @@ export class BillingService {
       action: upgrade ? 'BILLING_PLAN_UPGRADED' : 'BILLING_PLAN_DOWNGRADED',
       targetId: params.org.organization.id,
       severity: 'MEDIUM',
-      summary: `${upgrade ? 'Upgraded' : 'Downgraded'} workspace subscription from ${prevPlan} to ${params.targetPlanId} (${nextCadence}).`,
+      summary: `${upgrade ? 'Upgraded' : 'Downgraded'} workspace subscription from ${prevPlan} to ${authoritativePlan} (${authoritativeCadence}).`,
     });
 
     return {
@@ -851,18 +902,33 @@ export class BillingService {
     }
 
     const prevStatus = sub.status;
+    let remoteCancelSync: Awaited<ReturnType<PaddleProviderAdapter['cancelRemoteSubscription']>> =
+      null;
     if (
       sub.provider === 'paddle' &&
       sub.providerSubscriptionId &&
       sub.providerSubscriptionId.startsWith('sub_')
     ) {
-      await new PaddleProviderAdapter().cancelRemoteSubscription({
+      remoteCancelSync = await this.paddleAdapterFactory().cancelRemoteSubscription({
         providerSubscriptionId: sub.providerSubscriptionId,
         immediate: Boolean(params.immediate || sub.status === 'trialing' || sub.status === 'past_due'),
       });
     }
 
-    if (params.immediate || sub.status === 'trialing' || sub.status === 'past_due') {
+    if (remoteCancelSync) {
+      if (remoteCancelSync.status === 'canceled') {
+        sub.status = 'canceled';
+        sub.cancelAtPeriodEnd = false;
+        sub.canceledAtMs = remoteCancelSync.canceledAtMs ?? nowMs;
+        sub.pendingPlanId = null;
+      } else {
+        sub.cancelAtPeriodEnd = remoteCancelSync.cancelAtPeriodEnd;
+        sub.canceledAtMs = remoteCancelSync.canceledAtMs ?? nowMs;
+        if (remoteCancelSync.currentPeriodEndMs) {
+          sub.currentPeriodEndMs = remoteCancelSync.currentPeriodEndMs;
+        }
+      }
+    } else if (params.immediate || sub.status === 'trialing' || sub.status === 'past_due') {
       sub.status = 'canceled';
       sub.cancelAtPeriodEnd = false;
       sub.canceledAtMs = nowMs;
@@ -909,6 +975,11 @@ export class BillingService {
     rawBody: string;
     headers: IncomingHttpHeaders;
     resolveOrg: (orgId: string) => BillingHostOrgContext | undefined;
+    resolveOrgByProviderRefs?: (refs: {
+      provider: PaymentProviderId;
+      providerSubscriptionId?: string;
+      providerCustomerId?: string;
+    }) => { org?: BillingHostOrgContext; ambiguous?: boolean } | undefined;
     appendOrgAudit: (
       org: BillingHostOrgContext,
       entry: {
@@ -942,16 +1013,39 @@ export class BillingService {
       );
     }
 
-    const adapter = getProviderAdapter(cleanProvider);
+    const adapter =
+      cleanProvider === 'paddle'
+        ? this.paddleAdapterFactory()
+        : getProviderAdapter(cleanProvider);
     const verified = await adapter.verifyWebhook(params.rawBody, params.headers, nowMs);
 
     const dedupeKey = `${verified.provider}:${verified.providerEventId}`;
-    const org = params.resolveOrg(verified.orgId);
+    let org: BillingHostOrgContext | undefined;
+    if (verified.orgId) {
+      org = params.resolveOrg(verified.orgId);
+    } else if (params.resolveOrgByProviderRefs) {
+      const refMatch = params.resolveOrgByProviderRefs({
+        provider: verified.provider,
+        providerSubscriptionId: verified.providerSubscriptionId,
+        providerCustomerId: verified.providerCustomerId,
+      });
+      if (refMatch?.ambiguous) {
+        throw new BillingConfigurationError(
+          'AMBIGUOUS_TENANT_MAPPING',
+          'Webhook matched multiple organizations by provider subscription or customer ID.',
+          409
+        );
+      }
+      org = refMatch?.org;
+    }
+
     if (!org) {
       throw new BillingConfigurationError(
-        'ORG_NOT_FOUND',
-        `Target organization "${verified.orgId}" not found for webhook.`,
-        404
+        verified.orgId ? 'ORG_NOT_FOUND' : 'MISSING_TENANT_METADATA',
+        verified.orgId
+          ? `Target organization "${verified.orgId}" not found for webhook.`
+          : 'Webhook payload did not match an organization via custom_data.orgId or stored provider references.',
+        verified.orgId ? 404 : 400
       );
     }
 
@@ -1009,12 +1103,13 @@ export class BillingService {
     sub.lastWebhookEventAtMs = verified.eventTimestampMs;
     sub.updatedAtMs = nowMs;
 
+    let matchedCheckoutSession: BillingCheckoutSessionRecord | undefined;
     if (verified.checkoutSessionId) {
-      const sess = org.billing.checkoutSessions.get(verified.checkoutSessionId);
-      if (sess) {
-        sess.status =
+      matchedCheckoutSession = org.billing.checkoutSessions.get(verified.checkoutSessionId);
+      if (matchedCheckoutSession) {
+        matchedCheckoutSession.status =
           verified.canonicalType === 'invoice.payment_failed' ? 'failed' : 'completed';
-        sess.completedAtMs = nowMs;
+        matchedCheckoutSession.completedAtMs = nowMs;
       }
     }
 
@@ -1038,6 +1133,12 @@ export class BillingService {
           sub.trialEndsAtMs = verified.trialEndsAtMs!;
           sub.currentPeriodStartMs = verified.eventTimestampMs;
           sub.currentPeriodEndMs = verified.trialEndsAtMs!;
+          this.recordTrialClaim(
+            org.organization.id,
+            matchedCheckoutSession?.initiatedByUid ?? '',
+            matchedCheckoutSession?.initiatedByEmail ?? '',
+            nowMs
+          );
         } else {
           sub.status = 'active';
           sub.currentPeriodStartMs = verified.currentPeriodStartMs ?? verified.eventTimestampMs;
@@ -1162,6 +1263,17 @@ export class BillingService {
       case 'subscription.updated': {
         sub.planId = targetPlan;
         sub.cadence = targetCadence;
+        if (sub.pendingPlanId && sub.pendingPlanId === targetPlan) {
+          sub.pendingPlanId = null;
+        }
+        if (verified.remoteStatus === 'active') {
+          sub.status = 'active';
+          sub.pastDueSinceMs = null;
+          sub.trialEndsAtMs = null;
+        } else if (verified.remoteStatus === 'trialing') {
+          sub.status = 'trialing';
+          if (verified.trialEndsAtMs) sub.trialEndsAtMs = verified.trialEndsAtMs;
+        }
         if (verified.cancelAtPeriodEnd !== undefined) {
           sub.cancelAtPeriodEnd = verified.cancelAtPeriodEnd;
         }
@@ -1171,7 +1283,7 @@ export class BillingService {
         org.organization.plan = targetPlan;
         org.organization.retentionDays = spec.auditRetentionDays;
         org.organization.updatedAtMs = nowMs;
-        summary = `Updated subscription to ${spec.name} (${targetCadence}).`;
+        summary = `Updated subscription to ${spec.name} (${targetCadence}, status=${sub.status}).`;
         break;
       }
 

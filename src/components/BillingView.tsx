@@ -22,6 +22,7 @@ import {
   isPlanUpgrade,
   normalizeCurrencyCode,
   normalizePaymentMethodLabel,
+  resolveClientCheckoutStrategy,
   resolvePlanCadence,
   type BillingCadence,
   type BillingCheckoutSessionRecord,
@@ -32,7 +33,7 @@ import {
   type SubscriptionStatus,
 } from '../lib/billingDomain';
 import type { NavSectionId } from '../lib/navigation';
-import { openPaddleOverlayCheckout } from '../lib/paddleClient';
+import { getPaddleClient, openPaddleOverlayCheckout } from '../lib/paddleClient';
 import type { SaasPlanId } from '../lib/sentinelEngine';
 import { useSentinel } from '../lib/sentinelStore';
 import { formatRelativeTime } from './StatusText';
@@ -181,6 +182,7 @@ export function BillingView({
 
   const [sandboxSession, setSandboxSession] = useState<BillingCheckoutSessionRecord | null>(null);
   const sandboxPanelRef = useRef<HTMLDivElement | null>(null);
+  const checkoutInFlightRef = useRef(false);
 
   const [portalSessionLink, setPortalSessionLink] = useState<{
     portalUrl: string;
@@ -224,7 +226,13 @@ export function BillingView({
       mutatedUrl = true;
     }
 
-    if (sandboxParam && billingStatus?.pendingCheckout?.id === sandboxParam) {
+    if (
+      sandboxParam &&
+      billingStatus?.capabilities?.isMockProvider &&
+      billingStatus?.pendingCheckout?.provider === 'mock' &&
+      billingStatus?.pendingCheckout?.isSandboxCheckout &&
+      billingStatus?.pendingCheckout?.id === sandboxParam
+    ) {
       setSandboxSession(billingStatus.pendingCheckout);
       params.delete('sandboxCheckout');
       mutatedUrl = true;
@@ -235,7 +243,7 @@ export function BillingView({
       const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}`;
       window.history.replaceState({}, '', nextUrl);
     }
-  }, [billingStatus?.pendingCheckout, cancelCheckoutSession, refreshBilling]);
+  }, [billingStatus?.capabilities?.isMockProvider, billingStatus?.pendingCheckout, cancelCheckoutSession, refreshBilling]);
 
   const capabilities = billingStatus?.capabilities ?? billingCatalog?.capabilities;
   const sub = billingStatus?.subscription;
@@ -253,6 +261,27 @@ export function BillingView({
       setCadence(sub.cadence);
     }
   }, [sub?.cadence]);
+
+  useEffect(() => {
+    if (
+      capabilities?.activeProvider !== 'paddle' ||
+      !capabilities.supportsInlineOverlayCheckout ||
+      !capabilities.paddleClientToken
+    ) {
+      return;
+    }
+    getPaddleClient({
+      token: capabilities.paddleClientToken,
+      environment: capabilities.environment,
+    }).catch(() => {
+      // Errors are surfaced cleanly if checkout launch fails.
+    });
+  }, [
+    capabilities?.activeProvider,
+    capabilities?.supportsInlineOverlayCheckout,
+    capabilities?.paddleClientToken,
+    capabilities?.environment,
+  ]);
 
   // Fetch localized price previews for displayed commercial plans
   useEffect(() => {
@@ -391,14 +420,25 @@ export function BillingView({
   };
 
   const handleProceedCheckout = async () => {
-    if (!checkoutDraft) return;
+    if (!checkoutDraft || checkoutInFlightRef.current) return;
+    checkoutInFlightRef.current = true;
     setBusyAction('launch_checkout');
     setFeedback(null);
+    let createdSession: BillingCheckoutSessionRecord | null = null;
+    let sessionOpened = false;
     try {
       const session = await createBillingCheckout(checkoutDraft);
+      createdSession = session;
       setCheckoutDraft(null);
 
-      if (session.isSandboxCheckout) {
+      const strategy = resolveClientCheckoutStrategy({
+        session,
+        capabilities,
+        currentOrigin: window.location.origin,
+      });
+
+      if (strategy.mode === 'mock_simulator') {
+        sessionOpened = true;
         setSandboxSession(session);
         setFeedback({
           tone: 'info',
@@ -410,19 +450,22 @@ export function BillingView({
         return;
       }
 
-      if (
-        capabilities?.supportsInlineOverlayCheckout &&
-        session.paddleTransactionId &&
-        capabilities.paddleClientToken
-      ) {
+      if (strategy.mode === 'paddle_overlay') {
+        const clientToken = capabilities?.paddleClientToken?.trim() ?? '';
+        if (!clientToken) {
+          throw new Error('Paddle Checkout client token is not configured on the server.');
+        }
+        let overlayCompleted = false;
+        let overlayFailed = false;
         const opened = await openPaddleOverlayCheckout({
-          token: capabilities.paddleClientToken,
-          environment: capabilities.environment,
-          transactionId: session.paddleTransactionId,
+          token: clientToken,
+          environment: strategy.environment,
+          transactionId: strategy.transactionId,
           customerEmail,
-          successUrl: `${window.location.origin}/?view=billing&checkout=success&session=${encodeURIComponent(session.id)}`,
+          successUrl: `${window.location.origin}/?nav=billing&checkout=success&session=${encodeURIComponent(session.id)}`,
           onEvent: (event) => {
             if (event.name === 'checkout.completed') {
+              overlayCompleted = true;
               setFeedback({
                 tone: 'info',
                 message:
@@ -431,34 +474,63 @@ export function BillingView({
               refreshBilling().catch(() => {});
               setTimeout(() => refreshBilling().catch(() => {}), 2500);
               setTimeout(() => refreshBilling().catch(() => {}), 5500);
-            } else if (event.name === 'checkout.closed') {
+            } else if (event.name === 'checkout.payment.failed') {
+              overlayFailed = true;
+              setFeedback({
+                tone: 'error',
+                message:
+                  event.detail ||
+                  'Payment authorization failed in Paddle Checkout. Please verify your card or payment method.',
+              });
               refreshBilling().catch(() => {});
             } else if (event.name === 'checkout.error') {
+              overlayFailed = true;
               setFeedback({
                 tone: 'error',
                 message:
                   event.detail ||
                   'Paddle Checkout reported an error while processing payment details.',
               });
+            } else if (event.name === 'checkout.closed') {
+              if (!overlayCompleted) {
+                cancelCheckoutSession(session.id).catch(() => {});
+                if (!overlayFailed) {
+                  setFeedback({
+                    tone: 'info',
+                    message:
+                      'Paddle Checkout was closed before payment completion. No charge was captured and workspace entitlements are unchanged.',
+                  });
+                }
+              } else {
+                refreshBilling().catch(() => {});
+              }
             }
           },
         });
         if (opened) {
+          sessionOpened = true;
           return;
         }
+        throw new Error('Paddle.js could not open the checkout overlay.');
       }
 
-      if (session.checkoutUrl) {
-        window.location.assign(session.checkoutUrl);
-      } else {
-        throw new Error('Paddle did not return a checkout URL or transaction ID.');
+      if (strategy.mode === 'hosted_redirect') {
+        sessionOpened = true;
+        window.location.assign(strategy.url);
+        return;
       }
+
+      throw new Error(strategy.reason);
     } catch (err) {
+      if (createdSession && !sessionOpened) {
+        await cancelCheckoutSession(createdSession.id).catch(() => {});
+      }
       setFeedback({
         tone: 'error',
         message: err instanceof Error ? err.message : 'Unable to initiate Paddle Checkout.',
       });
     } finally {
+      checkoutInFlightRef.current = false;
       setBusyAction(null);
     }
   };
@@ -799,7 +871,10 @@ export function BillingView({
       )}
 
       {/* Non-Prod Sandbox Simulator Panel when explicitly using BILLING_PROVIDER=mock */}
-      {(sandboxSession || billingStatus?.pendingCheckout?.isSandboxCheckout) && (
+      {capabilities?.isMockProvider &&
+        (sandboxSession?.provider === 'mock' ||
+          (billingStatus?.pendingCheckout?.provider === 'mock' &&
+            billingStatus?.pendingCheckout?.isSandboxCheckout)) && (
         <div
           ref={sandboxPanelRef}
           className="rounded-lg border border-[var(--snt-border-strong)] bg-[var(--snt-bg-inset)] p-5 space-y-4"
@@ -819,7 +894,12 @@ export function BillingView({
           </div>
 
           {(() => {
-            const activeSess = sandboxSession ?? billingStatus?.pendingCheckout;
+            const activeSess =
+              sandboxSession?.provider === 'mock'
+                ? sandboxSession
+                : billingStatus?.pendingCheckout?.provider === 'mock'
+                  ? billingStatus.pendingCheckout
+                  : null;
             if (!activeSess) return null;
             const targetSpec = getBillingPlanSpec(activeSess.targetPlanId);
             return (
@@ -1526,6 +1606,10 @@ export function BillingView({
                           {entry.verifiedWithPaddle ? (
                             <span className="text-[var(--snt-ok-text)]">
                               Verified {entry.paddleUnitAmountCents !== null ? formatUsdCents(entry.paddleUnitAmountCents, entry.paddleCurrency || 'USD') : ''}
+                            </span>
+                          ) : entry.verificationError ? (
+                            <span className="text-[var(--snt-crit-text)]" title={entry.verificationError}>
+                              Verification Failed ({entry.verificationError})
                             </span>
                           ) : entry.configured ? (
                             <span className="text-[var(--snt-text-secondary)]">Configured (unverified)</span>

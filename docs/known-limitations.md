@@ -18,9 +18,10 @@ This document states the exact security boundaries of the current SENTINEL imple
    - Audit logs are SHA-256 hash-chained (`canonicalVersion: 2`) and server HMAC-signed (`entryMac`), providing cryptographic tamper detection via `/api/v1/audit/verify`.
    - Default local file and Firestore storage are NOT write-once-read-many (WORM) hardware/object-lock buckets; regulatory WORM deployments must export signed logs to S3 Object Lock (Compliance Mode) or an append-only SIEM.
 
-5. **Billing Provider Credentials & Hosted Checkout Boundary**:
+5. **Billing Provider Credentials, Sandbox/Live Separation & Single-Node Billing Storage**:
    - `server/billing/providers.ts` implements `PaddleProviderAdapter` (`@paddle/paddle-node-sdk`) with raw-body `Paddle-Signature` HMAC-SHA256 webhook verification, idempotent invoice/subscription projection, localized `PricingPreview`, and `MockSandboxProviderAdapter` (strictly disabled with `403 MOCK_DISABLED_IN_PRODUCTION` when `NODE_ENV=production`).
-   - Hosted live checkout requires configuring live Paddle credentials (`PADDLE_API_KEY`, `PADDLE_CLIENT_TOKEN`, `PADDLE_WEBHOOK_SECRET`, mapped `PADDLE_PRICE_*` IDs, `PADDLE_PRICES_CONFIRMED=true`, and `PADDLE_LIVE_APPROVED=true`); without them, checkout fails closed with `BillingConfigurationError`.
+   - Hosted Sandbox and Live checkouts enforce environment-consistent credentials (`PADDLE_API_KEY`, `PADDLE_CLIENT_TOKEN`, `PADDLE_WEBHOOK_SECRET`, mapped `PADDLE_PRICE_*` IDs; Live additionally requires `PADDLE_PRICES_CONFIRMED=true`, `PADDLE_LIVE_APPROVED=true`, and `PADDLE_CHECKOUT_ENABLED=true`). Mismatched Live keys in Sandbox or Sandbox keys in Production fail closed.
+   - Billing subscriptions, invoices, checkout sessions, `processedWebhookEvents`, and `trialClaims` are persisted atomically to the single-node snapshot file (`SENTINEL_GATEWAY_STATE_PATH` / `.sentinel-runtime/gateway-state.json`) rather than a multi-node database or Firestore; multi-instance horizontal scaling requires migrating billing/gateway state to shared persistent storage.
 
 6. **Transitive Package Advisories**:
    - Dependency tree inherits transitive `firebase-admin -> @google-cloud/firestore -> @grpc/grpc-js` packages from `package.json`; keep runtime Node TLS/gRPC packages patched through standard dependency maintenance.

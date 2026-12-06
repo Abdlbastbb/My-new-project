@@ -5919,6 +5919,33 @@ async function startServer(): Promise<void> {
             billing: found.billing,
           };
         },
+        resolveOrgByProviderRefs: ({ provider, providerSubscriptionId, providerCustomerId }) => {
+          const toCtx = (found: (typeof gatewayOrgs extends Map<string, infer V> ? V : never)) => ({
+            organization: found.organization,
+            agentCount: found.agents.length,
+            memberCount: found.members.length,
+            billing: found.billing,
+          });
+          if (providerSubscriptionId) {
+            const matches = Array.from(gatewayOrgs.values()).filter(
+              (candidate) =>
+                candidate.billing.subscription.provider === provider &&
+                candidate.billing.subscription.providerSubscriptionId === providerSubscriptionId
+            );
+            if (matches.length > 1) return { ambiguous: true };
+            if (matches.length === 1) return { org: toCtx(matches[0]) };
+          }
+          if (providerCustomerId) {
+            const matches = Array.from(gatewayOrgs.values()).filter(
+              (candidate) =>
+                candidate.billing.subscription.provider === provider &&
+                candidate.billing.subscription.providerCustomerId === providerCustomerId
+            );
+            if (matches.length > 1) return { ambiguous: true };
+            if (matches.length === 1) return { org: toCtx(matches[0]) };
+          }
+          return undefined;
+        },
         appendOrgAudit: async (orgCtx, entry) => {
           const found = gatewayOrgs.get(orgCtx.organization.id);
           if (found) {

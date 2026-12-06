@@ -22,10 +22,16 @@ export function setPaddleEventListener(listener: ((event: PaddleEventData) => vo
   activeEventListener = listener;
 }
 
+export function resetPaddleClientCache(): void {
+  cachedKey = null;
+  paddlePromise = null;
+}
+
 export async function getPaddleClient(input: {
   token: string;
   environment: Environments;
 }): Promise<Paddle | undefined> {
+  if (typeof window === 'undefined') return undefined;
   const token = input.token.trim();
   if (!token) return undefined;
   const key = `${input.environment}:${token}`;
@@ -46,11 +52,21 @@ export async function getPaddleClient(input: {
           activeEventListener(event);
         }
       },
-    }).catch((err) => {
-      cachedKey = null;
-      paddlePromise = null;
-      throw err;
-    });
+    })
+      .then((instance) => {
+        if (!instance) {
+          cachedKey = null;
+          paddlePromise = null;
+        }
+        return instance;
+      })
+      .catch((err) => {
+        cachedKey = null;
+        paddlePromise = null;
+        throw err instanceof Error
+          ? err
+          : new Error('Paddle.js failed to initialize in the browser.');
+      });
   }
   return paddlePromise;
 }
@@ -58,9 +74,18 @@ export async function getPaddleClient(input: {
 export async function openPaddleOverlayCheckout(
   options: PaddleCheckoutLaunchOptions
 ): Promise<boolean> {
+  const token = options.token.trim();
+  const transactionId = options.transactionId.trim();
+  if (!token) {
+    throw new Error('Paddle client-side token is missing.');
+  }
+  if (!transactionId.startsWith('txn_')) {
+    throw new Error('Invalid Paddle transaction ID; expected a txn_ identifier.');
+  }
+
   setPaddleEventListener(options.onEvent ?? null);
   const paddle = await getPaddleClient({
-    token: options.token,
+    token,
     environment: options.environment,
   });
   if (!paddle) {
@@ -68,7 +93,7 @@ export async function openPaddleOverlayCheckout(
   }
 
   paddle.Checkout.open({
-    transactionId: options.transactionId,
+    transactionId,
     settings: {
       displayMode: 'overlay',
       theme: 'dark',
