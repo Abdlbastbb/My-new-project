@@ -1,0 +1,122 @@
+import {
+  isValidPayPalClientId,
+  resolvePlanCadence,
+  type BillingCadence,
+} from './billingDomain';
+import type { SaasPlanId } from './sentinelEngine';
+
+export type PayPalHostedButtonKey =
+  | 'STARTER:monthly'
+  | 'PROFESSIONAL:monthly'
+  | 'PROFESSIONAL:annual'
+  | 'COMPANY:annual';
+
+export interface PayPalHostedButtonSpec {
+  key: PayPalHostedButtonKey;
+  planId: SaasPlanId;
+  cadence: BillingCadence;
+  hostedButtonId: string;
+  planLabel: string;
+  amountUsd: number;
+  priceLabel: string;
+  billingIntervalLabel: 'month' | 'year';
+}
+
+export const PAYPAL_HOSTED_BUTTON_SPECS: Record<PayPalHostedButtonKey, PayPalHostedButtonSpec> = {
+  'STARTER:monthly': {
+    key: 'STARTER:monthly',
+    planId: 'STARTER',
+    cadence: 'monthly',
+    hostedButtonId: 'G87NB5GYJ3CAL',
+    planLabel: 'Starter',
+    amountUsd: 39,
+    priceLabel: '$39/month',
+    billingIntervalLabel: 'month',
+  },
+  'PROFESSIONAL:monthly': {
+    key: 'PROFESSIONAL:monthly',
+    planId: 'PROFESSIONAL',
+    cadence: 'monthly',
+    hostedButtonId: '7UWWGNFP3TXCJ',
+    planLabel: 'Professional',
+    amountUsd: 129,
+    priceLabel: '$129/month',
+    billingIntervalLabel: 'month',
+  },
+  'PROFESSIONAL:annual': {
+    key: 'PROFESSIONAL:annual',
+    planId: 'PROFESSIONAL',
+    cadence: 'annual',
+    hostedButtonId: '9QXYNW5PKHJ5J',
+    planLabel: 'Professional Annual',
+    amountUsd: 1290,
+    priceLabel: '$1,290/year',
+    billingIntervalLabel: 'year',
+  },
+  'COMPANY:annual': {
+    key: 'COMPANY:annual',
+    planId: 'COMPANY',
+    cadence: 'annual',
+    hostedButtonId: 'K256JTJ4V9H8Y',
+    planLabel: 'Company',
+    amountUsd: 3600,
+    priceLabel: '$3,600/year',
+    billingIntervalLabel: 'year',
+  },
+};
+
+export const HOSTED_BUTTON_SERVER_VERIFICATION_NOTICE =
+  'Payment through PayPal Hosted Buttons does not automatically activate workspace subscriptions or entitlements until verified by the server.';
+
+export function getPayPalHostedButtonSpec(
+  planId: SaasPlanId,
+  cadence: BillingCadence
+): PayPalHostedButtonSpec | null {
+  const candidateKey = `${planId}:${cadence}` as PayPalHostedButtonKey;
+  return Object.prototype.hasOwnProperty.call(PAYPAL_HOSTED_BUTTON_SPECS, candidateKey)
+    ? PAYPAL_HOSTED_BUTTON_SPECS[candidateKey]
+    : null;
+}
+
+export function getPayPalHostedButtonId(
+  planId: SaasPlanId,
+  cadence: BillingCadence
+): string | null {
+  return getPayPalHostedButtonSpec(planId, cadence)?.hostedButtonId ?? null;
+}
+
+export function resolveHostedButtonForPlanCard(
+  planId: SaasPlanId,
+  requestedCadence: BillingCadence
+): PayPalHostedButtonSpec {
+  const effectiveCadence = resolvePlanCadence(planId, requestedCadence);
+  const spec = getPayPalHostedButtonSpec(planId, effectiveCadence);
+  if (!spec) {
+    throw new Error(`No PayPal Hosted Button configured for ${planId} (${effectiveCadence}).`);
+  }
+  return spec;
+}
+
+export function resolvePayPalPublicClientConfig(input: {
+  viteClientId?: string | null;
+  catalogClientId?: string | null;
+  environment?: 'sandbox' | 'production' | null;
+}): {
+  clientId: string | null;
+  environment: 'sandbox' | 'production';
+} {
+  const viteCandidate = typeof input.viteClientId === 'string' ? input.viteClientId.trim() : '';
+  const catalogCandidate =
+    typeof input.catalogClientId === 'string' ? input.catalogClientId.trim() : '';
+
+  const clientId = isValidPayPalClientId(viteCandidate)
+    ? viteCandidate
+    : isValidPayPalClientId(catalogCandidate)
+      ? catalogCandidate
+      : null;
+
+  return {
+    clientId,
+    environment: input.environment === 'sandbox' ? 'sandbox' : 'production',
+  };
+}

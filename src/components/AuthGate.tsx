@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Activity,
   ArrowRight,
@@ -12,8 +12,13 @@ import {
   Terminal,
 } from 'lucide-react';
 import { computePlanPricing, type BillingCadence } from '../lib/billingDomain';
-import { SAAS_PLANS } from '../lib/sentinelEngine';
+import {
+  resolveHostedButtonForPlanCard,
+  resolvePayPalPublicClientConfig,
+} from '../lib/paypalHostedButtons';
+import { SAAS_PLANS, type SaasPlanId } from '../lib/sentinelEngine';
 import { useSentinel } from '../lib/sentinelStore';
+import { PayPalHostedButtonPanel } from './PayPalHostedButtonPanel';
 import { SentinelBrandLockup, SentinelMark } from './SentinelBrand';
 import {
   InlineNotice,
@@ -37,6 +42,7 @@ export function AuthGate({ initialAuthMode = 'signin' }: { initialAuthMode?: Aut
     logout,
     enterDemoMode,
     billingCatalog,
+    refreshBilling,
     errorMessage,
     clearError,
   } = useSentinel();
@@ -44,6 +50,7 @@ export function AuthGate({ initialAuthMode = 'signin' }: { initialAuthMode?: Aut
   const [activeSection, setActiveSection] = useState<PublicSection>('overview');
   const [authTab, setAuthTab] = useState<AuthTab>(initialAuthMode);
   const [pricingCadence, setPricingCadence] = useState<BillingCadence>('monthly');
+  const [selectedPricingPlanId, setSelectedPricingPlanId] = useState<SaasPlanId | null>(null);
   const [workspaceName, setWorkspaceName] = useState('Northstar AI Operations');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -52,6 +59,18 @@ export function AuthGate({ initialAuthMode = 'signin' }: { initialAuthMode?: Aut
   const authPanelRef = useRef<HTMLDivElement | null>(null);
 
   const isBusy = authBusy !== null;
+
+  useEffect(() => {
+    if (activeSection === 'pricing' && !billingCatalog) {
+      void refreshBilling();
+    }
+  }, [activeSection, billingCatalog, refreshBilling]);
+
+  const payPalPublicConfig = resolvePayPalPublicClientConfig({
+    viteClientId: import.meta.env.VITE_PAYPAL_CLIENT_ID,
+    catalogClientId: billingCatalog?.capabilities?.paypalClientId,
+    environment: billingCatalog?.capabilities?.environment,
+  });
 
   const focusAuthCard = (tab: AuthTab) => {
     setActiveSection('overview');
@@ -702,7 +721,7 @@ export function AuthGate({ initialAuthMode = 'signin' }: { initialAuthMode?: Aut
                 <button
                   type="button"
                   onClick={() => setPricingCadence('monthly')}
-                  className={`px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                  className={`px-3.5 py-1.5 text-xs font-medium rounded whitespace-nowrap cursor-pointer ${
                     pricingCadence === 'monthly'
                       ? 'bg-neutral-950 text-white'
                       : 'text-neutral-700 hover:text-neutral-950'
@@ -713,7 +732,7 @@ export function AuthGate({ initialAuthMode = 'signin' }: { initialAuthMode?: Aut
                 <button
                   type="button"
                   onClick={() => setPricingCadence('annual')}
-                  className={`px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                  className={`px-3.5 py-1.5 text-xs font-medium rounded whitespace-nowrap cursor-pointer ${
                     pricingCadence === 'annual'
                       ? 'bg-neutral-950 text-white'
                       : 'text-neutral-700 hover:text-neutral-950'
@@ -733,6 +752,8 @@ export function AuthGate({ initialAuthMode = 'signin' }: { initialAuthMode?: Aut
                       ? 'annual'
                       : pricingCadence;
                 const pricing = computePlanPricing(plan.id, effectiveCadence);
+                const hostedButtonSpec = resolveHostedButtonForPlanCard(plan.id, pricingCadence);
+                const isSelected = selectedPricingPlanId === plan.id;
                 const companyTrialEnabled = Boolean(
                   plan.id === 'COMPANY' && billingCatalog?.capabilities?.companyTrialEnabled
                 );
@@ -740,10 +761,14 @@ export function AuthGate({ initialAuthMode = 'signin' }: { initialAuthMode?: Aut
                 return (
                   <div
                     key={plan.id}
-                    className={`rounded-lg p-6 flex flex-col justify-between space-y-6 bg-white ${
-                      plan.id === 'PROFESSIONAL'
-                        ? 'border-2 border-neutral-950'
-                        : 'border border-neutral-200'
+                    data-testid={`pricing-card-${plan.id}`}
+                    data-selected={isSelected ? 'true' : 'false'}
+                    className={`rounded-lg p-6 flex flex-col justify-between space-y-6 bg-white transition-shadow ${
+                      isSelected
+                        ? 'border-2 border-neutral-950 ring-2 ring-neutral-950/15'
+                        : plan.id === 'PROFESSIONAL'
+                          ? 'border-2 border-neutral-950'
+                          : 'border border-neutral-200'
                     }`}
                   >
                     <div className="space-y-4">
@@ -751,12 +776,16 @@ export function AuthGate({ initialAuthMode = 'signin' }: { initialAuthMode?: Aut
                         <span className="font-mono text-[11px] uppercase tracking-wider text-neutral-500">
                           {plan.id}
                         </span>
-                        {plan.id === 'PROFESSIONAL' && (
+                        {isSelected ? (
+                          <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-neutral-950">
+                            Selected
+                          </span>
+                        ) : plan.id === 'PROFESSIONAL' ? (
                           <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-neutral-950">
                             Most Popular
                           </span>
-                        )}
-                        {plan.id === 'COMPANY' && companyTrialEnabled && (
+                        ) : null}
+                        {!isSelected && plan.id === 'COMPANY' && companyTrialEnabled && (
                           <span className="font-mono text-[11px] font-medium text-neutral-700">
                             7-day trial available
                           </span>
@@ -807,22 +836,46 @@ export function AuthGate({ initialAuthMode = 'signin' }: { initialAuthMode?: Aut
                       </ul>
                     </div>
 
-                    <div className="space-y-2 pt-2">
+                    <div className="space-y-2.5 pt-2">
+                      <button
+                        type="button"
+                        aria-pressed={isSelected}
+                        data-testid={`select-plan-${plan.id}`}
+                        onClick={() =>
+                          setSelectedPricingPlanId((prev) => (prev === plan.id ? null : plan.id))
+                        }
+                        className={`w-full py-2.5 px-4 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer ${
+                          isSelected || plan.id === 'PROFESSIONAL'
+                            ? 'bg-neutral-950 text-white hover:bg-neutral-800 border border-neutral-950'
+                            : 'bg-white text-neutral-950 border border-neutral-300 hover:bg-neutral-50'
+                        }`}
+                      >
+                        {isSelected
+                          ? `${plan.name} Selected`
+                          : `Select ${plan.name} (${hostedButtonSpec.priceLabel})`}
+                      </button>
+
+                      {isSelected && (
+                        <PayPalHostedButtonPanel
+                          spec={hostedButtonSpec}
+                          clientId={payPalPublicConfig.clientId}
+                          environment={payPalPublicConfig.environment}
+                          variant="light"
+                          onClearSelection={() => setSelectedPricingPlanId(null)}
+                        />
+                      )}
+
                       <button
                         type="button"
                         onClick={() => focusAuthCard('signup')}
-                        className={`w-full py-2.5 px-4 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                          plan.id === 'PROFESSIONAL'
-                            ? 'bg-neutral-950 text-white hover:bg-neutral-800'
-                            : 'bg-white text-neutral-950 border border-neutral-300 hover:bg-neutral-50'
-                        }`}
+                        className="w-full py-2 px-4 rounded-md text-xs font-medium bg-white text-neutral-950 border border-neutral-300 hover:bg-neutral-50 transition-colors whitespace-nowrap cursor-pointer"
                       >
                         Create Account for {plan.name}
                       </button>
                       <button
                         type="button"
                         onClick={() => enterDemoMode(workspaceName)}
-                        className="w-full py-2 px-4 rounded-md text-xs font-medium text-neutral-600 hover:text-neutral-950 hover:bg-neutral-100 transition-colors whitespace-nowrap"
+                        className="w-full py-2 px-4 rounded-md text-xs font-medium text-neutral-600 hover:text-neutral-950 hover:bg-neutral-100 transition-colors whitespace-nowrap cursor-pointer"
                       >
                         Evaluate in Sandbox
                       </button>

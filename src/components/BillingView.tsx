@@ -34,8 +34,13 @@ import {
 } from '../lib/billingDomain';
 import type { NavSectionId } from '../lib/navigation';
 import { renderPayPalSubscriptionButtons } from '../lib/paypalClient';
+import {
+  resolveHostedButtonForPlanCard,
+  resolvePayPalPublicClientConfig,
+} from '../lib/paypalHostedButtons';
 import type { SaasPlanId } from '../lib/sentinelEngine';
 import { useSentinel } from '../lib/sentinelStore';
+import { PayPalHostedButtonPanel } from './PayPalHostedButtonPanel';
 import { formatRelativeTime } from './StatusText';
 
 import {
@@ -182,6 +187,7 @@ export function BillingView({
   const checkoutInFlightRef = useRef(false);
 
   const [pendingRevisionApprovalUrl, setPendingRevisionApprovalUrl] = useState<string | null>(null);
+  const [selectedHostedPlanId, setSelectedHostedPlanId] = useState<SaasPlanId | null>(null);
   const [cancelDrawerOpen, setCancelDrawerOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
 
@@ -190,6 +196,11 @@ export function BillingView({
   }, [section, initialTab]);
 
   const capabilities = billingStatus?.capabilities ?? billingCatalog?.capabilities;
+  const payPalPublicConfig = resolvePayPalPublicClientConfig({
+    viteClientId: import.meta.env.VITE_PAYPAL_CLIENT_ID,
+    catalogClientId: capabilities?.paypalClientId,
+    environment: capabilities?.environment,
+  });
   const sub = billingStatus?.subscription;
   const currency = normalizeCurrencyCode(billingCatalog?.currency, 'USD');
   const isAdmin = userRole === 'admin';
@@ -1012,6 +1023,8 @@ export function BillingView({
             {plans.map((plan) => {
               const planCadence = resolvePlanCadence(plan.id, cadence);
               const pricing = computePlanPricing(plan.id, planCadence);
+              const hostedButtonSpec = resolveHostedButtonForPlanCard(plan.id, planCadence);
+              const isHostedSelected = selectedHostedPlanId === plan.id;
               const localizedPreview = planPreviews[`${plan.id}:${planCadence}`];
               const isCurrentTier =
                 (status === 'active' || status === 'trialing' || status === 'past_due') &&
@@ -1206,6 +1219,30 @@ export function BillingView({
                       >
                         Switch to {planCadence === 'annual' ? 'Annual' : 'Monthly'} Billing
                       </button>
+                    )}
+
+                    <button
+                      type="button"
+                      aria-pressed={isHostedSelected}
+                      data-testid={`billing-select-hosted-${plan.id}`}
+                      onClick={() =>
+                        setSelectedHostedPlanId((prev) => (prev === plan.id ? null : plan.id))
+                      }
+                      className={`${BTN_SECONDARY} w-full`}
+                    >
+                      {isHostedSelected
+                        ? `Hide ${plan.name} PayPal Hosted Button`
+                        : `Select ${plan.name} — PayPal Hosted Button`}
+                    </button>
+
+                    {isHostedSelected && (
+                      <PayPalHostedButtonPanel
+                        spec={hostedButtonSpec}
+                        clientId={payPalPublicConfig.clientId}
+                        environment={payPalPublicConfig.environment}
+                        variant="theme"
+                        onClearSelection={() => setSelectedHostedPlanId(null)}
+                      />
                     )}
                   </div>
                 </div>
