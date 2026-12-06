@@ -14,8 +14,7 @@
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@google/genai": "^2.4.0",
-    "@paddle/paddle-js": "^1.6.6",
-    "@paddle/paddle-node-sdk": "^3.13.0",
+    "@paypal/paypal-js": "^11.3.0",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",
     "dotenv": "^17.2.3",

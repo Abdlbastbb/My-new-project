@@ -25,25 +25,27 @@ See `.env.example` for template entries (never commit secrets):
 | `SENTINEL_GATEWAY_STATE_PATH` | Persistent volume path | Atomic snapshot target for runtime executions, nonces, dedupe keys, audit chains, and DLQ (default `.sentinel-runtime/gateway-state.json`). |
 | `APP_URL` | Public HTTPS origin | Canonical service URL metadata. |
 
-## Paddle Billing Configuration (Sandbox & Production)
+## PayPal Business Subscriptions Configuration (Sandbox & Production)
 
-SENTINEL integrates official **Paddle Billing** (`@paddle/paddle-node-sdk` on the server + `@paddle/paddle-js` overlay on the frontend):
+SENTINEL integrates official **PayPal Business Subscriptions** (PayPal Subscriptions REST API v1 on the server + `@paypal/paypal-js` Subscriptions buttons on the frontend):
 
-1. Set `BILLING_PROVIDER=paddle` (default) and `PADDLE_ENV=sandbox` during Sandbox integration.
-2. Configure Sandbox-matching credentials in server environment variables (never commit secrets or mix Sandbox/Live keys):
-   - `PADDLE_API_KEY` (`pdl_sdbx_apikey_...` for Sandbox)
-   - `PADDLE_CLIENT_TOKEN` (`test_...` for Sandbox Paddle.js overlay)
-   - `PADDLE_WEBHOOK_SECRET` (`pdl_ntfset_...` Sandbox webhook endpoint secret)
-   - `PADDLE_PRICE_STARTER_MONTHLY`, `PADDLE_PRICE_PRO_MONTHLY`, `PADDLE_PRICE_PRO_ANNUAL`, `PADDLE_PRICE_COMPANY_ANNUAL` (`pri_...`)
-   - Optional 7-day Company trial (disabled by default): `PADDLE_COMPANY_TRIAL_APPROVED=true` and `PADDLE_COMPANY_TRIAL_DAYS=7`
-3. In Paddle Sandbox Dashboard -> Developer Tools -> Notifications, point the HTTPS webhook destination to:
-   - `https://<your-control-plane-origin>/api/v1/billing/webhooks/paddle`
-4. Verify mapped Price IDs via **Verify Paddle Catalog** in Billing (`GET /api/v1/billing/paddle/verify`), complete a Sandbox checkout + webhook delivery, and only set `PADDLE_ENV=production`, live credentials, `PADDLE_PRICES_CONFIRMED=true`, `PADDLE_LIVE_APPROVED=true`, and `PADDLE_CHECKOUT_ENABLED=true` once approved for Live.
+1. Set `BILLING_PROVIDER=paypal`, `BILLING_DEFAULT_CURRENCY=USD`, and `PAYPAL_ENVIRONMENT=sandbox` during Sandbox integration.
+2. Configure PayPal REST credentials and Subscription Plan IDs in server environment variables (never commit `PAYPAL_CLIENT_SECRET` or mix Sandbox/Live credentials):
+   - `PAYPAL_CLIENT_ID` (public Client ID matching the active environment)
+   - `PAYPAL_CLIENT_SECRET` (server-only REST secret)
+   - `PAYPAL_WEBHOOK_ID` (PayPal Developer Dashboard webhook ID for `/v1/notifications/verify-webhook-signature`)
+   - `PAYPAL_PLAN_STARTER_MONTHLY`, `PAYPAL_PLAN_PRO_MONTHLY`, `PAYPAL_PLAN_PRO_ANNUAL`, `PAYPAL_PLAN_COMPANY_ANNUAL` (`P-...` recurring Subscription Plan IDs)
+   - Optional 7-day Company trial (disabled by default): `PAYPAL_COMPANY_TRIAL_APPROVED=true` and `PAYPAL_COMPANY_TRIAL_DAYS=7`
+   - Explicit checkout activation switch: `PAYPAL_CHECKOUT_ENABLED=true`
+3. In PayPal Developer Dashboard -> Apps & Credentials -> Webhooks, point the HTTPS webhook destination to:
+   - `https://<your-control-plane-origin>/api/v1/billing/webhooks/paypal`
+   - Subscribe to `BILLING.SUBSCRIPTION.CREATED`, `BILLING.SUBSCRIPTION.ACTIVATED`, `BILLING.SUBSCRIPTION.UPDATED`, `BILLING.SUBSCRIPTION.CANCELLED`, `BILLING.SUBSCRIPTION.SUSPENDED`, `BILLING.SUBSCRIPTION.EXPIRED`, `PAYMENT.SALE.COMPLETED`, `PAYMENT.SALE.DENIED`, and `PAYMENT.SALE.REFUNDED`.
+4. Verify mapped Plan IDs via **Verify PayPal Plans** in Billing (`GET /api/v1/billing/paypal/catalog-check`), complete a Sandbox checkout + webhook delivery, set `PAYPAL_SANDBOX_TESTED=true`, and switch to `PAYPAL_ENVIRONMENT=production` with matching Live credentials and Live `P-...` Plan IDs when launching Live.
 
 ## Deployment Architecture (Unified Node.js Server vs Static Hosting)
 
 - `server.ts` serves both the built SPA (`dist/`) and `/api/v1/*` control-plane / billing / webhook routes in a persistent Node.js Express process.
-- Static-only CDN hosts (such as Netlify static hosting without a Node backend) **cannot** serve `/api/v1/billing/webhooks/paddle`, checkout creation, or gateway persistence directly; if hosting the frontend on Netlify, proxy `/api/*` and `/.well-known/*` to a persistent `server.ts` backend (Cloud Run / VM / container with persistent disk volume at `SENTINEL_GATEWAY_STATE_PATH`).
+- Static-only CDN hosts (such as `https://sentinelsoftware.netlify.app/` without a Node backend) **cannot** execute `/api/v1/billing/webhooks/paypal`, server-side PayPal OAuth/subscription verification, or gateway persistence directly; when hosting the SPA on Netlify, proxy `/api/*` and `/.well-known/*` to a persistent `server.ts` backend (Cloud Run / VM / container with persistent disk volume at `SENTINEL_GATEWAY_STATE_PATH`).
 
 ## Cloud Firestore & Security Rules
 - Tenant control-plane records are stored in Cloud Firestore (`firebase-blueprint.json`, `firestore.rules`). Client direct writes to `/organizations/{orgId}/subscriptions` and `/invoices` are blocked (`allow write: if false`).

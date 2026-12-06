@@ -4,15 +4,15 @@
 
 ## 1. Commercial SaaS Plan Structure (`SAAS_PLANS` & `BILLING_PLANS`)
 
-SENTINEL structures workspace entitlement tiers around autonomous fleet size, governed event volume, audit log retention, and compliance/integration depth via official **Paddle Billing** (`@paddle/paddle-node-sdk` and `@paddle/paddle-js`). Starter and Professional carry no free trial; an optional **7-day trial** on the **Company** plan activates only when explicitly configured and approved in Paddle (`PADDLE_COMPANY_TRIAL_APPROVED=true`).
+SENTINEL structures workspace entitlement tiers around autonomous fleet size, governed event volume, audit log retention, and compliance/integration depth via official **PayPal Business Subscriptions** (PayPal Subscriptions REST API v1 + `@paypal/paypal-js`). Starter and Professional carry no free trial; an optional **7-day trial** on the **Company** plan activates only when explicitly configured and approved (`PAYPAL_COMPANY_TRIAL_APPROVED=true` and `PAYPAL_COMPANY_TRIAL_DAYS=7`).
 
 | Plan Tier | Billing & List Price | Registered Agents | Monthly Guarded Events | Audit Retention | Target Buyer & Core Entitlements |
 |---|---|---|---|---|---|
 | **Starter (`STARTER`)** | `$39 / mo` (Monthly only) | Up to `5` agents | `50,000 / mo` | `30 days` | Independent developers, small SaaS teams, and early AI-agent projects: core policy engine, behavioral risk scoring, 5 RBAC seats. |
 | **Professional (`PROFESSIONAL`)** | `$129 / mo` or `$1,290 / yr` | Up to `25` agents | `500,000 / mo` | `90 days` | Growing SaaS businesses operating multiple AI agents: two-stage human approval workflows, TTL locks, CSV/PDF exports, LangChain / LangGraph / n8n connectors, up to 20 RBAC seats. |
-| **Company (`COMPANY`)** | `$3,600 / yr` (Annual only) | Up to `150` agents | `3,000,000 / mo` | `365 days` | Organizations requiring centralized administration, multi-agent kill switch, attack-path analysis, server-MAC audit explorer, SSRF-guarded Slack & PagerDuty webhooks, and up to 50 RBAC seats. |
+| **Company (`COMPANY`)** | `$3,600 / yr` (Annual only) | Up to `150` agents | `3,000,000 / mo` | `365 days` | Organizations requiring centralized administration, multi-agent kill switch, attack-path analysis, server-MAC audit explorer, SSRF-guarded Slack & PagerDuty webhooks, and up to 100 RBAC seats. |
 
-*Note on Commercial Status:* These pricing tiers match the implemented domain catalog (`src/lib/billingDomain.ts`), `SAAS_PLANS` (`src/lib/sentinelEngine.ts`), and console (`BillingView.tsx`). Sandbox Paddle Checkout requires Sandbox `PADDLE_API_KEY`, `PADDLE_CLIENT_TOKEN`, `PADDLE_WEBHOOK_SECRET`, and the four `PADDLE_PRICE_*` IDs (`PADDLE_ENV=sandbox`); hosted Live checkouts additionally require Live credentials plus `PADDLE_PRICES_CONFIRMED=true`, `PADDLE_LIVE_APPROVED=true`, and `PADDLE_CHECKOUT_ENABLED=true` per [`deployment-guide.md`](./deployment-guide.md).
+*Note on Commercial Status:* These pricing tiers match the implemented domain catalog (`src/lib/billingDomain.ts`), `SAAS_PLANS` (`src/lib/sentinelEngine.ts`), and console (`BillingView.tsx`). Sandbox and Live checkouts require `PAYPAL_CLIENT_ID`, `PAYPAL_CLIENT_SECRET`, `PAYPAL_WEBHOOK_ID`, all four `PAYPAL_PLAN_*` IDs (`P-...`), and `PAYPAL_CHECKOUT_ENABLED=true` matching `PAYPAL_ENVIRONMENT` (`sandbox` or `production`) per [`deployment-guide.md`](./deployment-guide.md).
 
 ---
 

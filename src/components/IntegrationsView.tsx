@@ -651,7 +651,7 @@ const result = await client.executeProtectedAction(
               <code className="font-mono text-[var(--snt-text-primary)]">Retry-After</code>.
               Current gateway state persistence targets a single Node instance; external WORM
               object-lock storage and KMS/HSM custody require external infrastructure configuration
-              (live checkout requires Paddle Billing credentials &amp; account approval).
+              (live checkout requires PayPal Business Subscriptions credentials &amp; Plan IDs).
             </p>
           </SurfacePanel>
         </div>

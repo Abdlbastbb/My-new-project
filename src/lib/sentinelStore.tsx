@@ -92,7 +92,7 @@ import type {
   BillingPlanSpec,
   BillingTaxPreview,
   OrgSubscriptionRecord,
-  PaddlePriceMappingEntry,
+  PayPalPlanMappingEntry,
   ProviderCapabilitySnapshot,
   TrialEligibilityRecord,
   computePlanPricing,
@@ -582,47 +582,44 @@ interface SentinelContextValue {
     reason?: string
   ) => Promise<{ summary: string; response: SecurityResponseRecord }>;
   refreshBilling: () => Promise<void>;
-  startBillingTrial: (
-    planId: SaasPlanId,
-    cadence?: BillingCadence
-  ) => Promise<BillingStatusSnapshot>;
   createBillingCheckout: (input: {
     planId: SaasPlanId;
     cadence: BillingCadence;
     startWithTrial?: boolean;
   }) => Promise<BillingCheckoutSessionRecord>;
+  verifyPayPalSubscription: (input: {
+    subscriptionId: string;
+    sessionId?: string;
+  }) => Promise<{
+    verified: boolean;
+    activated: boolean;
+    remoteStatus: string;
+    status: BillingStatusSnapshot;
+  }>;
   changeBillingPlan: (input: {
     planId: SaasPlanId;
     cadence?: BillingCadence;
     effectiveAt?: 'immediate' | 'period_end';
-  }) => Promise<BillingStatusSnapshot>;
+  }) => Promise<{
+    changed: boolean;
+    changeType: 'upgraded' | 'downgraded' | 'approval_required';
+    approvalUrl: string | null;
+    status: BillingStatusSnapshot;
+  }>;
   cancelBillingSubscription: (input: {
     immediate?: boolean;
     reason?: string;
   }) => Promise<OrgSubscriptionRecord>;
-  openBillingPortal: () => Promise<{ portalUrl: string; provider: string }>;
   cancelCheckoutSession: (sessionId: string) => Promise<void>;
-  simulateSandboxBilling: (
-    action:
-      | 'complete_checkout'
-      | 'fail_checkout'
-      | 'renew'
-      | 'payment_failed'
-      | 'refund_latest'
-      | 'expire_trial'
-      | 'cancel_immediate',
-    checkoutSessionId?: string
-  ) => Promise<void>;
   previewBillingPrice: (input: {
     planId: SaasPlanId;
     cadence: BillingCadence;
     countryCode?: string | null;
   }) => Promise<BillingTaxPreview>;
-  verifyPaddleCatalog: () => Promise<{
-    priceMappings: PaddlePriceMappingEntry[];
+  verifyPayPalCatalog: () => Promise<{
+    planMappings: PayPalPlanMappingEntry[];
     capabilities: ProviderCapabilitySnapshot;
   }>;
-  fetchInvoicePdfUrl: (invoiceId: string) => Promise<{ url: string; invoiceId: string }>;
   retryDlqItem: (itemId: string) => Promise<void>;
   updateModelPricing: (table: ModelPricingTable) => void;
   registerAgent: (input: {
@@ -991,45 +988,6 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     }
   }, [workspace?.organization.id, getAuthHeaders]);
 
-  const startBillingTrial = useCallback(
-    async (planId: SaasPlanId, cadence: BillingCadence = 'monthly'): Promise<BillingStatusSnapshot> => {
-      if (!workspace) throw new Error('Workspace not initialized');
-      const headers = await getAuthHeaders();
-      const res = await fetch('/api/v1/billing/trial', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          orgId: workspace.organization.id,
-          planId,
-          cadence,
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        error?: string;
-        status?: BillingStatusSnapshot;
-      };
-      if (!res.ok || !data.status) {
-        throw new Error(data.error || `Failed to activate trial (${res.status}).`);
-      }
-      setBillingStatus(data.status);
-      setWorkspace((prev) =>
-        prev
-          ? {
-              ...prev,
-              organization: {
-                ...prev.organization,
-                plan: data.status!.subscription.planId,
-                retentionDays: data.status!.entitlements.auditRetentionDays,
-                updatedAtMs: Date.now(),
-              },
-            }
-          : prev
-      );
-      return data.status;
-    },
-    [workspace, getAuthHeaders]
-  );
-
   const createBillingCheckout = useCallback(
     async (input: {
       planId: SaasPlanId;
@@ -1061,12 +1019,74 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     [workspace, getAuthHeaders, refreshBilling]
   );
 
+  const verifyPayPalSubscription = useCallback(
+    async (input: {
+      subscriptionId: string;
+      sessionId?: string;
+    }): Promise<{
+      verified: boolean;
+      activated: boolean;
+      remoteStatus: string;
+      status: BillingStatusSnapshot;
+    }> => {
+      if (!workspace) throw new Error('Workspace not initialized');
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/v1/billing/paypal/verify-subscription', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          orgId: workspace.organization.id,
+          subscriptionId: input.subscriptionId,
+          sessionId: input.sessionId,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        verified?: boolean;
+        activated?: boolean;
+        remoteStatus?: string;
+        status?: BillingStatusSnapshot;
+      };
+      if (!res.ok || !data.status) {
+        throw new Error(data.error || `PayPal subscription verification failed (${res.status}).`);
+      }
+      setBillingStatus(data.status);
+      if (data.activated) {
+        setWorkspace((prev) =>
+          prev
+            ? {
+                ...prev,
+                organization: {
+                  ...prev.organization,
+                  plan: data.status!.subscription.planId,
+                  retentionDays: data.status!.entitlements.auditRetentionDays,
+                  updatedAtMs: Date.now(),
+                },
+              }
+            : prev
+        );
+      }
+      return {
+        verified: Boolean(data.verified),
+        activated: Boolean(data.activated),
+        remoteStatus: data.remoteStatus || 'UNKNOWN',
+        status: data.status,
+      };
+    },
+    [workspace, getAuthHeaders]
+  );
+
   const changeBillingPlan = useCallback(
     async (input: {
       planId: SaasPlanId;
       cadence?: BillingCadence;
       effectiveAt?: 'immediate' | 'period_end';
-    }): Promise<BillingStatusSnapshot> => {
+    }): Promise<{
+      changed: boolean;
+      changeType: 'upgraded' | 'downgraded' | 'approval_required';
+      approvalUrl: string | null;
+      status: BillingStatusSnapshot;
+    }> => {
       if (!workspace) throw new Error('Workspace not initialized');
       const headers = await getAuthHeaders();
       const res = await fetch('/api/v1/billing/change-plan', {
@@ -1081,26 +1101,36 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
       });
       const data = (await res.json().catch(() => ({}))) as {
         error?: string;
+        changed?: boolean;
+        changeType?: 'upgraded' | 'downgraded' | 'approval_required';
+        approvalUrl?: string | null;
         status?: BillingStatusSnapshot;
       };
       if (!res.ok || !data.status) {
         throw new Error(data.error || `Plan change rejected (${res.status}).`);
       }
       setBillingStatus(data.status);
-      setWorkspace((prev) =>
-        prev
-          ? {
-              ...prev,
-              organization: {
-                ...prev.organization,
-                plan: data.status!.subscription.planId,
-                retentionDays: data.status!.entitlements.auditRetentionDays,
-                updatedAtMs: Date.now(),
-              },
-            }
-          : prev
-      );
-      return data.status;
+      if (data.changeType !== 'approval_required') {
+        setWorkspace((prev) =>
+          prev
+            ? {
+                ...prev,
+                organization: {
+                  ...prev.organization,
+                  plan: data.status!.subscription.planId,
+                  retentionDays: data.status!.entitlements.auditRetentionDays,
+                  updatedAtMs: Date.now(),
+                },
+              }
+            : prev
+        );
+      }
+      return {
+        changed: Boolean(data.changed),
+        changeType: data.changeType ?? 'upgraded',
+        approvalUrl: data.approvalUrl ?? null,
+        status: data.status,
+      };
     },
     [workspace, getAuthHeaders]
   );
@@ -1131,31 +1161,6 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     [workspace, getAuthHeaders, refreshBilling]
   );
 
-  const openBillingPortal = useCallback(async (): Promise<{
-    portalUrl: string;
-    provider: string;
-  }> => {
-    if (!workspace) throw new Error('Workspace not initialized');
-    const headers = await getAuthHeaders();
-    const res = await fetch('/api/v1/billing/portal', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ orgId: workspace.organization.id }),
-    });
-    const data = (await res.json().catch(() => ({}))) as {
-      error?: string;
-      portalUrl?: string;
-      provider?: string;
-    };
-    if (!res.ok || !data.portalUrl) {
-      throw new Error(data.error || `Customer portal is unavailable (${res.status}).`);
-    }
-    return {
-      portalUrl: data.portalUrl,
-      provider: data.provider || 'billing',
-    };
-  }, [workspace, getAuthHeaders]);
-
   const cancelCheckoutSession = useCallback(
     async (sessionId: string) => {
       if (!workspace) return;
@@ -1165,41 +1170,6 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
         headers,
         body: JSON.stringify({ orgId: workspace.organization.id }),
       });
-      await refreshBilling();
-    },
-    [workspace, getAuthHeaders, refreshBilling]
-  );
-
-  const simulateSandboxBilling = useCallback(
-    async (
-      action:
-        | 'complete_checkout'
-        | 'fail_checkout'
-        | 'renew'
-        | 'payment_failed'
-        | 'refund_latest'
-        | 'expire_trial'
-        | 'cancel_immediate',
-      checkoutSessionId?: string
-    ) => {
-      if (!workspace) throw new Error('Workspace not initialized');
-      const headers = await getAuthHeaders();
-      const res = await fetch('/api/v1/billing/sandbox/simulate', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          orgId: workspace.organization.id,
-          action,
-          checkoutSessionId,
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        error?: string;
-        subscription?: OrgSubscriptionRecord;
-      };
-      if (!res.ok) {
-        throw new Error(data.error || `Sandbox billing simulation failed (${res.status}).`);
-      }
       await refreshBilling();
     },
     [workspace, getAuthHeaders, refreshBilling]
@@ -1232,54 +1202,30 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
-  const verifyPaddleCatalog = useCallback(async (): Promise<{
-    priceMappings: PaddlePriceMappingEntry[];
+  const verifyPayPalCatalog = useCallback(async (): Promise<{
+    planMappings: PayPalPlanMappingEntry[];
     capabilities: ProviderCapabilitySnapshot;
   }> => {
     if (!workspace) throw new Error('Workspace not initialized');
     const headers = await getAuthHeaders();
     const res = await fetch(
-      `/api/v1/billing/paddle/catalog-check?orgId=${encodeURIComponent(workspace.organization.id)}`,
+      `/api/v1/billing/paypal/catalog-check?orgId=${encodeURIComponent(workspace.organization.id)}`,
       { headers }
     );
     const data = (await res.json().catch(() => ({}))) as {
       error?: string;
-      priceMappings?: PaddlePriceMappingEntry[];
+      planMappings?: PayPalPlanMappingEntry[];
       capabilities?: ProviderCapabilitySnapshot;
     };
-    if (!res.ok || !data.priceMappings || !data.capabilities) {
-      throw new Error(data.error || `Paddle catalog verification failed (${res.status}).`);
+    if (!res.ok || !data.planMappings || !data.capabilities) {
+      throw new Error(data.error || `PayPal catalog verification failed (${res.status}).`);
     }
     await refreshBilling();
     return {
-      priceMappings: data.priceMappings,
+      planMappings: data.planMappings,
       capabilities: data.capabilities,
     };
   }, [workspace, getAuthHeaders, refreshBilling]);
-
-  const fetchInvoicePdfUrl = useCallback(
-    async (invoiceId: string): Promise<{ url: string; invoiceId: string }> => {
-      if (!workspace) throw new Error('Workspace not initialized');
-      const headers = await getAuthHeaders();
-      const res = await fetch(
-        `/api/v1/billing/invoices/${encodeURIComponent(invoiceId)}/pdf?orgId=${encodeURIComponent(workspace.organization.id)}`,
-        { headers }
-      );
-      const data = (await res.json().catch(() => ({}))) as {
-        error?: string;
-        url?: string;
-        invoiceId?: string;
-      };
-      if (!res.ok || !data.url) {
-        throw new Error(data.error || `Invoice PDF is unavailable (${res.status}).`);
-      }
-      return {
-        url: data.url,
-        invoiceId: data.invoiceId || invoiceId,
-      };
-    },
-    [workspace, getAuthHeaders]
-  );
 
   const refreshIntelligence = useCallback(async () => {
     if (!workspace || isBackendDemoBlocked()) return;
@@ -4707,16 +4653,13 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     approveSecurityResponse,
     rollbackSecurityResponse,
     refreshBilling,
-    startBillingTrial,
     createBillingCheckout,
+    verifyPayPalSubscription,
     changeBillingPlan,
     cancelBillingSubscription,
-    openBillingPortal,
     cancelCheckoutSession,
-    simulateSandboxBilling,
     previewBillingPrice,
-    verifyPaddleCatalog,
-    fetchInvoicePdfUrl,
+    verifyPayPalCatalog,
     retryDlqItem,
     updateModelPricing: (table) => setModelPricing(table),
     registerAgent,

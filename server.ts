@@ -5594,7 +5594,7 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Public-safe localized pricing & tax preview via Paddle PricingPreview API
+  // Public-safe localized pricing & tax preview via PayPal catalog metadata
   app.post('/api/v1/billing/preview', async (req, res) => {
     if (!enforceBillingRateLimit(req, res, billingPublicRateLimiter, 'billing_preview')) return;
     const planId = parsePlanIdParam(req.body?.planId);
@@ -5614,8 +5614,8 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Admin-only live verification of Paddle Price IDs & trial config against Paddle Catalog API
-  app.get('/api/v1/billing/paddle/catalog-check', async (req, res) => {
+  // Admin-only live verification of PayPal Plan IDs & trial config against PayPal Subscriptions API
+  app.get('/api/v1/billing/paypal/catalog-check', async (req, res) => {
     const authResult = await authorizeDashboardRequest(req);
     if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
     const orgId = typeof req.query.orgId === 'string' && req.query.orgId.trim() ? req.query.orgId.trim() : DEMO_ORG_ID;
@@ -5623,7 +5623,7 @@ async function startServer(): Promise<void> {
     if (!orgCheck.ok) return res.status(orgCheck.status).json({ error: orgCheck.error });
 
     try {
-      const result = await billingService.verifyPaddleCatalog();
+      const result = await billingService.verifyPayPalCatalog();
       return res.json(result);
     } catch (err) {
       return sendBillingError(res, err);
@@ -5657,7 +5657,7 @@ async function startServer(): Promise<void> {
     return res.json(snapshot);
   });
 
-  // Activate 7-day no-card free trial (admin only + anti-abuse principal & org check)
+  // Explicit trial gate: Starter/Pro have no trial; Company trial requires PayPal Checkout & admin approval
   app.post('/api/v1/billing/trial', async (req, res) => {
     const authResult = await authorizeDashboardRequest(req);
     if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
@@ -5667,10 +5667,9 @@ async function startServer(): Promise<void> {
     if (!orgCheck.ok) return res.status(orgCheck.status).json({ error: orgCheck.error });
 
     const planId = parsePlanIdParam(req.body?.planId) ?? 'COMPANY';
-    const cadence = parseCadenceParam(req.body?.cadence);
     const { orgState } = orgCheck;
     try {
-      const sub = await billingService.startNoCardTrial({
+      await billingService.requestTrialActivation({
         org: {
           organization: orgState.organization,
           agentCount: orgState.agents.length,
@@ -5678,32 +5677,17 @@ async function startServer(): Promise<void> {
           billing: orgState.billing,
         },
         planId,
-        cadence,
-        actorUid: authResult.uid,
-        actorEmail: authResult.email,
-        audit: makeBillingAuditAppender(orgState),
       });
-      persistRuntimeSnapshotSync();
-      return res.json({
-        activated: true,
-        subscription: sub,
-        status: billingService.getBillingStatusSnapshot(
-          {
-            organization: orgState.organization,
-            agentCount: orgState.agents.length,
-            memberCount: orgState.members.length,
-            billing: orgState.billing,
-          },
-          authResult.uid,
-          authResult.email
-        ),
+      return res.status(400).json({
+        code: 'PAYMENT_METHOD_REQUIRED_FOR_TRIAL',
+        error: 'Trials must be initiated via PayPal Subscriptions Checkout.',
       });
     } catch (err) {
       return sendBillingError(res, err);
     }
   });
 
-  // Create provider-hosted checkout session (admin only; NEVER activates paid status directly)
+  // Create PayPal subscription checkout session (admin only; NEVER activates paid status directly)
   app.post('/api/v1/billing/checkout', async (req, res) => {
     const authResult = await authorizeDashboardRequest(req);
     if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
@@ -5743,7 +5727,58 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Upgrade or downgrade an active/trialing subscription (admin only)
+  // Server-side PayPal subscription lookup & synchronization (admin only; verifies status with PayPal REST API)
+  app.post('/api/v1/billing/paypal/verify-subscription', async (req, res) => {
+    const authResult = await authorizeDashboardRequest(req);
+    if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+
+    const orgId = typeof req.body?.orgId === 'string' && req.body.orgId.trim() ? req.body.orgId.trim() : DEMO_ORG_ID;
+    const orgCheck = resolveDashboardOrg(authResult, orgId, 'admin');
+    if (!orgCheck.ok) return res.status(orgCheck.status).json({ error: orgCheck.error });
+
+    const subscriptionId = typeof req.body?.subscriptionId === 'string' ? req.body.subscriptionId.trim() : '';
+    if (!subscriptionId) {
+      return res.status(400).json({ code: 'INVALID_SUBSCRIPTION_ID', error: 'PayPal subscriptionId is required.' });
+    }
+    const sessionId = typeof req.body?.sessionId === 'string' && req.body.sessionId.trim()
+      ? req.body.sessionId.trim()
+      : undefined;
+    const { orgState } = orgCheck;
+
+    try {
+      const result = await billingService.verifyAndSyncPayPalSubscription({
+        org: {
+          organization: orgState.organization,
+          agentCount: orgState.agents.length,
+          memberCount: orgState.members.length,
+          billing: orgState.billing,
+        },
+        subscriptionId,
+        sessionId,
+        actorUid: authResult.uid,
+        actorEmail: authResult.email,
+        audit: makeBillingAuditAppender(orgState),
+      });
+      persistRuntimeSnapshotSync();
+      return res.json({
+        ...result,
+        status: billingService.getBillingStatusSnapshot(
+          {
+            organization: orgState.organization,
+            agentCount: orgState.agents.length,
+            memberCount: orgState.members.length,
+            billing: orgState.billing,
+          },
+          authResult.uid,
+          authResult.email
+        ),
+      });
+    } catch (err) {
+      return sendBillingError(res, err);
+    }
+  });
+
+  // Upgrade or downgrade an active/trialing PayPal subscription (admin only)
   app.post('/api/v1/billing/change-plan', async (req, res) => {
     const authResult = await authorizeDashboardRequest(req);
     if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
@@ -5777,7 +5812,7 @@ async function startServer(): Promise<void> {
       });
       persistRuntimeSnapshotSync();
       return res.json({
-        changed: true,
+        changed: result.changeType !== 'approval_required',
         ...result,
         status: billingService.getBillingStatusSnapshot(
           {
@@ -5795,7 +5830,7 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Cancel active/trialing/past_due subscription (admin only)
+  // Cancel active/trialing/past_due PayPal subscription (admin only)
   app.post('/api/v1/billing/cancel', async (req, res) => {
     const authResult = await authorizeDashboardRequest(req);
     if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
@@ -5829,60 +5864,7 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Customer portal redirect URL generator (admin only)
-  app.post('/api/v1/billing/portal', async (req, res) => {
-    const authResult = await authorizeDashboardRequest(req);
-    if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
-
-    const orgId = typeof req.body?.orgId === 'string' && req.body.orgId.trim() ? req.body.orgId.trim() : DEMO_ORG_ID;
-    const orgCheck = resolveDashboardOrg(authResult, orgId, 'admin');
-    if (!orgCheck.ok) return res.status(orgCheck.status).json({ error: orgCheck.error });
-
-    const { orgState } = orgCheck;
-    try {
-      const portal = await billingService.createCustomerPortalSession({
-        org: {
-          organization: orgState.organization,
-          agentCount: orgState.agents.length,
-          memberCount: orgState.members.length,
-          billing: orgState.billing,
-        },
-        originUrl: resolveAppOriginUrl(req),
-      });
-      return res.json(portal);
-    } catch (err) {
-      return sendBillingError(res, err);
-    }
-  });
-
-  // Retrieve authenticated Paddle invoice PDF URL (viewer+, tenant-scoped)
-  app.get('/api/v1/billing/invoices/:invoiceId/pdf', async (req, res) => {
-    const authResult = await authorizeDashboardRequest(req);
-    if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
-
-    const orgId = typeof req.query.orgId === 'string' && req.query.orgId.trim() ? req.query.orgId.trim() : DEMO_ORG_ID;
-    const orgCheck = resolveDashboardOrg(authResult, orgId, 'viewer');
-    if (!orgCheck.ok) return res.status(orgCheck.status).json({ error: orgCheck.error });
-
-    const { orgState } = orgCheck;
-    try {
-      const result = await billingService.getInvoicePdfUrl({
-        org: {
-          organization: orgState.organization,
-          agentCount: orgState.agents.length,
-          memberCount: orgState.members.length,
-          billing: orgState.billing,
-        },
-        invoiceId: req.params.invoiceId,
-      });
-      persistRuntimeSnapshotSync();
-      return res.json(result);
-    } catch (err) {
-      return sendBillingError(res, err);
-    }
-  });
-
-  // Mark pending checkout canceled on explicit cancel redirect (admin only; NEVER activates paid status)
+  // Mark pending checkout canceled on explicit cancel callback or redirect (admin only; NEVER activates paid status)
   app.post('/api/v1/billing/checkout/:sessionId/cancel', async (req, res) => {
     const authResult = await authorizeDashboardRequest(req);
     if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
@@ -5900,13 +5882,12 @@ async function startServer(): Promise<void> {
     return res.json({ canceled: true, session: sess });
   });
 
-  // Signed Webhook Ingestion Endpoint (raw-body HMAC verified, idempotent, monotonic timestamp ordered)
-  app.post('/api/v1/billing/webhooks/:provider', async (req, res) => {
+  // PayPal Webhook Ingestion Endpoint (verified via official PayPal verify-webhook-signature API, idempotent, monotonic timestamp ordered)
+  app.post('/api/v1/billing/webhooks/paypal', async (req, res) => {
     if (!enforceBillingRateLimit(req, res, billingWebhookRateLimiter, 'billing_webhook')) return;
     const rawBody = (req as express.Request & { rawBody?: string }).rawBody ?? '';
     try {
       const result = await billingService.processWebhookRequest({
-        providerParam: req.params.provider,
         rawBody,
         headers: req.headers,
         resolveOrg: (orgId) => {
@@ -5967,61 +5948,13 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Sandbox Checkout / Lifecycle Simulator (STRICTLY blocked when NODE_ENV=production)
-  app.post('/api/v1/billing/sandbox/simulate', async (req, res) => {
-    if (process.env.NODE_ENV === 'production') {
-      return res.status(403).json({
-        code: 'MOCK_DISABLED_IN_PRODUCTION',
-        error: 'Sandbox billing simulation is strictly disabled in production.',
-      });
-    }
-    const authResult = await authorizeDashboardRequest(req);
-    if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
-
-    const orgId = typeof req.body?.orgId === 'string' && req.body.orgId.trim() ? req.body.orgId.trim() : DEMO_ORG_ID;
-    const orgCheck = resolveDashboardOrg(authResult, orgId, 'admin');
-    if (!orgCheck.ok) return res.status(orgCheck.status).json({ error: orgCheck.error });
-
-    const actionRaw = String(req.body?.action || '');
-    const allowedActions = new Set([
-      'complete_checkout',
-      'fail_checkout',
-      'renew',
-      'payment_failed',
-      'refund_latest',
-      'expire_trial',
-      'cancel_immediate',
-    ]);
-    if (!allowedActions.has(actionRaw)) {
-      return res.status(400).json({ code: 'INVALID_SIMULATION_ACTION', error: 'Invalid sandbox billing action.' });
-    }
-    const { orgState } = orgCheck;
-
-    try {
-      const result = await billingService.simulateSandboxEvent({
-        org: {
-          organization: orgState.organization,
-          agentCount: orgState.agents.length,
-          memberCount: orgState.members.length,
-          billing: orgState.billing,
-        },
-        action: actionRaw as Parameters<BillingService['simulateSandboxEvent']>[0]['action'],
-        checkoutSessionId:
-          typeof req.body?.checkoutSessionId === 'string' ? req.body.checkoutSessionId : undefined,
-        actorUid: authResult.uid,
-        actorEmail: authResult.email,
-        appendOrgAudit: async (orgCtx, entry) => {
-          const found = gatewayOrgs.get(orgCtx.organization.id);
-          if (found) {
-            await makeBillingAuditAppender(found)(entry);
-          }
-        },
-      });
-      persistRuntimeSnapshotSync();
-      return res.json(result);
-    } catch (err) {
-      return sendBillingError(res, err);
-    }
+  // Explicitly reject removed/legacy billing provider webhooks (Paddle/Stripe/Mock)
+  app.post('/api/v1/billing/webhooks/:provider', (req, res) => {
+    if (!enforceBillingRateLimit(req, res, billingWebhookRateLimiter, 'billing_webhook')) return;
+    return res.status(410).json({
+      code: 'BILLING_PROVIDER_REMOVED',
+      error: `Billing provider "${req.params.provider}" is no longer supported. Only PayPal Business webhooks (/api/v1/billing/webhooks/paypal) are active.`,
+    });
   });
 
   // ============================================================================

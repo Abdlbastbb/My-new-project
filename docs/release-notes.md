@@ -36,5 +36,5 @@
 - **EXTERNAL ACTION REQUIRED Before Public GA**:
   1. **Deploy Updated `firestore.rules`** to Firebase project `gen-lang-client-0280344709` using a project owner account (`firebase deploy --only firestore:rules`), because `DeployRules` requires owner IAM permissions not held by the automated build environment.
   2. **Inject Production Secrets**: Set strong `SENTINEL_CAPABILITY_SECRET`, `SENTINEL_CAPABILITY_ED25519_PRIVATE_KEY`, `SENTINEL_WEBHOOK_SIGNING_SECRET`, `SENTINEL_CORS_ORIGINS`, `SENTINEL_SECURITY_CONTACT`, and set `SENTINEL_ALLOW_DEMO_AUTH=false` + `SENTINEL_REQUIRE_SIGNED_REQUESTS=true`.
-  3. **Complete `[OWNER TO COMPLETE]` Legal Fields**: Populate entity name, jurisdiction, DPO/legal contact, and vendor billing keys (`STRIPE_*` / `PADDLE_*` / `PAYPAL_*`) if charging external tenants.
+  3. **Complete `[OWNER TO COMPLETE]` Legal Fields**: Populate entity name, jurisdiction, DPO/legal contact, and PayPal Business Subscriptions credentials (`PAYPAL_CLIENT_ID`, `PAYPAL_CLIENT_SECRET`, `PAYPAL_WEBHOOK_ID`, `PAYPAL_PLAN_*`) if charging external tenants.
   4. **Cluster Scaling (If Multi-Node)**: Swap `AtomicFileCapabilityConsumptionStore` and local file key provider for distributed DB/Redis consumption store and Cloud KMS/HSM.

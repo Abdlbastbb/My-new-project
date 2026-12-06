@@ -27,4 +27,4 @@ Customers and self-hosting operators acknowledge the exact technical boundaries 
 ## 4. Commercial Subscriptions (When Enabled)
 
 - Commercial plans (`STARTER`, `PROFESSIONAL`, `COMPANY`) and trial rules are defined in `src/lib/billingDomain.ts`.
-- Live payment processing delegates strictly to **Paddle Billing** and requires verified `PADDLE_*` merchant credentials and account approval (`PADDLE_LIVE_APPROVED=true`). Simulated sandbox billing actions are blocked in `NODE_ENV=production`.
+- Payment processing and recurring subscriptions delegate strictly to **PayPal Business Subscriptions** and require verified `PAYPAL_*` REST credentials, webhook signature verification (`PAYPAL_WEBHOOK_ID`), and `PAYPAL_CHECKOUT_ENABLED=true`.

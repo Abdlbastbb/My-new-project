@@ -690,7 +690,7 @@ export function AuthGate({ initialAuthMode = 'signin' }: { initialAuthMode?: Aut
                   Simple, Transparent Workspace Licensing
                 </h1>
                 <p className="text-sm text-neutral-600 max-w-2xl">
-                  All base rates are in USD. Localized taxes and currency previews are calculated via Paddle Billing prior to checkout.
+                  All base rates are in USD. Subscriptions and recurring billing are processed securely through PayPal Business Subscriptions.
                 </p>
               </div>
 
@@ -834,7 +834,7 @@ export function AuthGate({ initialAuthMode = 'signin' }: { initialAuthMode?: Aut
 
             <div className="border-t border-neutral-200 pt-5 text-xs text-neutral-600 flex flex-wrap items-center justify-between gap-3">
               <span>
-                Merchant of record, VAT/GST tax calculation, and invoice PDFs are handled via Paddle Billing after workspace authentication.
+                Subscription checkout, recurring billing management, and invoice records are processed via PayPal Business Subscriptions after workspace authentication.
               </span>
               <span className="font-mono text-[11px] text-neutral-500">
                 Security contact policy: /.well-known/security.txt

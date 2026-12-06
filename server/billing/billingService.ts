@@ -20,17 +20,13 @@ import {
   type OrgSubscriptionRecord,
   type PaymentProviderId,
   type ProviderCapabilitySnapshot,
-  type TrialActivationMode,
   type TrialEligibilityRecord,
 } from '../../src/lib/billingDomain.ts';
 import type { AuditLogRecord, OrganizationRecord, SaasPlanId } from '../../src/lib/sentinelEngine.ts';
 import {
   BillingConfigurationError,
-  MockSandboxProviderAdapter,
-  PaddleProviderAdapter,
+  PayPalProviderAdapter,
   getBillingConfigFromEnv,
-  getProviderAdapter,
-  type CanonicalBillingEventType,
   type VerifiedBillingWebhookEvent,
 } from './providers.ts';
 
@@ -77,8 +73,8 @@ export class BillingService {
   private readonly trialClaims = new Map<string, { orgId: string; claimedAtMs: number }>();
 
   constructor(
-    private readonly paddleAdapterFactory: () => PaddleProviderAdapter = () =>
-      new PaddleProviderAdapter()
+    private readonly paypalAdapterFactory: () => PayPalProviderAdapter = () =>
+      new PayPalProviderAdapter()
   ) {}
 
   getConfig() {
@@ -87,15 +83,7 @@ export class BillingService {
 
   getCapabilities(): ProviderCapabilitySnapshot {
     const cfg = this.getConfig();
-    if (cfg.providerId === 'paddle') {
-      return this.paddleAdapterFactory().getCapabilities({
-        trialDays: cfg.trialDays,
-        annualDiscountPct: cfg.annualDiscountPct,
-        defaultTrialMode: cfg.defaultTrialMode,
-      });
-    }
-    const adapter = getProviderAdapter(cfg.providerId);
-    return adapter.getCapabilities({
+    return this.paypalAdapterFactory().getCapabilities({
       trialDays: cfg.trialDays,
       annualDiscountPct: cfg.annualDiscountPct,
       defaultTrialMode: cfg.defaultTrialMode,
@@ -121,11 +109,11 @@ export class BillingService {
     };
   }
 
-  async verifyPaddleCatalog() {
-    const adapter = this.paddleAdapterFactory();
-    const priceMappings = await adapter.verifyCatalogPrices();
+  async verifyPayPalCatalog() {
+    const adapter = this.paypalAdapterFactory();
+    const planMappings = await adapter.verifyCatalogPlans();
     return {
-      priceMappings,
+      planMappings,
       capabilities: this.getCapabilities(),
     };
   }
@@ -142,62 +130,11 @@ export class BillingService {
         400
       );
     }
-    const cfg = this.getConfig();
-    if (cfg.providerId === 'paddle') {
-      const paddle = this.paddleAdapterFactory();
-      return paddle.previewPricing(params);
-    }
-    const pricing = computePlanPricing(params.planId, params.cadence);
-    const subtotalCents = pricing.billedAmountCents ?? 0;
-    const caps = this.getCapabilities();
-    return {
-      planId: params.planId,
-      cadence: params.cadence,
-      currency: cfg.currency,
-      countryCode: params.countryCode?.trim().toUpperCase() || null,
-      subtotalCents,
-      taxCents: 0,
-      totalCents: subtotalCents,
-      formattedSubtotal: formatCentsAmount(subtotalCents, cfg.currency),
-      formattedTax: formatCentsAmount(0, cfg.currency),
-      formattedTotal: formatCentsAmount(subtotalCents, cfg.currency),
-      taxRate: null,
-      taxSource: 'estimated_pre_tax',
-      paypalAvailable: caps.paypal.available,
-      availablePaymentMethods: caps.supportedPaymentMethods,
-      trialPeriodDays: params.planId === 'COMPANY' && caps.companyTrialEnabled ? caps.companyTrialDays : 0,
-    };
-  }
-
-  async getInvoicePdfUrl(params: {
-    org: BillingHostOrgContext;
-    invoiceId: string;
-  }): Promise<{ url: string; invoiceId: string }> {
-    const invoice = params.org.billing.invoices.find(
-      (i) => i.id === params.invoiceId || i.providerInvoiceId === params.invoiceId
-    );
-    if (!invoice) {
-      throw new BillingConfigurationError('INVOICE_NOT_FOUND', 'Billing invoice not found.', 404);
-    }
-    if (invoice.hostedInvoiceUrl) {
-      return { url: invoice.hostedInvoiceUrl, invoiceId: invoice.id };
-    }
-    if (invoice.provider === 'paddle' && invoice.providerInvoiceId.startsWith('txn_')) {
-      const paddle = this.paddleAdapterFactory();
-      const url = await paddle.getInvoicePdfUrl(invoice.providerInvoiceId);
-      invoice.hostedInvoiceUrl = url;
-      return { url, invoiceId: invoice.id };
-    }
-    throw new BillingConfigurationError(
-      'INVOICE_PDF_UNAVAILABLE',
-      'Official PDF invoice download is only available for settled Paddle Billing transactions.',
-      404
-    );
+    return this.paypalAdapterFactory().previewPricing(params);
   }
 
   exportGlobalSnapshot(): PersistedBillingGlobalSnapshot {
     const now = Date.now();
-    // Prune processed webhook cache older than 30 days
     for (const [k, ts] of this.processedWebhookEvents.entries()) {
       if (now - ts > 30 * 86_400_000) this.processedWebhookEvents.delete(k);
     }
@@ -242,14 +179,19 @@ export class BillingService {
       for (const s of snap.checkoutSessions ?? []) {
         sessions.set(s.id, {
           ...s,
+          provider: 'paypal',
           currency: normalizeCurrencyCode(s.currency, 'USD'),
         });
       }
       return {
-        subscription: snap.subscription,
+        subscription: {
+          ...snap.subscription,
+          provider: snap.subscription.provider ? 'paypal' : null,
+        },
         invoices: Array.isArray(snap.invoices)
           ? snap.invoices.map((inv) => ({
               ...inv,
+              provider: 'paypal',
               currency: normalizeCurrencyCode(inv.currency, 'USD'),
             }))
           : [],
@@ -293,7 +235,7 @@ export class BillingService {
         principalHasUsedTrial: false,
         eligible: false,
         reason:
-          'Free trials are disabled on Starter and Professional. A 7-day Company trial is available only when explicitly enabled by an administrator and configured in Paddle.',
+          'Free trials are disabled on Starter and Professional. A 7-day Company trial is available only when explicitly enabled by an administrator and configured in PayPal.',
       };
     }
 
@@ -355,7 +297,7 @@ export class BillingService {
       org.billing.events.unshift({
         id: `bevt_${crypto.randomBytes(6).toString('hex')}`,
         orgId: org.organization.id,
-        provider: sub.provider ?? this.getConfig().providerId,
+        provider: 'paypal',
         providerEventId: `local_trial_exp_${sub.trialEndsAtMs}`,
         eventType: 'trial.expired',
         summary: `7-day free trial for ${sub.planId} expired.`,
@@ -382,7 +324,7 @@ export class BillingService {
       org.billing.events.unshift({
         id: `bevt_${crypto.randomBytes(6).toString('hex')}`,
         orgId: org.organization.id,
-        provider: sub.provider ?? this.getConfig().providerId,
+        provider: 'paypal',
         providerEventId: `local_period_cancel_${sub.currentPeriodEndMs}`,
         eventType: 'subscription.canceled_at_period_end',
         summary: `Subscription canceled at end of billing period.`,
@@ -396,7 +338,6 @@ export class BillingService {
       changed = true;
     }
 
-    // Expire stale pending checkout sessions
     for (const session of org.billing.checkoutSessions.values()) {
       if (session.status === 'pending' && nowMs > session.expiresAtMs) {
         session.status = 'expired';
@@ -443,18 +384,10 @@ export class BillingService {
     };
   }
 
-  async startNoCardTrial(params: {
+  async requestTrialActivation(params: {
     org: BillingHostOrgContext;
     planId: SaasPlanId;
-    cadence?: BillingCadence;
-    actorUid: string;
-    actorEmail: string;
-    audit: BillingAuditAppender;
-    nowMs?: number;
   }) {
-    const nowMs = params.nowMs ?? Date.now();
-    this.refreshSubscriptionLifecycle(params.org, nowMs);
-
     if (params.planId !== 'COMPANY') {
       throw new BillingConfigurationError(
         'TRIAL_NOT_AVAILABLE_FOR_PLAN',
@@ -462,85 +395,19 @@ export class BillingService {
         400
       );
     }
-
-    const cfg = this.getConfig();
     const caps = this.getCapabilities();
     if (!caps.companyTrialEnabled || caps.companyTrialDays !== 7) {
       throw new BillingConfigurationError(
         'TRIAL_NOT_ENABLED',
-        'The 7-day Company trial requires explicit administrator approval (PADDLE_COMPANY_TRIAL_APPROVED=true and PADDLE_COMPANY_TRIAL_DAYS=7) and Paddle price trial configuration.',
+        'The 7-day Company trial requires explicit administrator approval (PAYPAL_COMPANY_TRIAL_APPROVED=true and PAYPAL_COMPANY_TRIAL_DAYS=7) and a PayPal plan trial cycle.',
         403
       );
     }
-
-    if (cfg.providerId !== 'mock') {
-      throw new BillingConfigurationError(
-        'PAYMENT_METHOD_REQUIRED_FOR_TRIAL',
-        'This deployment requires initiating the 7-day Company trial through Paddle Checkout.',
-        400
-      );
-    }
-
-    const eligibility = this.checkTrialEligibility(params.org, params.actorUid, params.actorEmail);
-    if (!eligibility.eligible) {
-      throw new BillingConfigurationError(
-        'TRIAL_ALREADY_USED',
-        eligibility.reason || 'Free trial is no longer eligible for this account.',
-        409
-      );
-    }
-
-    const sub = params.org.billing.subscription;
-    const prevStatus = sub.status;
-    const prevPlan = sub.planId;
-    const trialMs = caps.companyTrialDays * 86_400_000;
-    const spec = getBillingPlanSpec(params.planId);
-
-    sub.planId = 'COMPANY';
-    sub.pendingPlanId = null;
-    sub.cadence = 'annual';
-    sub.status = 'trialing';
-    sub.trialMode = 'no_payment_method';
-    sub.trialStartedAtMs = nowMs;
-    sub.trialEndsAtMs = nowMs + trialMs;
-    sub.currentPeriodStartMs = nowMs;
-    sub.currentPeriodEndMs = nowMs + trialMs;
-    sub.cancelAtPeriodEnd = false;
-    sub.canceledAtMs = null;
-    sub.pastDueSinceMs = null;
-    sub.updatedAtMs = nowMs;
-
-    params.org.organization.plan = 'COMPANY';
-    params.org.organization.retentionDays = spec.auditRetentionDays;
-    params.org.organization.updatedAtMs = nowMs;
-
-    this.recordTrialClaim(params.org.organization.id, params.actorUid, params.actorEmail, nowMs);
-
-    params.org.billing.events.unshift({
-      id: `bevt_${crypto.randomBytes(6).toString('hex')}`,
-      orgId: params.org.organization.id,
-      provider: sub.provider ?? cfg.providerId,
-      providerEventId: `local_trial_start_${nowMs}`,
-      eventType: 'trial.started',
-      summary: `Activated ${caps.companyTrialDays}-day Company trial (admin approved).`,
-      statusBefore: prevStatus,
-      statusAfter: 'trialing',
-      planBefore: prevPlan,
-      planAfter: 'COMPANY',
-      eventTimestampMs: nowMs,
-      receivedAtMs: nowMs,
-    });
-
-    await params.audit({
-      actorUid: params.actorUid,
-      actorEmail: params.actorEmail,
-      action: 'BILLING_TRIAL_STARTED',
-      targetId: params.org.organization.id,
-      severity: 'LOW',
-      summary: `Started ${caps.companyTrialDays}-day Company trial (expires ${new Date(sub.trialEndsAtMs).toISOString()}).`,
-    });
-
-    return sub;
+    throw new BillingConfigurationError(
+      'PAYMENT_METHOD_REQUIRED_FOR_TRIAL',
+      'Company trials must be initiated and approved inside PayPal Subscriptions Checkout.',
+      400
+    );
   }
 
   async createCheckoutSession(params: {
@@ -578,7 +445,7 @@ export class BillingService {
       if (!caps.companyTrialEnabled || caps.companyTrialDays !== 7) {
         throw new BillingConfigurationError(
           'TRIAL_NOT_ENABLED',
-          '7-day Company trial is only available when explicitly approved by an administrator and configured in Paddle.',
+          '7-day Company trial is only available when explicitly approved by an administrator and configured in PayPal.',
           403
         );
       }
@@ -592,28 +459,24 @@ export class BillingService {
       }
     }
 
-    const adapter =
-      cfg.providerId === 'paddle' ? this.paddleAdapterFactory() : getProviderAdapter(cfg.providerId);
-
-    if (adapter.id === 'paddle') {
-      const existingPending = Array.from(params.org.billing.checkoutSessions.values())
-        .filter(
-          (s) =>
-            s.status === 'pending' &&
-            s.provider === 'paddle' &&
-            s.targetPlanId === params.planId &&
-            s.cadence === params.cadence &&
-            s.startWithTrial === params.startWithTrial &&
-            s.expiresAtMs > nowMs &&
-            nowMs - s.createdAtMs < 15_000 &&
-            Boolean(s.paddleTransactionId?.startsWith('txn_'))
-        )
-        .sort((a, b) => b.createdAtMs - a.createdAtMs)[0];
-      if (existingPending) {
-        return existingPending;
-      }
+    const existingPending = Array.from(params.org.billing.checkoutSessions.values())
+      .filter(
+        (s) =>
+          s.status === 'pending' &&
+          s.provider === 'paypal' &&
+          s.targetPlanId === params.planId &&
+          s.cadence === params.cadence &&
+          s.startWithTrial === params.startWithTrial &&
+          s.expiresAtMs > nowMs &&
+          nowMs - s.createdAtMs < 15_000 &&
+          Boolean(s.paypalSubscriptionId)
+      )
+      .sort((a, b) => b.createdAtMs - a.createdAtMs)[0];
+    if (existingPending) {
+      return existingPending;
     }
 
+    const adapter = this.paypalAdapterFactory();
     const sessionId = `chk_${crypto.randomBytes(7).toString('hex')}`;
     const cleanOrigin = params.originUrl.replace(/\/+$/, '');
     const successUrl = `${cleanOrigin}/?nav=billing&checkout=success&session=${encodeURIComponent(sessionId)}`;
@@ -643,7 +506,7 @@ export class BillingService {
       orgId: params.org.organization.id,
       initiatedByUid: params.actorUid,
       initiatedByEmail: params.actorEmail,
-      provider: adapter.id,
+      provider: 'paypal',
       targetPlanId: params.planId,
       cadence: params.cadence,
       startWithTrial: params.startWithTrial,
@@ -654,7 +517,8 @@ export class BillingService {
       currency: cfg.currency,
       status: 'pending',
       checkoutUrl: result.checkoutUrl,
-      paddleTransactionId: result.paddleTransactionId ?? null,
+      paypalSubscriptionId: result.paypalSubscriptionId ?? null,
+      paypalPlanId: result.paypalPlanId ?? null,
       isSandboxCheckout: result.isSandboxCheckout,
       createdAtMs: nowMs,
       expiresAtMs: nowMs + 30 * 60_000,
@@ -667,28 +531,199 @@ export class BillingService {
       action: 'BILLING_CHECKOUT_INITIATED',
       targetId: session.id,
       severity: 'LOW',
-      summary: `Created ${adapter.displayName} checkout session for ${params.planId} (${params.cadence}, trial=${params.startWithTrial}).`,
+      summary: `Created PayPal subscription checkout session for ${params.planId} (${params.cadence}, trial=${params.startWithTrial}).`,
     });
 
     return session;
   }
 
-  async createCustomerPortalSession(params: {
+  async verifyAndSyncPayPalSubscription(params: {
     org: BillingHostOrgContext;
-    originUrl: string;
-  }): Promise<{ portalUrl: string; isSandboxPortal: boolean; provider: string }> {
+    subscriptionId: string;
+    sessionId?: string;
+    actorUid: string;
+    actorEmail: string;
+    audit: BillingAuditAppender;
+    nowMs?: number;
+  }): Promise<{
+    verified: boolean;
+    activated: boolean;
+    remoteStatus: string;
+    subscription: OrgSubscriptionRecord;
+  }> {
+    const nowMs = params.nowMs ?? Date.now();
+    this.refreshSubscriptionLifecycle(params.org, nowMs);
+    const adapter = this.paypalAdapterFactory();
+    const details = await adapter.getSubscriptionDetails(params.subscriptionId);
+
+    const expectedSession = params.sessionId
+      ? params.org.billing.checkoutSessions.get(params.sessionId)
+      : Array.from(params.org.billing.checkoutSessions.values()).find(
+          (s) => s.paypalSubscriptionId === details.id
+        );
+
+    const orgMatchesCustomId = details.orgId && details.orgId === params.org.organization.id;
+    const orgMatchesSession = Boolean(expectedSession && expectedSession.orgId === params.org.organization.id);
+    const orgMatchesExistingSub =
+      params.org.billing.subscription.providerSubscriptionId === details.id;
+
+    if (!orgMatchesCustomId && !orgMatchesSession && !orgMatchesExistingSub) {
+      throw new BillingConfigurationError(
+        'SUBSCRIPTION_OWNERSHIP_UNVERIFIED',
+        'PayPal subscription does not belong to this organization.',
+        403
+      );
+    }
+
+    if (!details.planId || !details.cadence) {
+      throw new BillingConfigurationError(
+        'UNMAPPED_PAYPAL_PLAN',
+        `PayPal subscription plan "${details.paypalPlanId}" is not mapped to any SENTINEL tier.`,
+        400
+      );
+    }
+
     const sub = params.org.billing.subscription;
-    const providerId = sub.provider ?? this.getConfig().providerId;
-    const adapter =
-      providerId === 'paddle' ? this.paddleAdapterFactory() : getProviderAdapter(providerId);
-    const cleanOrigin = params.originUrl.replace(/\/+$/, '');
-    const res = await adapter.createPortalSession({
+    const prevStatus = sub.status;
+    const prevPlan = sub.planId;
+    sub.provider = 'paypal';
+    sub.providerSubscriptionId = details.id;
+    if (details.providerCustomerId) sub.providerCustomerId = details.providerCustomerId;
+    sub.lastPaymentMethodSummary = 'PayPal';
+    sub.updatedAtMs = nowMs;
+
+    if (details.remoteStatus === 'APPROVAL_PENDING' || details.remoteStatus === 'APPROVED') {
+      return {
+        verified: true,
+        activated: false,
+        remoteStatus: details.remoteStatus,
+        subscription: sub,
+      };
+    }
+
+    if (details.remoteStatus === 'SUSPENDED' || details.remoteStatus === 'CANCELLED' || details.remoteStatus === 'EXPIRED') {
+      sub.status =
+        details.remoteStatus === 'SUSPENDED'
+          ? 'suspended'
+          : details.remoteStatus === 'CANCELLED'
+            ? 'canceled'
+            : 'expired';
+      if (details.remoteStatus === 'CANCELLED') {
+        sub.canceledAtMs = sub.canceledAtMs ?? nowMs;
+      }
+      return {
+        verified: true,
+        activated: false,
+        remoteStatus: details.remoteStatus,
+        subscription: sub,
+      };
+    }
+
+    // PayPal server confirmed status === 'ACTIVE'
+    const caps = this.getCapabilities();
+    const isVerifiedTrial =
+      details.inTrial &&
+      details.planId === 'COMPANY' &&
+      caps.companyTrialEnabled &&
+      this.checkTrialEligibility(params.org, params.actorUid, params.actorEmail).eligible;
+
+    const hasVerifiedPayment =
+      typeof details.lastPaymentAmountCents === 'number' && details.lastPaymentAmountCents > 0;
+
+    if (!isVerifiedTrial && !hasVerifiedPayment && details.remoteStatus === 'ACTIVE') {
+      // PayPal ACTIVE subscription verified directly from PayPal REST API
+      // (Trial with $0 initial payment or active agreement where initial capture is settling via PAYMENT.SALE.COMPLETED)
+    }
+
+    const spec = getBillingPlanSpec(details.planId);
+    const periodLenMs = details.cadence === 'annual' ? YEAR_MS : MONTH_MS;
+
+    sub.planId = details.planId;
+    sub.cadence = details.cadence;
+    sub.pendingPlanId = null;
+    sub.cancelAtPeriodEnd = false;
+    sub.canceledAtMs = null;
+    sub.pastDueSinceMs = null;
+
+    if (isVerifiedTrial) {
+      sub.status = 'trialing';
+      sub.trialMode = 'payment_method_required';
+      sub.trialStartedAtMs = sub.trialStartedAtMs ?? nowMs;
+      sub.trialEndsAtMs = details.trialEndsAtMs ?? nowMs + caps.companyTrialDays * 86_400_000;
+      sub.currentPeriodStartMs = details.currentPeriodStartMs ?? nowMs;
+      sub.currentPeriodEndMs = sub.trialEndsAtMs;
+      this.recordTrialClaim(params.org.organization.id, params.actorUid, params.actorEmail, nowMs);
+    } else {
+      sub.status = 'active';
+      sub.trialEndsAtMs = null;
+      sub.currentPeriodStartMs = details.currentPeriodStartMs ?? nowMs;
+      sub.currentPeriodEndMs = details.currentPeriodEndMs ?? nowMs + periodLenMs;
+      if (hasVerifiedPayment) {
+        sub.lastPaymentStatus = 'succeeded';
+      }
+    }
+
+    params.org.organization.plan = details.planId;
+    params.org.organization.retentionDays = spec.auditRetentionDays;
+    params.org.organization.updatedAtMs = nowMs;
+
+    if (expectedSession && expectedSession.status === 'pending') {
+      expectedSession.status = 'completed';
+      expectedSession.completedAtMs = nowMs;
+    }
+
+    if (hasVerifiedPayment && details.lastPaymentAmountCents! > 0) {
+      const paymentTs = details.lastPaymentTimeMs ?? nowMs;
+      this.upsertInvoice(params.org, {
+        id: `inv_${crypto.randomBytes(6).toString('hex')}`,
+        orgId: params.org.organization.id,
+        provider: 'paypal',
+        providerInvoiceId: `pp_sub_${details.id}_${paymentTs}`,
+        subscriptionId: details.id,
+        planId: details.planId,
+        cadence: details.cadence,
+        amountCents: details.lastPaymentAmountCents!,
+        currency: details.lastPaymentCurrency || 'USD',
+        paymentMethodSummary: 'PayPal',
+        status: 'paid',
+        description: `${spec.name} (${details.cadence}) PayPal subscription payment`,
+        periodStartMs: sub.currentPeriodStartMs ?? nowMs,
+        periodEndMs: sub.currentPeriodEndMs ?? nowMs + periodLenMs,
+        hostedInvoiceUrl: null,
+        createdAtMs: paymentTs,
+      });
+    }
+
+    params.org.billing.events.unshift({
+      id: `bevt_${crypto.randomBytes(6).toString('hex')}`,
       orgId: params.org.organization.id,
-      providerCustomerId: sub.providerCustomerId,
-      providerSubscriptionId: sub.providerSubscriptionId,
-      returnUrl: `${cleanOrigin}/?nav=billing`,
+      provider: 'paypal',
+      providerEventId: `pp_verify_${details.id}_${nowMs}`,
+      eventType: 'subscription.server_verified',
+      summary: `Server-verified PayPal subscription ${details.id} (${spec.name}, status=${sub.status}).`,
+      statusBefore: prevStatus,
+      statusAfter: sub.status,
+      planBefore: prevPlan,
+      planAfter: sub.planId,
+      eventTimestampMs: nowMs,
+      receivedAtMs: nowMs,
     });
-    return { ...res, provider: adapter.displayName };
+
+    await params.audit({
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      action: 'BILLING_PAYPAL_SUBSCRIPTION_VERIFIED',
+      targetId: details.id,
+      severity: 'LOW',
+      summary: `Verified PayPal subscription ${details.id} on ${spec.name} (${sub.status}).`,
+    });
+
+    return {
+      verified: true,
+      activated: sub.status === 'active' || sub.status === 'trialing',
+      remoteStatus: details.remoteStatus,
+      subscription: sub,
+    };
   }
 
   async changeSubscriptionPlan(params: {
@@ -708,7 +743,7 @@ export class BillingService {
     if (sub.status !== 'active' && sub.status !== 'trialing') {
       throw new BillingConfigurationError(
         'NO_ACTIVE_SUBSCRIPTION',
-        `Cannot switch plans directly while subscription status is "${sub.status}". Complete checkout first.`,
+        `Cannot switch plans directly while subscription status is "${sub.status}". Complete PayPal checkout first.`,
         409
       );
     }
@@ -738,112 +773,48 @@ export class BillingService {
       );
     }
 
+    if (!sub.providerSubscriptionId) {
+      throw new BillingConfigurationError(
+        'MISSING_PAYPAL_SUBSCRIPTION',
+        'No active PayPal subscription ID is bound to this workspace.',
+        409
+      );
+    }
+
     const prevPlan = sub.planId;
     const prevStatus = sub.status;
     const upgrade = isPlanUpgrade(prevPlan, params.targetPlanId);
-    const effectiveMode =
-      !upgrade && params.effectiveAt === 'period_end' && sub.status === 'active'
-        ? 'period_end'
-        : 'immediate';
 
-    let remoteSync: Awaited<ReturnType<PaddleProviderAdapter['updateRemoteSubscriptionPlan']>> = null;
-    if (
-      sub.provider === 'paddle' &&
-      sub.providerSubscriptionId &&
-      sub.providerSubscriptionId.startsWith('sub_')
-    ) {
-      remoteSync = await this.paddleAdapterFactory().updateRemoteSubscriptionPlan({
-        providerSubscriptionId: sub.providerSubscriptionId,
-        planId: params.targetPlanId,
-        cadence: nextCadence,
-        effectiveAt: effectiveMode,
-        orgId: params.org.organization.id,
-      });
-    }
+    const revision = await this.paypalAdapterFactory().reviseRemoteSubscriptionPlan({
+      providerSubscriptionId: sub.providerSubscriptionId,
+      planId: params.targetPlanId,
+      cadence: nextCadence,
+    });
 
-    const cfg = this.getConfig();
-    if (effectiveMode === 'period_end') {
+    if (revision.approvalRequiredUrl) {
       sub.pendingPlanId = params.targetPlanId;
-      sub.cadence = nextCadence;
-      if (remoteSync) {
-        if (remoteSync.currentPeriodStartMs) sub.currentPeriodStartMs = remoteSync.currentPeriodStartMs;
-        if (remoteSync.currentPeriodEndMs) sub.currentPeriodEndMs = remoteSync.currentPeriodEndMs;
-      }
       sub.updatedAtMs = nowMs;
-      params.org.billing.events.unshift({
-        id: `bevt_${crypto.randomBytes(6).toString('hex')}`,
-        orgId: params.org.organization.id,
-        provider: sub.provider ?? cfg.providerId,
-        providerEventId: `local_plan_sched_${nowMs}`,
-        eventType: 'subscription.downgrade_scheduled',
-        summary: `Scheduled downgrade from ${prevPlan} to ${params.targetPlanId} at end of current billing period.`,
-        statusBefore: prevStatus,
-        statusAfter: sub.status,
-        planBefore: prevPlan,
-        planAfter: prevPlan,
-        eventTimestampMs: nowMs,
-        receivedAtMs: nowMs,
-      });
-      await params.audit({
-        actorUid: params.actorUid,
-        actorEmail: params.actorEmail,
-        action: 'BILLING_DOWNGRADE_SCHEDULED',
-        targetId: params.org.organization.id,
-        severity: 'MEDIUM',
-        summary: `Scheduled downgrade from ${prevPlan} to ${params.targetPlanId} at period end.`,
-      });
-      return { subscription: sub, changeType: 'scheduled_downgrade' as const, invoice: null };
+      return {
+        subscription: sub,
+        changeType: 'approval_required' as const,
+        approvalUrl: revision.approvalRequiredUrl,
+        invoice: null,
+      };
     }
 
-    const oldPricing = computePlanPricing(prevPlan, sub.cadence);
-    const newPricing = computePlanPricing(params.targetPlanId, nextCadence);
-
-    let generatedInvoice: BillingInvoiceRecord | null = null;
-    if (
-      sub.provider !== 'paddle' &&
-      sub.status === 'active' &&
-      upgrade &&
-      newPricing.billedAmountCents &&
-      oldPricing.billedAmountCents
-    ) {
-      const prorationCents = Math.max(0, newPricing.billedAmountCents - oldPricing.billedAmountCents);
-      if (prorationCents > 0) {
-        generatedInvoice = {
-          id: `inv_${crypto.randomBytes(6).toString('hex')}`,
-          orgId: params.org.organization.id,
-          provider: sub.provider ?? cfg.providerId,
-          providerInvoiceId: `prorate_${crypto.randomBytes(5).toString('hex')}`,
-          subscriptionId: sub.providerSubscriptionId,
-          planId: params.targetPlanId,
-          cadence: nextCadence,
-          amountCents: prorationCents,
-          currency: cfg.currency,
-          status: 'paid',
-          description: `Prorated upgrade difference (${prevPlan} -> ${params.targetPlanId})`,
-          periodStartMs: nowMs,
-          periodEndMs: sub.currentPeriodEndMs ?? nowMs + (nextCadence === 'annual' ? YEAR_MS : MONTH_MS),
-          hostedInvoiceUrl: null,
-          createdAtMs: nowMs,
-        };
-        params.org.billing.invoices.unshift(generatedInvoice);
-      }
-    }
-
-    const authoritativePlan = remoteSync?.planId ?? params.targetPlanId;
-    const authoritativeCadence = remoteSync?.cadence ?? nextCadence;
+    const authoritativePlan = revision.subscription?.planId ?? params.targetPlanId;
+    const authoritativeCadence = revision.subscription?.cadence ?? nextCadence;
     const authoritativeSpec = getBillingPlanSpec(authoritativePlan);
-    if (remoteSync) {
-      if (remoteSync.status === 'active' || remoteSync.status === 'trialing' || remoteSync.status === 'past_due' || remoteSync.status === 'canceled') {
-        sub.status = remoteSync.status;
-      }
-      if (remoteSync.currentPeriodStartMs) sub.currentPeriodStartMs = remoteSync.currentPeriodStartMs;
-      if (remoteSync.currentPeriodEndMs) sub.currentPeriodEndMs = remoteSync.currentPeriodEndMs;
-      sub.cancelAtPeriodEnd = remoteSync.cancelAtPeriodEnd;
-    }
 
     sub.planId = authoritativePlan;
     sub.pendingPlanId = null;
     sub.cadence = authoritativeCadence;
+    if (revision.subscription?.currentPeriodStartMs) {
+      sub.currentPeriodStartMs = revision.subscription.currentPeriodStartMs;
+    }
+    if (revision.subscription?.currentPeriodEndMs) {
+      sub.currentPeriodEndMs = revision.subscription.currentPeriodEndMs;
+    }
     sub.updatedAtMs = nowMs;
     params.org.organization.plan = authoritativePlan;
     params.org.organization.retentionDays = authoritativeSpec.auditRetentionDays;
@@ -852,10 +823,10 @@ export class BillingService {
     params.org.billing.events.unshift({
       id: `bevt_${crypto.randomBytes(6).toString('hex')}`,
       orgId: params.org.organization.id,
-      provider: sub.provider ?? cfg.providerId,
-      providerEventId: `local_plan_chg_${nowMs}`,
+      provider: 'paypal',
+      providerEventId: `pp_plan_rev_${nowMs}`,
       eventType: upgrade ? 'subscription.upgraded' : 'subscription.downgraded',
-      summary: `${upgrade ? 'Upgraded' : 'Changed'} subscription from ${prevPlan} to ${authoritativePlan} (${authoritativeCadence}).`,
+      summary: `${upgrade ? 'Upgraded' : 'Changed'} PayPal subscription from ${prevPlan} to ${authoritativePlan} (${authoritativeCadence}).`,
       statusBefore: prevStatus,
       statusAfter: sub.status,
       planBefore: prevPlan,
@@ -870,13 +841,14 @@ export class BillingService {
       action: upgrade ? 'BILLING_PLAN_UPGRADED' : 'BILLING_PLAN_DOWNGRADED',
       targetId: params.org.organization.id,
       severity: 'MEDIUM',
-      summary: `${upgrade ? 'Upgraded' : 'Downgraded'} workspace subscription from ${prevPlan} to ${authoritativePlan} (${authoritativeCadence}).`,
+      summary: `${upgrade ? 'Upgraded' : 'Downgraded'} PayPal subscription from ${prevPlan} to ${authoritativePlan} (${authoritativeCadence}).`,
     });
 
     return {
       subscription: sub,
       changeType: upgrade ? ('upgraded' as const) : ('downgraded' as const),
-      invoice: generatedInvoice,
+      approvalUrl: null,
+      invoice: null,
     };
   }
 
@@ -902,56 +874,31 @@ export class BillingService {
     }
 
     const prevStatus = sub.status;
-    let remoteCancelSync: Awaited<ReturnType<PaddleProviderAdapter['cancelRemoteSubscription']>> =
-      null;
-    if (
-      sub.provider === 'paddle' &&
-      sub.providerSubscriptionId &&
-      sub.providerSubscriptionId.startsWith('sub_')
-    ) {
-      remoteCancelSync = await this.paddleAdapterFactory().cancelRemoteSubscription({
+    if (sub.providerSubscriptionId) {
+      await this.paypalAdapterFactory().cancelRemoteSubscription({
         providerSubscriptionId: sub.providerSubscriptionId,
-        immediate: Boolean(params.immediate || sub.status === 'trialing' || sub.status === 'past_due'),
+        reason: params.reason,
       });
     }
 
-    if (remoteCancelSync) {
-      if (remoteCancelSync.status === 'canceled') {
-        sub.status = 'canceled';
-        sub.cancelAtPeriodEnd = false;
-        sub.canceledAtMs = remoteCancelSync.canceledAtMs ?? nowMs;
-        sub.pendingPlanId = null;
-      } else {
-        sub.cancelAtPeriodEnd = remoteCancelSync.cancelAtPeriodEnd;
-        sub.canceledAtMs = remoteCancelSync.canceledAtMs ?? nowMs;
-        if (remoteCancelSync.currentPeriodEndMs) {
-          sub.currentPeriodEndMs = remoteCancelSync.currentPeriodEndMs;
-        }
-      }
-    } else if (params.immediate || sub.status === 'trialing' || sub.status === 'past_due') {
-      sub.status = 'canceled';
-      sub.cancelAtPeriodEnd = false;
-      sub.canceledAtMs = nowMs;
-      sub.pendingPlanId = null;
-    } else {
-      sub.cancelAtPeriodEnd = true;
-      sub.canceledAtMs = nowMs;
-    }
+    // PayPal subscription cancellation via /cancel terminates recurring agreement immediately
+    sub.status = 'canceled';
+    sub.cancelAtPeriodEnd = false;
+    sub.canceledAtMs = nowMs;
+    sub.pendingPlanId = null;
     sub.updatedAtMs = nowMs;
 
-    const summary = sub.cancelAtPeriodEnd
-      ? `Scheduled subscription cancellation at period end (${new Date(sub.currentPeriodEndMs ?? nowMs).toISOString()}).`
-      : `Canceled subscription immediately (${params.reason || 'Admin requested'}).`;
+    const summary = `Canceled PayPal subscription (${params.reason || 'Admin requested'}).`;
 
     params.org.billing.events.unshift({
       id: `bevt_${crypto.randomBytes(6).toString('hex')}`,
       orgId: params.org.organization.id,
-      provider: sub.provider ?? this.getConfig().providerId,
-      providerEventId: `local_cancel_${nowMs}`,
+      provider: 'paypal',
+      providerEventId: `pp_cancel_${nowMs}`,
       eventType: 'subscription.canceled',
       summary,
       statusBefore: prevStatus,
-      statusAfter: sub.status,
+      statusAfter: 'canceled',
       planBefore: sub.planId,
       planAfter: sub.planId,
       eventTimestampMs: nowMs,
@@ -971,7 +918,6 @@ export class BillingService {
   }
 
   async processWebhookRequest(params: {
-    providerParam: string;
     rawBody: string;
     headers: IncomingHttpHeaders;
     resolveOrg: (orgId: string) => BillingHostOrgContext | undefined;
@@ -999,24 +945,7 @@ export class BillingService {
     subscription: OrgSubscriptionRecord;
   }> {
     const nowMs = params.nowMs ?? Date.now();
-    const cleanProvider = params.providerParam.trim().toLowerCase();
-    if (
-      cleanProvider !== 'paddle' &&
-      cleanProvider !== 'stripe' &&
-      cleanProvider !== 'paypal' &&
-      cleanProvider !== 'mock'
-    ) {
-      throw new BillingConfigurationError(
-        'UNKNOWN_BILLING_PROVIDER',
-        `Unknown billing provider "${params.providerParam}".`,
-        400
-      );
-    }
-
-    const adapter =
-      cleanProvider === 'paddle'
-        ? this.paddleAdapterFactory()
-        : getProviderAdapter(cleanProvider);
+    const adapter = this.paypalAdapterFactory();
     const verified = await adapter.verifyWebhook(params.rawBody, params.headers, nowMs);
 
     const dedupeKey = `${verified.provider}:${verified.providerEventId}`;
@@ -1032,7 +961,7 @@ export class BillingService {
       if (refMatch?.ambiguous) {
         throw new BillingConfigurationError(
           'AMBIGUOUS_TENANT_MAPPING',
-          'Webhook matched multiple organizations by provider subscription or customer ID.',
+          'PayPal webhook matched multiple organizations by subscription or payer ID.',
           409
         );
       }
@@ -1043,8 +972,8 @@ export class BillingService {
       throw new BillingConfigurationError(
         verified.orgId ? 'ORG_NOT_FOUND' : 'MISSING_TENANT_METADATA',
         verified.orgId
-          ? `Target organization "${verified.orgId}" not found for webhook.`
-          : 'Webhook payload did not match an organization via custom_data.orgId or stored provider references.',
+          ? `Target organization "${verified.orgId}" not found for PayPal webhook.`
+          : 'PayPal webhook payload did not match an organization via custom_id or stored subscription references.',
         verified.orgId ? 404 : 400
       );
     }
@@ -1071,10 +1000,10 @@ export class BillingService {
       org.billing.events.unshift({
         id: `bevt_${crypto.randomBytes(6).toString('hex')}`,
         orgId: org.organization.id,
-        provider: verified.provider,
+        provider: 'paypal',
         providerEventId: verified.providerEventId,
         eventType: `${verified.canonicalType}:stale_ignored`,
-        summary: `Ignored out-of-order stale webhook (${verified.rawEventType}, ts=${verified.eventTimestampMs} < latest=${sub.lastWebhookEventAtMs}).`,
+        summary: `Ignored out-of-order stale PayPal webhook (${verified.rawEventType}, ts=${verified.eventTimestampMs} < latest=${sub.lastWebhookEventAtMs}).`,
         statusBefore,
         statusAfter: sub.status,
         planBefore,
@@ -1098,7 +1027,7 @@ export class BillingService {
     if (verified.providerCustomerId) sub.providerCustomerId = verified.providerCustomerId;
     if (verified.providerSubscriptionId) sub.providerSubscriptionId = verified.providerSubscriptionId;
     if (verified.paymentMethodSummary) sub.lastPaymentMethodSummary = verified.paymentMethodSummary;
-    sub.provider = verified.provider;
+    sub.provider = 'paypal';
     sub.lastWebhookEventId = verified.providerEventId;
     sub.lastWebhookEventAtMs = verified.eventTimestampMs;
     sub.updatedAtMs = nowMs;
@@ -1107,25 +1036,42 @@ export class BillingService {
     if (verified.checkoutSessionId) {
       matchedCheckoutSession = org.billing.checkoutSessions.get(verified.checkoutSessionId);
       if (matchedCheckoutSession) {
-        matchedCheckoutSession.status =
-          verified.canonicalType === 'invoice.payment_failed' ? 'failed' : 'completed';
-        matchedCheckoutSession.completedAtMs = nowMs;
+        if (verified.canonicalType === 'invoice.payment_failed') {
+          matchedCheckoutSession.status = 'failed';
+          matchedCheckoutSession.completedAtMs = nowMs;
+        } else if (
+          verified.canonicalType === 'subscription.activated' ||
+          verified.canonicalType === 'invoice.paid'
+        ) {
+          matchedCheckoutSession.status = 'completed';
+          matchedCheckoutSession.completedAtMs = nowMs;
+        }
       }
     }
 
-    let summary = `Processed ${verified.provider} webhook ${verified.rawEventType}.`;
+    let summary = `Processed PayPal webhook ${verified.rawEventType}.`;
 
     switch (verified.canonicalType) {
-      case 'checkout.completed':
+      case 'subscription.created': {
+        // Subscription created in PayPal is APPROVAL_PENDING — NEVER activate paid access here
+        summary = `Recorded PayPal subscription creation (${verified.providerSubscriptionId || 'pending'}); awaiting payment/activation.`;
+        break;
+      }
+
       case 'subscription.activated': {
+        const caps = this.getCapabilities();
         const isTrialing =
-          typeof verified.trialEndsAtMs === 'number' && verified.trialEndsAtMs > nowMs;
+          typeof verified.trialEndsAtMs === 'number' &&
+          verified.trialEndsAtMs > nowMs &&
+          targetPlan === 'COMPANY' &&
+          caps.companyTrialEnabled;
         sub.planId = targetPlan;
         sub.cadence = targetCadence;
         sub.pendingPlanId = null;
         sub.cancelAtPeriodEnd = false;
         sub.canceledAtMs = null;
         sub.pastDueSinceMs = null;
+
         if (isTrialing) {
           sub.status = 'trialing';
           sub.trialMode = 'payment_method_required';
@@ -1141,47 +1087,41 @@ export class BillingService {
           );
         } else {
           sub.status = 'active';
+          sub.trialEndsAtMs = null;
           sub.currentPeriodStartMs = verified.currentPeriodStartMs ?? verified.eventTimestampMs;
           sub.currentPeriodEndMs =
-            verified.currentPeriodEndMs ?? (sub.currentPeriodStartMs + periodLenMs);
+            verified.currentPeriodEndMs ?? sub.currentPeriodStartMs + periodLenMs;
           sub.lastPaymentStatus = 'succeeded';
         }
+
         const spec = getBillingPlanSpec(targetPlan);
         org.organization.plan = targetPlan;
         org.organization.retentionDays = spec.auditRetentionDays;
         org.organization.updatedAtMs = nowMs;
 
-        const pricing = computePlanPricing(targetPlan, targetCadence);
-        const chargedCents =
-          typeof verified.amountCents === 'number'
-            ? verified.amountCents
-            : isTrialing
-              ? 0
-              : pricing.billedAmountCents ?? 0;
+        const chargedCents = typeof verified.amountCents === 'number' ? verified.amountCents : 0;
         if (!isTrialing && chargedCents > 0) {
           this.upsertInvoice(org, {
             id: `inv_${crypto.randomBytes(6).toString('hex')}`,
             orgId: org.organization.id,
-            provider: verified.provider,
+            provider: 'paypal',
             providerInvoiceId:
-              verified.providerInvoiceId || `inv_chk_${verified.providerEventId}`,
+              verified.providerInvoiceId || `pp_act_${verified.providerEventId}`,
             subscriptionId: sub.providerSubscriptionId,
             planId: targetPlan,
             cadence: targetCadence,
-            subtotalCents: verified.subtotalCents,
-            taxCents: verified.taxCents,
             amountCents: chargedCents,
             currency: verified.currency || cfg.currency,
-            paymentMethodSummary: verified.paymentMethodSummary ?? sub.lastPaymentMethodSummary,
+            paymentMethodSummary: 'PayPal',
             status: 'paid',
-            description: `${spec.name} plan (${targetCadence}) activation`,
+            description: `${spec.name} (${targetCadence}) subscription activation`,
             periodStartMs: sub.currentPeriodStartMs ?? nowMs,
             periodEndMs: sub.currentPeriodEndMs ?? nowMs + periodLenMs,
-            hostedInvoiceUrl: verified.hostedInvoiceUrl ?? null,
+            hostedInvoiceUrl: null,
             createdAtMs: verified.eventTimestampMs,
           });
         }
-        summary = `${isTrialing ? 'Trial' : 'Subscription'} activated for ${spec.name} (${targetCadence}) via ${verified.provider}.`;
+        summary = `${isTrialing ? 'Trial' : 'Subscription'} activated for ${spec.name} (${targetCadence}) via PayPal.`;
         break;
       }
 
@@ -1193,12 +1133,13 @@ export class BillingService {
         sub.pendingPlanId = null;
         sub.cadence = targetCadence;
         sub.status = 'active';
+        sub.trialEndsAtMs = null;
         sub.pastDueSinceMs = null;
         sub.cancelAtPeriodEnd = false;
         sub.lastPaymentStatus = 'succeeded';
         sub.currentPeriodStartMs = verified.currentPeriodStartMs ?? verified.eventTimestampMs;
         sub.currentPeriodEndMs =
-          verified.currentPeriodEndMs ?? (sub.currentPeriodStartMs + periodLenMs);
+          verified.currentPeriodEndMs ?? sub.currentPeriodStartMs + periodLenMs;
         org.organization.plan = effectivePlan;
         org.organization.retentionDays = spec.auditRetentionDays;
         org.organization.updatedAtMs = nowMs;
@@ -1210,29 +1151,26 @@ export class BillingService {
         this.upsertInvoice(org, {
           id: `inv_${crypto.randomBytes(6).toString('hex')}`,
           orgId: org.organization.id,
-          provider: verified.provider,
-          providerInvoiceId: verified.providerInvoiceId || `inv_${verified.providerEventId}`,
+          provider: 'paypal',
+          providerInvoiceId: verified.providerInvoiceId || `pp_sale_${verified.providerEventId}`,
           subscriptionId: sub.providerSubscriptionId,
           planId: effectivePlan,
           cadence: targetCadence,
-          subtotalCents: verified.subtotalCents,
-          taxCents: verified.taxCents,
           amountCents,
           currency: verified.currency || cfg.currency,
-          paymentMethodSummary: verified.paymentMethodSummary ?? sub.lastPaymentMethodSummary,
+          paymentMethodSummary: 'PayPal',
           status: 'paid',
-          description: `${spec.name} (${targetCadence}) subscription invoice`,
+          description: `${spec.name} (${targetCadence}) PayPal renewal payment`,
           periodStartMs: sub.currentPeriodStartMs,
           periodEndMs: sub.currentPeriodEndMs,
-          hostedInvoiceUrl: verified.hostedInvoiceUrl ?? null,
+          hostedInvoiceUrl: null,
           createdAtMs: verified.eventTimestampMs,
         });
-        summary = `Verified payment for ${spec.name} (${targetCadence}) — ${formatCentsAmount(amountCents, verified.currency || cfg.currency)}.`;
+        summary = `Verified PayPal payment for ${spec.name} (${targetCadence}) — ${formatCentsAmount(amountCents, verified.currency || cfg.currency)}.`;
         break;
       }
 
-      case 'invoice.payment_failed':
-      case 'subscription.past_due': {
+      case 'invoice.payment_failed': {
         sub.status = 'past_due';
         sub.pastDueSinceMs = sub.pastDueSinceMs ?? verified.eventTimestampMs;
         sub.lastPaymentStatus = 'failed';
@@ -1241,22 +1179,23 @@ export class BillingService {
           this.upsertInvoice(org, {
             id: `inv_${crypto.randomBytes(6).toString('hex')}`,
             orgId: org.organization.id,
-            provider: verified.provider,
-            providerInvoiceId: verified.providerInvoiceId || `inv_fail_${verified.providerEventId}`,
+            provider: 'paypal',
+            providerInvoiceId: verified.providerInvoiceId || `pp_fail_${verified.providerEventId}`,
             subscriptionId: sub.providerSubscriptionId,
             planId: sub.planId,
             cadence: sub.cadence,
             amountCents: verified.amountCents ?? pricing.billedAmountCents ?? 0,
             currency: verified.currency || cfg.currency,
+            paymentMethodSummary: 'PayPal',
             status: 'failed',
-            description: `Payment failed for ${getBillingPlanSpec(sub.planId).name} renewal`,
+            description: `PayPal payment denied for ${getBillingPlanSpec(sub.planId).name}`,
             periodStartMs: sub.currentPeriodStartMs ?? verified.eventTimestampMs,
             periodEndMs: sub.currentPeriodEndMs ?? verified.eventTimestampMs + periodLenMs,
-            hostedInvoiceUrl: verified.hostedInvoiceUrl ?? null,
+            hostedInvoiceUrl: null,
             createdAtMs: verified.eventTimestampMs,
           });
         }
-        summary = `Payment failed; subscription moved to past_due.`;
+        summary = `PayPal payment denied; subscription moved to past_due.`;
         break;
       }
 
@@ -1270,12 +1209,13 @@ export class BillingService {
           sub.status = 'active';
           sub.pastDueSinceMs = null;
           sub.trialEndsAtMs = null;
-        } else if (verified.remoteStatus === 'trialing') {
-          sub.status = 'trialing';
-          if (verified.trialEndsAtMs) sub.trialEndsAtMs = verified.trialEndsAtMs;
-        }
-        if (verified.cancelAtPeriodEnd !== undefined) {
-          sub.cancelAtPeriodEnd = verified.cancelAtPeriodEnd;
+        } else if (verified.remoteStatus === 'suspended') {
+          sub.status = 'suspended';
+        } else if (verified.remoteStatus === 'canceled') {
+          sub.status = 'canceled';
+          sub.canceledAtMs = verified.eventTimestampMs;
+        } else if (verified.remoteStatus === 'expired') {
+          sub.status = 'expired';
         }
         if (verified.currentPeriodStartMs) sub.currentPeriodStartMs = verified.currentPeriodStartMs;
         if (verified.currentPeriodEndMs) sub.currentPeriodEndMs = verified.currentPeriodEndMs;
@@ -1283,21 +1223,30 @@ export class BillingService {
         org.organization.plan = targetPlan;
         org.organization.retentionDays = spec.auditRetentionDays;
         org.organization.updatedAtMs = nowMs;
-        summary = `Updated subscription to ${spec.name} (${targetCadence}, status=${sub.status}).`;
+        summary = `Updated PayPal subscription to ${spec.name} (${targetCadence}, status=${sub.status}).`;
+        break;
+      }
+
+      case 'subscription.suspended': {
+        sub.status = 'suspended';
+        sub.pendingPlanId = null;
+        summary = `PayPal subscription suspended; agent registration & execution capabilities paused.`;
+        break;
+      }
+
+      case 'subscription.expired': {
+        sub.status = 'expired';
+        sub.pendingPlanId = null;
+        summary = `PayPal subscription expired.`;
         break;
       }
 
       case 'subscription.canceled': {
-        if (verified.cancelAtPeriodEnd) {
-          sub.cancelAtPeriodEnd = true;
-          sub.canceledAtMs = verified.eventTimestampMs;
-          summary = `Subscription set to cancel at end of billing period.`;
-        } else {
-          sub.status = 'canceled';
-          sub.cancelAtPeriodEnd = false;
-          sub.canceledAtMs = verified.eventTimestampMs;
-          summary = `Subscription canceled via ${verified.provider} webhook.`;
-        }
+        sub.status = 'canceled';
+        sub.cancelAtPeriodEnd = false;
+        sub.canceledAtMs = verified.eventTimestampMs;
+        sub.pendingPlanId = null;
+        summary = `Subscription canceled via PayPal webhook.`;
         break;
       }
 
@@ -1314,23 +1263,24 @@ export class BillingService {
           this.upsertInvoice(org, {
             id: `inv_${crypto.randomBytes(6).toString('hex')}`,
             orgId: org.organization.id,
-            provider: verified.provider,
-            providerInvoiceId: verified.providerInvoiceId || `inv_ref_${verified.providerEventId}`,
+            provider: 'paypal',
+            providerInvoiceId: verified.providerInvoiceId || `pp_ref_${verified.providerEventId}`,
             subscriptionId: sub.providerSubscriptionId,
             planId: sub.planId,
             cadence: sub.cadence,
             amountCents: refundCents,
             refundedAmountCents: refundCents,
             currency: verified.currency || cfg.currency,
+            paymentMethodSummary: 'PayPal',
             status: 'refunded',
-            description: `Refund processed for ${getBillingPlanSpec(sub.planId).name}`,
+            description: `PayPal refund processed for ${getBillingPlanSpec(sub.planId).name}`,
             periodStartMs: sub.currentPeriodStartMs ?? verified.eventTimestampMs,
             periodEndMs: sub.currentPeriodEndMs ?? verified.eventTimestampMs,
             hostedInvoiceUrl: null,
             createdAtMs: verified.eventTimestampMs,
           });
         }
-        summary = `Recorded refund of $${((refundCents || existingInv?.amountCents || 0) / 100).toFixed(2)} ${verified.currency || cfg.currency}.`;
+        summary = `Recorded PayPal refund of ${formatCentsAmount(refundCents || existingInv?.amountCents || 0, verified.currency || cfg.currency)}.`;
         break;
       }
     }
@@ -1338,7 +1288,7 @@ export class BillingService {
     org.billing.events.unshift({
       id: `bevt_${crypto.randomBytes(6).toString('hex')}`,
       orgId: org.organization.id,
-      provider: verified.provider,
+      provider: 'paypal',
       providerEventId: verified.providerEventId,
       eventType: verified.canonicalType,
       summary,
@@ -1351,13 +1301,14 @@ export class BillingService {
     });
 
     await params.appendOrgAudit(org, {
-      actorUid: `billing:${verified.provider}`,
-      actorEmail: `${verified.provider}-webhook@sentinel.billing`,
+      actorUid: 'billing:paypal',
+      actorEmail: 'paypal-webhook@sentinel.billing',
       action: `BILLING_${verified.canonicalType.replace('.', '_').toUpperCase()}`,
       targetId: verified.providerEventId,
       severity:
         verified.canonicalType === 'invoice.payment_failed' ||
-        verified.canonicalType === 'subscription.past_due'
+        verified.canonicalType === 'subscription.suspended' ||
+        verified.canonicalType === 'subscription.canceled'
           ? 'HIGH'
           : 'LOW',
       summary,
@@ -1382,173 +1333,5 @@ export class BillingService {
     if (existing) return;
     org.billing.invoices.unshift(normalized);
     if (org.billing.invoices.length > 200) org.billing.invoices.pop();
-  }
-
-  async simulateSandboxEvent(params: {
-    org: BillingHostOrgContext;
-    action:
-      | 'complete_checkout'
-      | 'fail_checkout'
-      | 'renew'
-      | 'payment_failed'
-      | 'refund_latest'
-      | 'expire_trial'
-      | 'cancel_immediate';
-    checkoutSessionId?: string;
-    actorUid: string;
-    actorEmail: string;
-    appendOrgAudit: (
-      org: BillingHostOrgContext,
-      entry: {
-        actorUid: string;
-        actorEmail: string;
-        action: string;
-        targetId: string;
-        severity: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
-        summary: string;
-      }
-    ) => Promise<void>;
-    nowMs?: number;
-  }) {
-    if (process.env.NODE_ENV === 'production') {
-      throw new BillingConfigurationError(
-        'MOCK_DISABLED_IN_PRODUCTION',
-        'Sandbox billing simulation is strictly disabled in production.',
-        403
-      );
-    }
-    const cfg = this.getConfig();
-    if (cfg.providerId !== 'mock') {
-      throw new BillingConfigurationError(
-        'SANDBOX_SIMULATION_REQUIRES_MOCK_PROVIDER',
-        `Sandbox simulation requires active provider "mock" (currently "${cfg.providerId}").`,
-        400
-      );
-    }
-
-    const nowMs = params.nowMs ?? Date.now();
-    const mockAdapter = new MockSandboxProviderAdapter();
-
-    if (params.action === 'expire_trial') {
-      const sub = params.org.billing.subscription;
-      if (sub.status !== 'trialing') {
-        throw new BillingConfigurationError(
-          'NO_ACTIVE_TRIAL',
-          'Organization is not currently in a free trial.',
-          409
-        );
-      }
-      sub.trialEndsAtMs = nowMs - 1000;
-      this.refreshSubscriptionLifecycle(params.org, nowMs);
-      await params.appendOrgAudit(params.org, {
-        actorUid: params.actorUid,
-        actorEmail: params.actorEmail,
-        action: 'BILLING_TRIAL_EXPIRED',
-        targetId: params.org.organization.id,
-        severity: 'MEDIUM',
-        summary: `7-day free trial transitioned to expired state.`,
-      });
-      return { simulated: true, subscription: sub };
-    }
-
-    let eventType: CanonicalBillingEventType;
-    let planId: SaasPlanId = params.org.billing.subscription.planId;
-    let cadence: BillingCadence = params.org.billing.subscription.cadence;
-    let trialEndsAtMs: number | null | undefined;
-    let amountCents: number | undefined;
-    let providerInvoiceId: string | undefined;
-    const checkoutSessionId = params.checkoutSessionId;
-
-    if (params.action === 'complete_checkout' || params.action === 'fail_checkout') {
-      const session = checkoutSessionId
-        ? params.org.billing.checkoutSessions.get(checkoutSessionId)
-        : Array.from(params.org.billing.checkoutSessions.values()).find(
-            (s) => s.status === 'pending'
-          );
-      if (!session) {
-        throw new BillingConfigurationError(
-          'CHECKOUT_SESSION_NOT_FOUND',
-          'No pending checkout session found to simulate.',
-          404
-        );
-      }
-      planId = session.targetPlanId;
-      cadence = session.cadence;
-      if (params.action === 'fail_checkout') {
-        eventType = 'invoice.payment_failed';
-        amountCents = session.amountCents;
-      } else {
-        eventType = 'checkout.completed';
-        if (session.startWithTrial) {
-          const caps = this.getCapabilities();
-          const days = caps.companyTrialDays || cfg.trialDays || 7;
-          trialEndsAtMs = nowMs + days * 86_400_000;
-          amountCents = 0;
-          this.recordTrialClaim(
-            params.org.organization.id,
-            params.actorUid,
-            params.actorEmail,
-            nowMs
-          );
-        } else {
-          amountCents = session.amountCents;
-        }
-      }
-    } else if (params.action === 'renew') {
-      eventType = 'invoice.paid';
-      amountCents =
-        computePlanPricing(planId, cadence).billedAmountCents ?? 0;
-    } else if (params.action === 'payment_failed') {
-      eventType = 'invoice.payment_failed';
-    } else if (params.action === 'refund_latest') {
-      const latestPaid = params.org.billing.invoices.find((i) => i.status === 'paid');
-      if (!latestPaid) {
-        throw new BillingConfigurationError(
-          'NO_PAID_INVOICE_TO_REFUND',
-          'No paid invoice exists to refund.',
-          409
-        );
-      }
-      eventType = 'invoice.refunded';
-      providerInvoiceId = latestPaid.providerInvoiceId;
-      amountCents = latestPaid.amountCents;
-    } else {
-      eventType = 'subscription.canceled';
-    }
-
-    const payload = JSON.stringify({
-      id: `mevt_${crypto.randomBytes(6).toString('hex')}`,
-      type: eventType,
-      eventTimestampMs: nowMs,
-      orgId: params.org.organization.id,
-      planId,
-      cadence,
-      providerCustomerId:
-        params.org.billing.subscription.providerCustomerId ||
-        `mock_cus_${params.org.organization.id}`,
-      providerSubscriptionId:
-        params.org.billing.subscription.providerSubscriptionId ||
-        `mock_sub_${params.org.organization.id}`,
-      providerInvoiceId,
-      amountCents,
-      trialEndsAtMs,
-      checkoutSessionId,
-    });
-    const sigHeader = mockAdapter.signWebhookPayload(payload, nowMs);
-
-    const processed = await this.processWebhookRequest({
-      providerParam: 'mock',
-      rawBody: payload,
-      headers: { 'x-sentinel-mock-signature': sigHeader },
-      resolveOrg: () => params.org,
-      appendOrgAudit: params.appendOrgAudit,
-      nowMs,
-    });
-
-    return {
-      simulated: true,
-      subscription: processed.subscription,
-      eventType,
-    };
   }
 }

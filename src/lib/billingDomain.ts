@@ -1,26 +1,25 @@
 import { normalizeSaasPlanId, type SaasPlanId } from './sentinelEngine';
 
-export type PaymentProviderId = 'paddle' | 'stripe' | 'paypal' | 'mock';
+export type PaymentProviderId = 'paypal';
 export type BillingCadence = 'monthly' | 'annual';
 export type SubscriptionStatus =
   | 'none'
   | 'trialing'
   | 'active'
   | 'past_due'
+  | 'suspended'
   | 'canceled'
   | 'expired';
 
 export type TrialActivationMode = 'no_payment_method' | 'payment_method_required';
 
 export type PaymentMethodType =
+  | 'paypal'
   | 'card'
   | 'visa'
   | 'mastercard'
   | 'amex'
-  | 'discover'
-  | 'paypal'
-  | 'google_pay'
-  | 'apple_pay';
+  | 'discover';
 
 export interface BillingPlanSpec {
   id: SaasPlanId;
@@ -42,18 +41,17 @@ export interface BillingPlanSpec {
   features: string[];
 }
 
-// Trials disabled by default on Starter and Professional; Company 7-day trial requires Paddle trial config + explicit admin approval
+// Trials disabled by default on Starter and Professional; Company 7-day trial requires PayPal plan trial cycle + explicit admin approval
 export const DEFAULT_TRIAL_DAYS = 0;
 export const COMPANY_TRIAL_DAYS = 7;
 export const DEFAULT_ANNUAL_DISCOUNT_PCT = 0;
 
-export type PaddleReadinessState =
+export type PayPalReadinessState =
   | 'not_configured'
   | 'sandbox_configured'
   | 'sandbox_tested'
   | 'live_credentials_missing'
-  | 'live_account_awaiting_approval'
-  | 'live_account_approved'
+  | 'live_checkout_disabled'
   | 'live_checkout_enabled';
 
 export const BILLING_PLANS: BillingPlanSpec[] = [
@@ -115,7 +113,7 @@ export const BILLING_PLANS: BillingPlanSpec[] = [
     annualPriceUsd: 3600,
     allowedCadences: ['annual'],
     defaultCadence: 'annual',
-    trialAllowed: true, // Strictly gated: exclusive to Company, requires Paddle trial config + explicit admin approval
+    trialAllowed: true, // Strictly gated: exclusive to Company, requires PayPal plan trial config + explicit admin approval
     pricingStatus: 'confirmed',
     agentLimit: 150,
     eventsPerMonthLimit: 3_000_000,
@@ -139,9 +137,25 @@ export const PLAN_RANK: Record<SaasPlanId, number> = {
   COMPANY: 3,
 };
 
-export function isValidPaddlePriceId(raw: unknown): boolean {
+export function isValidPayPalPlanId(raw: unknown): boolean {
   if (typeof raw !== 'string') return false;
-  return /^pri_[a-z0-9]{10,}$/i.test(raw.trim());
+  return /^P-[A-Z0-9]{10,}$/i.test(raw.trim());
+}
+
+export function isValidPayPalClientId(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (trimmed.length < 16 || trimmed.length > 160) return false;
+  const upper = trimmed.toUpperCase();
+  if (
+    upper.startsWith('MY_') ||
+    upper.startsWith('YOUR_') ||
+    upper.startsWith('REPLACE_') ||
+    upper.startsWith('TODO_')
+  ) {
+    return false;
+  }
+  return /^[A-Za-z0-9_-]+$/.test(trimmed);
 }
 
 export function getBillingPlanSpec(planId: SaasPlanId | string | undefined): BillingPlanSpec {
@@ -224,7 +238,6 @@ export function computePlanPricing(
     };
   }
 
-  // Annual cadence: use exact specified annual price (no synthetic % discount math)
   if (!cadenceSupported || plan.annualPriceUsd === null) {
     return {
       plan,
@@ -266,16 +279,18 @@ export function computePlanPricing(
   };
 }
 
-export interface PaddlePriceMappingEntry {
+export interface PayPalPlanMappingEntry {
   planId: SaasPlanId;
   cadence: BillingCadence;
   envVar: string;
   configured: boolean;
-  priceIdMasked: string | null;
-  verifiedWithPaddle: boolean;
-  paddleUnitAmountCents: number | null;
-  paddleCurrency: string | null;
-  paddleTrialDays: number | null;
+  planIdMasked: string | null;
+  verifiedWithPayPal: boolean;
+  paypalAmountCents: number | null;
+  paypalCurrency: string | null;
+  paypalInterval: 'MONTH' | 'YEAR' | null;
+  paypalTrialDays: number | null;
+  paypalPlanStatus: string | null;
   matchesProposedPrice: boolean | null;
   verificationError?: string | null;
 }
@@ -283,27 +298,21 @@ export interface PaddlePriceMappingEntry {
 export interface PayPalAvailabilityInfo {
   enabledInGateway: boolean;
   supportedForCurrency: boolean;
-  supportedForRegion: boolean;
   available: boolean;
   currency: string;
-  countryCode: string | null;
   reason: string;
 }
 
 export interface AdminCommercialConfig {
-  pricesProposed: boolean;
-  pricesConfirmedByAdmin: boolean;
-  allRequiredPriceIdsConfigured: boolean;
+  pricesConfirmed: boolean;
+  allRequiredPlanIdsConfigured: boolean;
   companyTrialApprovedByAdmin: boolean;
   companyTrialDays: number;
-  liveAccountApproved: boolean;
-  liveCheckoutEnabled: boolean;
+  checkoutEnabled: boolean;
   sandboxTested: boolean;
-  readinessState: PaddleReadinessState;
+  readinessState: PayPalReadinessState;
   readinessLabel: string;
-  confirmedAtMs: number | null;
-  confirmedByEmail: string | null;
-  priceMappings: PaddlePriceMappingEntry[];
+  planMappings: PayPalPlanMappingEntry[];
   purchasingEnabled: boolean;
   purchasingBlockedReason: string | null;
 }
@@ -312,18 +321,19 @@ export interface ProviderCapabilitySnapshot {
   activeProvider: PaymentProviderId;
   providerDisplayName: string;
   configured: boolean;
-  clientTokenConfigured: boolean;
-  paddleClientToken: string | null;
+  clientIdConfigured: boolean;
+  paypalClientId: string | null;
+  clientSecretConfigured: boolean;
+  webhookIdConfigured: boolean;
+  checkoutEnabled: boolean;
   environment: 'sandbox' | 'production';
-  readinessState: PaddleReadinessState;
+  readinessState: PayPalReadinessState;
   readinessLabel: string;
-  isMockProvider: boolean;
   supportedPaymentMethods: PaymentMethodType[];
   paypal: PayPalAvailabilityInfo;
-  supportsHostedCheckout: boolean;
-  supportsInlineOverlayCheckout: boolean;
+  supportsPayPalSdkCheckout: boolean;
+  supportsHostedRedirectFallback: boolean;
   supportsCustomerPortal: boolean;
-  supportsTrialWithoutPaymentMethod: boolean;
   supportsTrialWithPaymentMethod: boolean;
   trialDays: number;
   companyTrialDays: number;
@@ -346,7 +356,7 @@ export interface BillingTaxPreview {
   formattedTax: string;
   formattedTotal: string;
   taxRate: string | null;
-  taxSource: 'paddle_pricing_preview' | 'estimated_pre_tax';
+  taxSource: 'paypal_plan_catalog' | 'estimated_pre_tax';
   paypalAvailable: boolean;
   availablePaymentMethods: PaymentMethodType[];
   trialPeriodDays: number;
@@ -431,7 +441,8 @@ export interface BillingCheckoutSessionRecord {
   currency: string;
   status: 'pending' | 'completed' | 'canceled' | 'failed' | 'expired';
   checkoutUrl: string;
-  paddleTransactionId?: string | null;
+  paypalSubscriptionId?: string | null;
+  paypalPlanId?: string | null;
   isSandboxCheckout: boolean;
   createdAtMs: number;
   expiresAtMs: number;
@@ -535,7 +546,11 @@ export function evaluateSubscriptionEntitlements(
       ? 'expired'
       : subscription.status;
 
-  if (effectiveStatus === 'expired' || effectiveStatus === 'canceled') {
+  if (
+    effectiveStatus === 'expired' ||
+    effectiveStatus === 'canceled' ||
+    effectiveStatus === 'suspended'
+  ) {
     return {
       effectivePlanId: normalizeSaasPlanId(subscription.planId),
       agentLimit: 0,
@@ -546,8 +561,10 @@ export function evaluateSubscriptionEntitlements(
       allowsActiveEnforcement: false,
       restrictionReason:
         effectiveStatus === 'expired'
-          ? 'Your subscription trial has expired. Complete checkout on an active plan to register or manage agents.'
-          : 'Your subscription is canceled. Reactivate a plan in Billing & Subscription to continue.',
+          ? 'Your subscription or trial has expired. Complete PayPal subscription checkout on an active plan to register or manage agents.'
+          : effectiveStatus === 'suspended'
+            ? 'Your PayPal subscription is suspended. Reactivate or subscribe to an active plan in Billing & Subscription to continue.'
+            : 'Your subscription is canceled. Reactivate a plan in Billing & Subscription to continue.',
     };
   }
 
@@ -562,7 +579,7 @@ export function evaluateSubscriptionEntitlements(
       allowsNewAgents: false,
       allowsActiveEnforcement: true,
       restrictionReason:
-        'Subscription payment is past due. Resolve the failed payment method before provisioning new agents.',
+        'Subscription payment is past due. Resolve the failed PayPal billing charge before provisioning new agents.',
     };
   }
 
@@ -640,6 +657,8 @@ export function formatCentsAmount(cents: number, currency: unknown = 'USD'): str
 
 export function normalizePaymentMethodLabel(method: PaymentMethodType): string {
   switch (method) {
+    case 'paypal':
+      return 'PayPal';
     case 'card':
       return 'Credit / Debit Card';
     case 'visa':
@@ -650,26 +669,30 @@ export function normalizePaymentMethodLabel(method: PaymentMethodType): string {
       return 'American Express';
     case 'discover':
       return 'Discover';
-    case 'paypal':
-      return 'PayPal';
-    case 'google_pay':
-      return 'Google Pay';
-    case 'apple_pay':
-      return 'Apple Pay';
   }
 }
 
-export function isSafeHostedCheckoutUrl(rawUrl: string | null | undefined, currentOrigin?: string): boolean {
+export function isSafePayPalApproveUrl(
+  rawUrl: string | null | undefined,
+  currentOrigin?: string
+): boolean {
   if (typeof rawUrl !== 'string') return false;
   const trimmed = rawUrl.trim();
   if (!trimmed) return false;
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    const isPayPalHost =
+      host === 'www.paypal.com' ||
+      host === 'paypal.com' ||
+      host === 'www.sandbox.paypal.com' ||
+      host === 'sandbox.paypal.com';
+    if (!isPayPalHost) return false;
     if (currentOrigin) {
       try {
         const originParsed = new URL(currentOrigin);
-        if (parsed.origin === originParsed.origin && parsed.searchParams.has('checkout')) {
+        if (parsed.origin === originParsed.origin) {
           return false;
         }
       } catch {
@@ -686,76 +709,64 @@ export function isSafeHostedCheckoutUrl(rawUrl: string | null | undefined, curre
 }
 
 export type ClientCheckoutStrategy =
-  | { mode: 'mock_simulator' }
-  | { mode: 'paddle_overlay'; transactionId: string; environment: 'sandbox' | 'production' }
+  | {
+      mode: 'paypal_sdk_buttons';
+      clientId: string;
+      environment: 'sandbox' | 'production';
+      currency: string;
+    }
   | { mode: 'hosted_redirect'; url: string }
   | { mode: 'error'; reason: string };
 
 export function resolveClientCheckoutStrategy(input: {
-  session: Pick<
-    BillingCheckoutSessionRecord,
-    'provider' | 'isSandboxCheckout' | 'paddleTransactionId' | 'checkoutUrl'
-  >;
   capabilities?: Pick<
     ProviderCapabilitySnapshot,
-    'isMockProvider' | 'supportsInlineOverlayCheckout' | 'paddleClientToken' | 'environment'
+    | 'activeProvider'
+    | 'supportsPayPalSdkCheckout'
+    | 'paypalClientId'
+    | 'environment'
+    | 'commercial'
+  > | null;
+  session?: Pick<
+    BillingCheckoutSessionRecord,
+    'provider' | 'checkoutUrl' | 'paypalSubscriptionId' | 'currency'
   > | null;
   currentOrigin?: string;
 }): ClientCheckoutStrategy {
-  const { session, capabilities, currentOrigin } = input;
-
-  // Strictly restrict the development simulator panel to BILLING_PROVIDER=mock
-  if (session.provider === 'mock' && session.isSandboxCheckout) {
-    return { mode: 'mock_simulator' };
+  const { capabilities, session, currentOrigin } = input;
+  if (!capabilities) {
+    return {
+      mode: 'error',
+      reason: 'PayPal billing capabilities have not finished loading.',
+    };
   }
-
-  if (session.provider === 'paddle') {
-    const txId = session.paddleTransactionId?.trim() ?? '';
-    const clientToken = capabilities?.paddleClientToken?.trim() ?? '';
-    if (
-      capabilities?.supportsInlineOverlayCheckout &&
-      clientToken.length > 0 &&
-      txId.startsWith('txn_')
-    ) {
-      return {
-        mode: 'paddle_overlay',
-        transactionId: txId,
-        environment: capabilities.environment,
-      };
-    }
-
-    if (isSafeHostedCheckoutUrl(session.checkoutUrl, currentOrigin)) {
-      return { mode: 'hosted_redirect', url: session.checkoutUrl };
-    }
-
-    if (!clientToken) {
-      return {
-        mode: 'error',
-        reason:
-          'Paddle Checkout could not launch: PADDLE_CLIENT_TOKEN is missing on the server.',
-      };
-    }
-    if (!txId.startsWith('txn_')) {
-      return {
-        mode: 'error',
-        reason:
-          'Paddle Checkout could not launch: server did not return a valid Paddle transaction ID (txn_).',
-      };
-    }
+  if (!capabilities.commercial.purchasingEnabled) {
     return {
       mode: 'error',
       reason:
-        'Paddle Checkout overlay is not enabled for the current capability state.',
+        capabilities.commercial.purchasingBlockedReason ||
+        'PayPal subscription checkout is not enabled in this environment.',
     };
   }
-
-  if (isSafeHostedCheckoutUrl(session.checkoutUrl, currentOrigin)) {
-    return { mode: 'hosted_redirect', url: session.checkoutUrl };
+  const clientId = capabilities.paypalClientId?.trim() ?? '';
+  if (capabilities.supportsPayPalSdkCheckout && isValidPayPalClientId(clientId)) {
+    return {
+      mode: 'paypal_sdk_buttons',
+      clientId,
+      environment: capabilities.environment,
+      currency: normalizeCurrencyCode(session?.currency, 'USD'),
+    };
   }
-
+  if (session && isSafePayPalApproveUrl(session.checkoutUrl, currentOrigin)) {
+    return {
+      mode: 'hosted_redirect',
+      url: session.checkoutUrl,
+    };
+  }
   return {
     mode: 'error',
-    reason: 'Checkout provider did not return a valid checkout URL or transaction ID.',
+    reason:
+      capabilities.commercial.purchasingBlockedReason ||
+      'PayPal Subscriptions Checkout requires PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET, PAYPAL_WEBHOOK_ID, and PayPal Plan IDs.',
   };
 }
-
