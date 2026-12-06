@@ -31,6 +31,16 @@ import {
   resolvePayPalEnvironment,
   resolvePayPalReadiness,
 } from '../../server/billing/providers';
+import {
+  clearDynamicPayPalConfigCache,
+  hydrateDynamicPayPalConfig,
+  loadOrgBundleFromStore,
+  lookupOrgIdByProviderRefsFromStore,
+  saveDynamicPayPalConfig,
+  saveOrgBundleToStore,
+  setTestBlobStoreOverride,
+  type BlobStoreLike,
+} from '../../server/billing/persistenceStore';
 import type { OrganizationRecord, SaasPlanId } from './sentinelEngine';
 
 function makeOrg(id: string, plan: SaasPlanId = 'STARTER'): OrganizationRecord {
@@ -78,6 +88,10 @@ function withSavedEnv(overrides: Record<string, string | undefined>, fn: () => P
     new Set([
       ...Object.keys(VALID_PAYPAL_ENV),
       'PAYPAL_SANDBOX_TESTED',
+      'NETLIFY',
+      'CONTEXT',
+      'NODE_ENV',
+      'URL',
       ...Object.keys(overrides),
     ])
   );
@@ -86,6 +100,8 @@ function withSavedEnv(overrides: Record<string, string | undefined>, fn: () => P
 
   const apply = async () => {
     clearPayPalPlanVerificationCache();
+    clearDynamicPayPalConfigCache();
+    setTestBlobStoreOverride(null);
     for (const [k, v] of Object.entries(overrides)) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
@@ -97,6 +113,8 @@ function withSavedEnv(overrides: Record<string, string | undefined>, fn: () => P
     .then(apply)
     .finally(() => {
       clearPayPalPlanVerificationCache();
+      clearDynamicPayPalConfigCache();
+      setTestBlobStoreOverride(null);
       for (const [k, v] of Object.entries(saved)) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
@@ -950,4 +968,321 @@ test('PayPalProviderAdapter + BillingService full subscription checkout, verific
     assert.ok(apiCalls.some((c) => c.path.endsWith('/revise')));
     assert.ok(apiCalls.some((c) => c.path.endsWith('/cancel')));
   });
+});
+
+function createInMemoryBlobStore(): BlobStoreLike {
+  const data = new Map<string, string>();
+  return {
+    async get(key: string, opts?: { type?: 'json' | 'text' }) {
+      const raw = data.get(key);
+      if (raw === undefined) return null;
+      return opts?.type === 'text' ? raw : JSON.parse(raw);
+    },
+    async setJSON(key: string, value: unknown) {
+      data.set(key, JSON.stringify(value));
+    },
+  };
+}
+
+test('resolvePayPalEnvironment defaults to production on Netlify when PAYPAL_CLIENT_ID is present unless overridden', async () => {
+  await withSavedEnv(
+    {
+      PAYPAL_ENVIRONMENT: undefined,
+      PAYPAL_ENV: undefined,
+      NETLIFY: 'true',
+      CONTEXT: 'production',
+      PAYPAL_CLIENT_ID: VALID_PAYPAL_ENV.PAYPAL_CLIENT_ID,
+    },
+    () => {
+      assert.equal(resolvePayPalEnvironment(), 'production');
+    }
+  );
+
+  await withSavedEnv(
+    {
+      PAYPAL_ENVIRONMENT: 'sandbox',
+      NETLIFY: 'true',
+      CONTEXT: 'production',
+      PAYPAL_CLIENT_ID: VALID_PAYPAL_ENV.PAYPAL_CLIENT_ID,
+    },
+    () => {
+      assert.equal(resolvePayPalEnvironment(), 'sandbox');
+    }
+  );
+
+  await withSavedEnv(
+    {
+      PAYPAL_ENVIRONMENT: undefined,
+      PAYPAL_ENV: undefined,
+      NETLIFY: undefined,
+      CONTEXT: undefined,
+      NODE_ENV: 'development',
+      PAYPAL_CLIENT_ID: VALID_PAYPAL_ENV.PAYPAL_CLIENT_ID,
+    },
+    () => {
+      assert.equal(resolvePayPalEnvironment(), 'sandbox');
+    }
+  );
+});
+
+test('Netlify Blobs persistenceStore preserves dynamic PayPal config, org bundles, and provider index across cold starts', async () => {
+  await withSavedEnv(VALID_PAYPAL_ENV, async () => {
+    const blobStore = createInMemoryBlobStore();
+    setTestBlobStoreOverride(blobStore);
+
+    await saveDynamicPayPalConfig({
+      env: 'production',
+      discoveredPlanIds: {
+        PAYPAL_PLAN_STARTER_MONTHLY: 'P-LIVE111111111111',
+      },
+      registeredWebhookId: 'WH-LIVE-9999',
+      registeredWebhookUrl: 'https://sentinelsoftware.netlify.app/api/v1/billing/webhooks/paypal',
+    });
+
+    const org = makeOrg('org_blob_1', 'PROFESSIONAL');
+    const svc = new BillingService(() => new PayPalProviderAdapter());
+    const billing = svc.createOrgBillingState(org, undefined, 'active');
+    billing.subscription.providerSubscriptionId = 'I-BLOBSUB001';
+    billing.subscription.providerCustomerId = 'PAYER_BLOB_01';
+
+    await saveOrgBundleToStore(org.id, {
+      organization: org,
+      members: [],
+      agents: [],
+      policies: [],
+      billing: svc.exportOrgBillingSnapshot(billing),
+      updatedAtMs: Date.now(),
+    });
+
+    // Simulate cold-start instance clearing in-memory cache
+    clearDynamicPayPalConfigCache();
+    await hydrateDynamicPayPalConfig();
+
+    const loadedBundle = await loadOrgBundleFromStore(org.id);
+    assert.ok(loadedBundle);
+    assert.equal(loadedBundle.billing.subscription.providerSubscriptionId, 'I-BLOBSUB001');
+
+    const bySub = await lookupOrgIdByProviderRefsFromStore({
+      providerSubscriptionId: 'I-BLOBSUB001',
+    });
+    assert.equal(bySub?.orgId, org.id);
+
+    const byCust = await lookupOrgIdByProviderRefsFromStore({
+      providerCustomerId: 'PAYER_BLOB_01',
+    });
+    assert.equal(byCust?.orgId, org.id);
+  });
+});
+
+test('PayPal plan auto-discovery, live plan provisioning, webhook registration, and payment failure/reactivation events work end-to-end', async () => {
+  await withSavedEnv(
+    {
+      ...VALID_PAYPAL_ENV,
+      PAYPAL_ENVIRONMENT: 'production',
+      PAYPAL_WEBHOOK_ID: undefined,
+      PAYPAL_PLAN_STARTER_MONTHLY: undefined,
+      PAYPAL_PLAN_PRO_MONTHLY: undefined,
+      PAYPAL_PLAN_PRO_ANNUAL: undefined,
+      PAYPAL_PLAN_COMPANY_ANNUAL: undefined,
+      PAYPAL_CHECKOUT_ENABLED: undefined,
+      NETLIFY: 'true',
+      CONTEXT: 'production',
+    },
+    async () => {
+      const blobStore = createInMemoryBlobStore();
+      setTestBlobStoreOverride(blobStore);
+
+      const createdPlans = new Map<string, any>([
+        [
+          'P-EXISTINGSTARTER01',
+          {
+            id: 'P-EXISTINGSTARTER01',
+            name: 'SENTINEL Starter (Monthly)',
+            status: 'ACTIVE',
+            billing_cycles: [
+              {
+                tenure_type: 'REGULAR',
+                frequency: { interval_unit: 'MONTH', interval_count: 1 },
+                pricing_scheme: { fixed_price: { value: '39.00', currency_code: 'USD' } },
+              },
+            ],
+          },
+        ],
+      ]);
+      const webhooks = new Map<string, { id: string; url: string; event_types: Array<{ name: string }> }>();
+      let planCreateSeq = 0;
+
+      const fakeFetch: typeof fetch = async (input, init) => {
+        const parsed = new URL(typeof input === 'string' ? input : input.toString());
+        const method = (init?.method || 'GET').toUpperCase();
+        const body =
+          typeof init?.body === 'string' && parsed.pathname !== '/v1/oauth2/token'
+            ? JSON.parse(init.body)
+            : {};
+
+        if (parsed.pathname === '/v1/oauth2/token') {
+          return makeJsonResponse(200, { access_token: 'pp_live_tok', expires_in: 3600 });
+        }
+        if (parsed.pathname === '/v1/catalogs/products' && method === 'GET') {
+          return makeJsonResponse(200, {
+            total_items: 1,
+            products: [{ id: 'PROD-SENTINEL-LIVE', name: 'SENTINEL AI Security Platform' }],
+          });
+        }
+        if (parsed.pathname === '/v1/billing/plans' && method === 'GET') {
+          const list = Array.from(createdPlans.values()).map((p) => ({
+            id: p.id,
+            name: p.name,
+            status: p.status,
+          }));
+          return makeJsonResponse(200, { total_items: list.length, plans: list });
+        }
+        if (parsed.pathname === '/v1/billing/plans' && method === 'POST') {
+          planCreateSeq += 1;
+          const id = `P-LIVEPROV00000${planCreateSeq}`;
+          const rec = {
+            id,
+            name: body.name,
+            status: 'ACTIVE',
+            billing_cycles: body.billing_cycles,
+          };
+          createdPlans.set(id, rec);
+          return makeJsonResponse(201, rec);
+        }
+        if (parsed.pathname.startsWith('/v1/billing/plans/') && method === 'GET') {
+          const id = parsed.pathname.split('/').pop()!;
+          const rec = createdPlans.get(id);
+          return rec ? makeJsonResponse(200, rec) : makeJsonResponse(404, { message: 'Not found' });
+        }
+        if (parsed.pathname === '/v1/notifications/webhooks' && method === 'GET') {
+          return makeJsonResponse(200, { webhooks: Array.from(webhooks.values()) });
+        }
+        if (parsed.pathname === '/v1/notifications/webhooks' && method === 'POST') {
+          const rec = {
+            id: 'WH-LIVE-REG001',
+            url: body.url,
+            event_types: body.event_types,
+          };
+          webhooks.set(rec.id, rec);
+          return makeJsonResponse(201, rec);
+        }
+        if (parsed.pathname === '/v1/notifications/verify-webhook-signature' && method === 'POST') {
+          return makeJsonResponse(200, { verification_status: 'SUCCESS' });
+        }
+        return makeJsonResponse(404, { message: `Unhandled ${method} ${parsed.pathname}` });
+      };
+
+      const adapter = new PayPalProviderAdapter({ fetchImpl: fakeFetch });
+      const svc = new BillingService(() => adapter);
+
+      // 1. Auto-discovery finds existing Starter plan on PayPal without env var
+      const preReport = await svc.verifyPayPalCatalog({
+        originUrl: 'https://sentinelsoftware.netlify.app',
+        isServerless: true,
+      });
+      assert.equal(preReport.oauthVerified, true);
+      assert.equal(preReport.subscriptionsApiSupported, true);
+      assert.ok(preReport.autoMatchedEnvVars.includes('PAYPAL_PLAN_STARTER_MONTHLY'));
+      assert.equal(preReport.persistenceMode, 'netlify_blobs');
+
+      // 2. Provision missing 3 plans via PayPal REST API
+      const prov = await svc.provisionPayPalPlans({
+        originUrl: 'https://sentinelsoftware.netlify.app',
+        isServerless: true,
+      });
+      assert.equal(Object.keys(prov.createdPlanIds).length, 3);
+      assert.equal(
+        prov.report.planMappings.every((m) => m.verifiedWithPayPal && m.matchesProposedPrice),
+        true
+      );
+
+      // 3. Register webhook rejects HTTP/localhost and succeeds for HTTPS Netlify domain
+      await assert.rejects(
+        () => svc.registerPayPalWebhook({ publicOriginUrl: 'http://localhost:3000', isServerless: true }),
+        (err: unknown) => err instanceof BillingConfigurationError && err.code === 'INVALID_WEBHOOK_ORIGIN'
+      );
+
+      const whReg = await svc.registerPayPalWebhook({
+        publicOriginUrl: 'https://sentinelsoftware.netlify.app',
+        isServerless: true,
+      });
+      assert.equal(whReg.webhookId, 'WH-LIVE-REG001');
+      assert.equal(whReg.webhookUrl, 'https://sentinelsoftware.netlify.app/api/v1/billing/webhooks/paypal');
+      assert.equal(whReg.report.webhookStatus, 'verified');
+
+      // Capabilities should now be live_checkout_enabled automatically on Netlify production
+      const caps = adapter.getCapabilities({
+        trialDays: 7,
+        annualDiscountPct: 17,
+        defaultTrialMode: 'payment_method_required',
+        isServerless: true,
+      });
+      assert.equal(caps.commercial.allRequiredPlanIdsConfigured, true);
+      assert.equal(caps.commercial.purchasingEnabled, true);
+
+      // 4. BILLING.SUBSCRIPTION.PAYMENT.FAILED & BILLING.SUBSCRIPTION.RE-ACTIVATED
+      const org = makeOrg('org_live_evt_1', 'PROFESSIONAL');
+      const ctx = {
+        organization: org,
+        agentCount: 1,
+        memberCount: 1,
+        billing: svc.createOrgBillingState(org, undefined, 'active'),
+      };
+      ctx.billing.subscription.planId = 'PROFESSIONAL';
+      ctx.billing.subscription.cadence = 'monthly';
+      ctx.billing.subscription.providerSubscriptionId = 'I-LIVESUB99';
+
+      const nowMs = 1_765_000_000_000;
+      const sendEvt = (evt: Record<string, any>, offsetMs: number) => {
+        const ts = nowMs + offsetMs;
+        return svc.processWebhookRequest({
+          rawBody: JSON.stringify({ create_time: new Date(ts).toISOString(), ...evt }),
+          headers: {
+            'paypal-transmission-id': `tx_${ts}`,
+            'paypal-transmission-time': new Date(ts).toISOString(),
+            'paypal-transmission-sig': 'sig_ok',
+            'paypal-cert-url': 'https://api.paypal.com/v1/notifications/certs/CERT-LIVE-1',
+            'paypal-auth-algo': 'SHA256withRSA',
+          },
+          resolveOrg: (id) => (id === org.id ? ctx : undefined),
+          resolveOrgByProviderRefs: ({ providerSubscriptionId }) =>
+            providerSubscriptionId === 'I-LIVESUB99' ? { org: ctx } : undefined,
+          appendOrgAudit: async () => {},
+          nowMs: ts,
+        });
+      };
+
+      const failRes = await sendEvt(
+        {
+          id: 'EVT_PAY_FAILED_1',
+          event_type: 'BILLING.SUBSCRIPTION.PAYMENT.FAILED',
+          resource: {
+            id: 'I-LIVESUB99',
+            billing_info: {
+              last_failed_payment: {
+                amount: { value: '129.00', currency_code: 'USD' },
+              },
+            },
+          },
+        },
+        1000
+      );
+      assert.equal(failRes.subscription.status, 'past_due');
+      assert.ok(ctx.billing.invoices.some((i) => i.status === 'failed' && i.amountCents === 12900));
+
+      const reactRes = await sendEvt(
+        {
+          id: 'EVT_REACTIVATED_2',
+          event_type: 'BILLING.SUBSCRIPTION.RE-ACTIVATED',
+          resource: {
+            id: 'I-LIVESUB99',
+            status: 'ACTIVE',
+          },
+        },
+        2000
+      );
+      assert.equal(reactRes.subscription.status, 'active');
+      assert.equal(evaluateSubscriptionEntitlements(ctx.billing.subscription, 'PROFESSIONAL').allowsNewAgents, true);
+    }
+  );
 });

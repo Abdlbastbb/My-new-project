@@ -3,6 +3,7 @@ import type { IncomingHttpHeaders } from 'node:http';
 import {
   DEFAULT_ANNUAL_DISCOUNT_PCT,
   DEFAULT_TRIAL_DAYS,
+  REQUIRED_PAYPAL_WEBHOOK_EVENTS,
   computePlanPricing,
   formatCentsAmount,
   isValidPayPalClientId,
@@ -10,6 +11,7 @@ import {
   normalizeCurrencyCode,
   type BillingCadence,
   type BillingTaxPreview,
+  type PayPalCatalogVerificationReport,
   type PayPalPlanMappingEntry,
   type PayPalReadinessState,
   type PaymentMethodType,
@@ -18,6 +20,13 @@ import {
   type TrialActivationMode,
 } from '../../src/lib/billingDomain.ts';
 import type { SaasPlanId } from '../../src/lib/sentinelEngine.ts';
+import {
+  clearDynamicPayPalConfigCache,
+  getDynamicPayPalConfig,
+  getPersistenceMode,
+  saveDynamicPayPalConfig,
+  type PayPalPlanEnvKey,
+} from './persistenceStore.ts';
 
 export class BillingConfigurationError extends Error {
   readonly code: string;
@@ -198,7 +207,17 @@ export function resolvePayPalEnvironment(): 'sandbox' | 'production' {
   const raw =
     process.env.PAYPAL_ENVIRONMENT?.trim().toLowerCase() ||
     process.env.PAYPAL_ENV?.trim().toLowerCase();
-  return raw === 'production' || raw === 'live' ? 'production' : 'sandbox';
+  if (raw === 'production' || raw === 'live') return 'production';
+  if (raw === 'sandbox') return 'sandbox';
+
+  const isProductionDeploy =
+    process.env.NETLIFY === 'true' ||
+    process.env.CONTEXT === 'production' ||
+    process.env.NODE_ENV === 'production';
+  if (isProductionDeploy && Boolean(process.env.PAYPAL_CLIENT_ID?.trim())) {
+    return 'production';
+  }
+  return 'sandbox';
 }
 
 export function getPayPalApiBaseUrl(env: 'sandbox' | 'production'): string {
@@ -207,18 +226,90 @@ export function getPayPalApiBaseUrl(env: 'sandbox' | 'production'): string {
     : 'https://api-m.sandbox.paypal.com';
 }
 
+const PLAN_SPEC_DEFS: ReadonlyArray<{
+  planId: SaasPlanId;
+  cadence: BillingCadence;
+  envVar: PayPalPlanEnvKey;
+  expectedCents: number;
+  expectedInterval: 'MONTH' | 'YEAR';
+  displayName: string;
+}> = [
+  {
+    planId: 'STARTER',
+    cadence: 'monthly',
+    envVar: 'PAYPAL_PLAN_STARTER_MONTHLY',
+    expectedCents: 3900,
+    expectedInterval: 'MONTH',
+    displayName: 'SENTINEL Starter (Monthly)',
+  },
+  {
+    planId: 'PROFESSIONAL',
+    cadence: 'monthly',
+    envVar: 'PAYPAL_PLAN_PRO_MONTHLY',
+    expectedCents: 12900,
+    expectedInterval: 'MONTH',
+    displayName: 'SENTINEL Professional (Monthly)',
+  },
+  {
+    planId: 'PROFESSIONAL',
+    cadence: 'annual',
+    envVar: 'PAYPAL_PLAN_PRO_ANNUAL',
+    expectedCents: 129000,
+    expectedInterval: 'YEAR',
+    displayName: 'SENTINEL Professional (Annual)',
+  },
+  {
+    planId: 'COMPANY',
+    cadence: 'annual',
+    envVar: 'PAYPAL_PLAN_COMPANY_ANNUAL',
+    expectedCents: 360000,
+    expectedInterval: 'YEAR',
+    displayName: 'SENTINEL Company (Annual)',
+  },
+];
+
+function getEffectivePlanConfig(envVar: PayPalPlanEnvKey): {
+  planId: string;
+  source: 'env' | 'paypal_discovered' | 'missing';
+} {
+  const fromEnv = process.env[envVar]?.trim() ?? '';
+  if (isValidPayPalPlanId(fromEnv)) {
+    return { planId: fromEnv, source: 'env' };
+  }
+  const env = resolvePayPalEnvironment();
+  const fromDynamic = getDynamicPayPalConfig(env)?.discoveredPlanIds?.[envVar]?.trim() ?? '';
+  if (isValidPayPalPlanId(fromDynamic)) {
+    return { planId: fromDynamic, source: 'paypal_discovered' };
+  }
+  return { planId: '', source: 'missing' };
+}
+
+function getEffectiveWebhookConfig(): {
+  webhookId: string;
+  source: 'env' | 'stored' | 'missing';
+  registeredWebhookUrl: string | null;
+} {
+  const fromEnv = process.env.PAYPAL_WEBHOOK_ID?.trim() ?? '';
+  if (!isPlaceholderSecret(fromEnv)) {
+    return { webhookId: fromEnv, source: 'env', registeredWebhookUrl: null };
+  }
+  const env = resolvePayPalEnvironment();
+  const dyn = getDynamicPayPalConfig(env);
+  const fromDyn = dyn?.registeredWebhookId?.trim() ?? '';
+  if (!isPlaceholderSecret(fromDyn)) {
+    return {
+      webhookId: fromDyn,
+      source: 'stored',
+      registeredWebhookUrl: dyn?.registeredWebhookUrl ?? null,
+    };
+  }
+  return { webhookId: '', source: 'missing', registeredWebhookUrl: null };
+}
+
 export function buildPayPalPlanId(planId: SaasPlanId, cadence: BillingCadence): string {
-  const key =
-    planId === 'STARTER' && cadence === 'monthly'
-      ? 'PAYPAL_PLAN_STARTER_MONTHLY'
-      : planId === 'PROFESSIONAL'
-        ? cadence === 'annual'
-          ? 'PAYPAL_PLAN_PRO_ANNUAL'
-          : 'PAYPAL_PLAN_PRO_MONTHLY'
-        : planId === 'COMPANY' && cadence === 'annual'
-          ? 'PAYPAL_PLAN_COMPANY_ANNUAL'
-          : '';
-  return (key ? process.env[key] : '')?.trim() ?? '';
+  const match = PLAN_SPEC_DEFS.find((d) => d.planId === planId && d.cadence === cadence);
+  if (!match) return '';
+  return getEffectivePlanConfig(match.envVar).planId;
 }
 
 export function resolvePlanFromPayPalPlanId(
@@ -227,15 +318,9 @@ export function resolvePlanFromPayPalPlanId(
   if (!paypalPlanId || typeof paypalPlanId !== 'string') return null;
   const clean = paypalPlanId.trim();
   if (!clean) return null;
-  const mapping: Array<[string, SaasPlanId, BillingCadence]> = [
-    ['PAYPAL_PLAN_STARTER_MONTHLY', 'STARTER', 'monthly'],
-    ['PAYPAL_PLAN_PRO_MONTHLY', 'PROFESSIONAL', 'monthly'],
-    ['PAYPAL_PLAN_PRO_ANNUAL', 'PROFESSIONAL', 'annual'],
-    ['PAYPAL_PLAN_COMPANY_ANNUAL', 'COMPANY', 'annual'],
-  ];
-  for (const [envKey, planId, cadence] of mapping) {
-    if (process.env[envKey]?.trim() === clean) {
-      return { planId, cadence };
+  for (const def of PLAN_SPEC_DEFS) {
+    if (getEffectivePlanConfig(def.envVar).planId === clean) {
+      return { planId: def.planId, cadence: def.cadence };
     }
   }
   return null;
@@ -360,6 +445,7 @@ let cachedVerifiedPlans: {
 
 export function clearPayPalPlanVerificationCache(): void {
   cachedVerifiedPlans = null;
+  clearDynamicPayPalConfigCache();
 }
 
 export class PayPalProviderAdapter {
@@ -391,25 +477,36 @@ export class PayPalProviderAdapter {
   }
 
   private getWebhookId(): string {
-    return process.env.PAYPAL_WEBHOOK_ID?.trim() ?? '';
+    return getEffectiveWebhookConfig().webhookId;
   }
 
-  private isCheckoutFlagEnabled(): boolean {
-    return process.env.PAYPAL_CHECKOUT_ENABLED === 'true';
+  private isCheckoutFlagEnabled(opts: {
+    env: 'sandbox' | 'production';
+    configured: boolean;
+    allRequiredPlanIdsConfigured: boolean;
+  }): boolean {
+    const raw = process.env.PAYPAL_CHECKOUT_ENABLED?.trim().toLowerCase();
+    if (raw === 'false') return false;
+    if (raw === 'true') return true;
+    const isNetlifyProd =
+      opts.env === 'production' &&
+      (process.env.NETLIFY === 'true' || process.env.CONTEXT === 'production');
+    return isNetlifyProd && opts.configured && opts.allRequiredPlanIdsConfigured;
   }
 
   getCapabilities(opts: {
     trialDays: number;
     annualDiscountPct: number;
     defaultTrialMode: TrialActivationMode;
+    isServerless?: boolean;
   }): ProviderCapabilitySnapshot {
     const env = this.getEnvironment();
     const rawClientId = this.getClientId();
     const clientIdConfigured = isValidPayPalClientId(rawClientId);
     const clientSecretConfigured = !isPlaceholderSecret(this.getClientSecret());
-    const webhookIdConfigured = !isPlaceholderSecret(this.getWebhookId());
+    const webhookCfg = getEffectiveWebhookConfig();
+    const webhookIdConfigured = Boolean(webhookCfg.webhookId);
     const configured = clientIdConfigured && clientSecretConfigured && webhookIdConfigured;
-    const checkoutEnabled = this.isCheckoutFlagEnabled();
     const sandboxTested = process.env.PAYPAL_SANDBOX_TESTED === 'true';
     const currency = normalizeCurrencyCode(process.env.BILLING_DEFAULT_CURRENCY, 'USD');
 
@@ -421,38 +518,6 @@ export class PayPalProviderAdapter {
     const companyTrialApproved =
       process.env.PAYPAL_COMPANY_TRIAL_APPROVED === 'true' && companyTrialDays === 7;
 
-    const rawMappings: Array<{
-      planId: SaasPlanId;
-      cadence: BillingCadence;
-      envVar: string;
-      expectedCents: number;
-    }> = [
-      {
-        planId: 'STARTER',
-        cadence: 'monthly',
-        envVar: 'PAYPAL_PLAN_STARTER_MONTHLY',
-        expectedCents: 3900,
-      },
-      {
-        planId: 'PROFESSIONAL',
-        cadence: 'monthly',
-        envVar: 'PAYPAL_PLAN_PRO_MONTHLY',
-        expectedCents: 12900,
-      },
-      {
-        planId: 'PROFESSIONAL',
-        cadence: 'annual',
-        envVar: 'PAYPAL_PLAN_PRO_ANNUAL',
-        expectedCents: 129000,
-      },
-      {
-        planId: 'COMPANY',
-        cadence: 'annual',
-        envVar: 'PAYPAL_PLAN_COMPANY_ANNUAL',
-        expectedCents: 360000,
-      },
-    ];
-
     const cached =
       cachedVerifiedPlans &&
       cachedVerifiedPlans.env === env &&
@@ -460,8 +525,9 @@ export class PayPalProviderAdapter {
         ? cachedVerifiedPlans.entries
         : null;
 
-    const planMappings: PayPalPlanMappingEntry[] = rawMappings.map((m) => {
-      const rawId = process.env[m.envVar]?.trim() ?? '';
+    const planMappings: PayPalPlanMappingEntry[] = PLAN_SPEC_DEFS.map((m) => {
+      const effective = getEffectivePlanConfig(m.envVar);
+      const rawId = effective.planId;
       const validId = isValidPayPalPlanId(rawId);
       const verifiedInfo = cached?.get(m.envVar);
       return {
@@ -470,6 +536,8 @@ export class PayPalProviderAdapter {
         envVar: m.envVar,
         configured: validId,
         planIdMasked: validId ? `${rawId.slice(0, 6)}...${rawId.slice(-4)}` : null,
+        planSource: validId ? verifiedInfo?.planSource ?? effective.source : 'missing',
+        paypalPlanName: verifiedInfo?.paypalPlanName ?? null,
         verifiedWithPayPal: Boolean(verifiedInfo?.verifiedWithPayPal),
         paypalAmountCents: verifiedInfo?.paypalAmountCents ?? null,
         paypalCurrency: verifiedInfo?.paypalCurrency ?? null,
@@ -486,6 +554,11 @@ export class PayPalProviderAdapter {
     });
 
     const allRequiredPlanIdsConfigured = planMappings.every((m) => m.configured);
+    const checkoutEnabled = this.isCheckoutFlagEnabled({
+      env,
+      configured,
+      allRequiredPlanIdsConfigured,
+    });
     const readiness = resolvePayPalReadiness({
       clientIdConfigured,
       clientSecretConfigured,
@@ -523,6 +596,14 @@ export class PayPalProviderAdapter {
       ? ['paypal', 'card', 'visa', 'mastercard', 'amex']
       : [];
 
+    const isServerless =
+      opts.isServerless ??
+      Boolean(
+        process.env.AWS_LAMBDA_FUNCTION_NAME ||
+          process.env.NETLIFY === 'true' ||
+          process.env.LAMBDA_TASK_ROOT
+      );
+
     return {
       activeProvider: 'paypal',
       providerDisplayName: this.displayName,
@@ -535,6 +616,13 @@ export class PayPalProviderAdapter {
       environment: env,
       readinessState: readiness.readinessState,
       readinessLabel: readiness.readinessLabel,
+      persistenceMode: getPersistenceMode(isServerless),
+      webhookRegistration: {
+        configured: webhookIdConfigured,
+        source: webhookCfg.source,
+        registeredWebhookUrl: webhookCfg.registeredWebhookUrl,
+        requiredEvents: REQUIRED_PAYPAL_WEBHOOK_EVENTS,
+      },
       supportedPaymentMethods: methods,
       paypal: {
         enabledInGateway: purchasingEnabled,
@@ -641,7 +729,7 @@ export class PayPalProviderAdapter {
   }
 
   private async paypalRequest<T>(
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'PATCH',
     endpointPath: string,
     body?: unknown
   ): Promise<{ status: number; ok: boolean; data: T }> {
@@ -663,117 +751,322 @@ export class PayPalProviderAdapter {
     return { status: res.status, ok: res.ok, data };
   }
 
-  async verifyCatalogPlans(): Promise<PayPalPlanMappingEntry[]> {
+  private async fetchSinglePayPalPlan(rawId: string): Promise<{
+    ok: boolean;
+    id: string;
+    name: string | null;
+    planStatus: string;
+    amountCents: number | null;
+    currency: string;
+    paypalInterval: 'MONTH' | 'YEAR' | null;
+    trialDays: number;
+    errorMsg: string | null;
+  }> {
+    const res = await this.paypalRequest<{
+      id?: string;
+      name?: string;
+      status?: string;
+      billing_cycles?: Array<{
+        tenure_type?: string;
+        frequency?: { interval_unit?: string; interval_count?: number };
+        pricing_scheme?: {
+          fixed_price?: { value?: string; currency_code?: string };
+        };
+      }>;
+      message?: string;
+    }>('GET', `/v1/billing/plans/${encodeURIComponent(rawId)}`);
+
+    if (!res.ok || !res.data?.id) {
+      const errMsg = res.data?.message || res.data?.name || `HTTP ${res.status}`;
+      return {
+        ok: false,
+        id: rawId,
+        name: null,
+        planStatus: 'UNKNOWN',
+        amountCents: null,
+        currency: 'USD',
+        paypalInterval: null,
+        trialDays: 0,
+        errorMsg: String(errMsg),
+      };
+    }
+
+    const cycles = res.data.billing_cycles ?? [];
+    const regularCycle =
+      cycles.find((c) => c.tenure_type === 'REGULAR') ?? cycles[cycles.length - 1];
+    const trialCycle = cycles.find((c) => c.tenure_type === 'TRIAL');
+
+    const amountCents =
+      parseDecimalAmountToCents(regularCycle?.pricing_scheme?.fixed_price?.value) ?? null;
+    const currency = normalizeCurrencyCode(
+      regularCycle?.pricing_scheme?.fixed_price?.currency_code,
+      'USD'
+    );
+    const rawInterval = regularCycle?.frequency?.interval_unit;
+    const paypalInterval =
+      rawInterval === 'YEAR' || rawInterval === 'MONTH' ? rawInterval : null;
+
+    let trialDays = 0;
+    if (trialCycle?.frequency?.interval_unit === 'DAY') {
+      trialDays = Number(trialCycle.frequency.interval_count ?? 0) || 0;
+    } else if (trialCycle?.frequency?.interval_unit === 'WEEK') {
+      trialDays = (Number(trialCycle.frequency.interval_count ?? 0) || 0) * 7;
+    }
+
+    return {
+      ok: true,
+      id: res.data.id,
+      name: typeof res.data.name === 'string' ? res.data.name : null,
+      planStatus: res.data.status || 'UNKNOWN',
+      amountCents,
+      currency,
+      paypalInterval,
+      trialDays,
+      errorMsg: null,
+    };
+  }
+
+  async verifyCatalogPlans(opts?: {
+    originUrl?: string;
+    isServerless?: boolean;
+  }): Promise<PayPalCatalogVerificationReport> {
     const env = this.getEnvironment();
+    const isServerless =
+      opts?.isServerless ??
+      Boolean(
+        process.env.AWS_LAMBDA_FUNCTION_NAME ||
+          process.env.NETLIFY === 'true' ||
+          process.env.LAMBDA_TASK_ROOT
+      );
+    const persistenceMode = getPersistenceMode(isServerless);
     const caps = this.getCapabilities({
       trialDays: 0,
       annualDiscountPct: 0,
       defaultTrialMode: 'payment_method_required',
+      isServerless,
     });
     const mappings = caps.commercial.planMappings;
+    const webhookCfg = getEffectiveWebhookConfig();
 
     if (!caps.clientIdConfigured || !caps.clientSecretConfigured) {
-      return mappings;
+      return {
+        oauthVerified: false,
+        subscriptionsApiSupported: false,
+        accountStatusMessage:
+          'PAYPAL_CLIENT_ID and PAYPAL_CLIENT_SECRET are not configured on this server.',
+        discoveredProductCount: 0,
+        discoveredPlanCount: 0,
+        autoMatchedEnvVars: [],
+        webhookStatus: webhookCfg.webhookId ? 'verified' : 'missing',
+        webhookUrl: webhookCfg.registeredWebhookUrl,
+        webhookSource: webhookCfg.source,
+        requiredWebhookEvents: REQUIRED_PAYPAL_WEBHOOK_EVENTS,
+        persistenceMode,
+        planMappings: mappings,
+      };
+    }
+
+    try {
+      await this.getAccessToken();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'PayPal OAuth verification failed.';
+      return {
+        oauthVerified: false,
+        subscriptionsApiSupported: false,
+        accountStatusMessage: msg,
+        discoveredProductCount: 0,
+        discoveredPlanCount: 0,
+        autoMatchedEnvVars: [],
+        webhookStatus: webhookCfg.webhookId ? 'verified' : 'missing',
+        webhookUrl: webhookCfg.registeredWebhookUrl,
+        webhookSource: webhookCfg.source,
+        requiredWebhookEvents: REQUIRED_PAYPAL_WEBHOOK_EVENTS,
+        persistenceMode,
+        planMappings: mappings,
+      };
+    }
+
+    // Verify PayPal Catalog & Subscriptions REST API support on the live/sandbox account
+    const [productsRes, plansListRes, webhooksRes] = await Promise.all([
+      this.paypalRequest<{
+        total_items?: number;
+        products?: Array<{ id?: string; name?: string }>;
+        message?: string;
+        name?: string;
+      }>('GET', '/v1/catalogs/products?page_size=20&total_required=true').catch(() => ({
+        status: 502,
+        ok: false,
+        data: { message: 'Unable to reach PayPal Products API.' } as {
+          total_items?: number;
+          products?: Array<{ id?: string; name?: string }>;
+          message?: string;
+          name?: string;
+        },
+      })),
+      this.paypalRequest<{
+        total_items?: number;
+        plans?: Array<{ id?: string; name?: string; status?: string }>;
+        message?: string;
+        name?: string;
+      }>('GET', '/v1/billing/plans?page_size=20&total_required=true').catch(() => ({
+        status: 502,
+        ok: false,
+        data: { message: 'Unable to reach PayPal Billing Plans API.' } as {
+          total_items?: number;
+          plans?: Array<{ id?: string; name?: string; status?: string }>;
+          message?: string;
+          name?: string;
+        },
+      })),
+      this.paypalRequest<{
+        webhooks?: Array<{
+          id?: string;
+          url?: string;
+          event_types?: Array<{ name?: string }>;
+        }>;
+      }>('GET', '/v1/notifications/webhooks').catch(() => ({
+        status: 502,
+        ok: false,
+        data: {} as {
+          webhooks?: Array<{
+            id?: string;
+            url?: string;
+            event_types?: Array<{ name?: string }>;
+          }>;
+        },
+      })),
+    ]);
+
+    const subscriptionsApiSupported = productsRes.ok && plansListRes.ok;
+    const discoveredProductCount =
+      Number(productsRes.data?.total_items ?? productsRes.data?.products?.length ?? 0) || 0;
+    const listedPlans = Array.isArray(plansListRes.data?.plans) ? plansListRes.data.plans : [];
+    const discoveredPlanCount =
+      Number(plansListRes.data?.total_items ?? listedPlans.length ?? 0) || 0;
+
+    // Fetch details for active merchant plans when any SENTINEL plan env var is unset
+    const anyMissingSlot = PLAN_SPEC_DEFS.some(
+      (def) => getEffectivePlanConfig(def.envVar).source === 'missing'
+    );
+    const inspectedMerchantPlans: Array<{
+      id: string;
+      name: string | null;
+      planStatus: string;
+      amountCents: number | null;
+      currency: string;
+      paypalInterval: 'MONTH' | 'YEAR' | null;
+      trialDays: number;
+    }> = [];
+
+    if (anyMissingSlot && plansListRes.ok && listedPlans.length > 0) {
+      const candidateIds = listedPlans
+        .filter((p) => p?.id && (!p.status || p.status.toUpperCase() === 'ACTIVE'))
+        .map((p) => String(p.id))
+        .slice(0, 20);
+      const inspected = await Promise.all(candidateIds.map((id) => this.fetchSinglePayPalPlan(id)));
+      for (const item of inspected) {
+        if (item.ok && item.planStatus === 'ACTIVE') {
+          inspectedMerchantPlans.push(item);
+        }
+      }
     }
 
     const nextCache = new Map<string, Partial<PayPalPlanMappingEntry>>();
+    const discoveredToPersist: Partial<Record<PayPalPlanEnvKey, string>> = {};
+    const autoMatchedEnvVars: string[] = [];
 
-    const updated = await Promise.all(
-      mappings.map(async (entry) => {
-        const rawId = process.env[entry.envVar]?.trim() ?? '';
-        if (!isValidPayPalPlanId(rawId)) return entry;
+    const updatedMappings = await Promise.all(
+      PLAN_SPEC_DEFS.map(async (def) => {
+        const baseEntry = mappings.find((m) => m.envVar === def.envVar)!;
+        const effective = getEffectivePlanConfig(def.envVar);
+        let activePlanId = effective.planId;
+        let planSource: PayPalPlanMappingEntry['planSource'] = effective.source;
+
+        if (!isValidPayPalPlanId(activePlanId) && inspectedMerchantPlans.length > 0) {
+          const matchingMerchantPlans = inspectedMerchantPlans.filter(
+            (candidate) =>
+              candidate.planStatus === 'ACTIVE' &&
+              candidate.currency === 'USD' &&
+              candidate.amountCents === def.expectedCents &&
+              candidate.paypalInterval === def.expectedInterval
+          );
+          const preferred =
+            matchingMerchantPlans.find((c) =>
+              (c.name || '').toUpperCase().includes('SENTINEL')
+            ) ?? matchingMerchantPlans[0];
+          if (preferred && isValidPayPalPlanId(preferred.id)) {
+            activePlanId = preferred.id;
+            planSource = 'paypal_discovered';
+            discoveredToPersist[def.envVar] = activePlanId;
+            autoMatchedEnvVars.push(def.envVar);
+          }
+        }
+
+        if (!isValidPayPalPlanId(activePlanId)) {
+          return {
+            ...baseEntry,
+            configured: false,
+            planIdMasked: null,
+            planSource: 'missing' as const,
+            verifiedWithPayPal: false,
+            matchesProposedPrice: null,
+          };
+        }
+
         try {
-          const res = await this.paypalRequest<{
-            id?: string;
-            status?: string;
-            billing_cycles?: Array<{
-              tenure_type?: string;
-              frequency?: { interval_unit?: string; interval_count?: number };
-              pricing_scheme?: {
-                fixed_price?: { value?: string; currency_code?: string };
-              };
-            }>;
-            message?: string;
-            name?: string;
-          }>('GET', `/v1/billing/plans/${encodeURIComponent(rawId)}`);
-
-          if (!res.ok || !res.data?.id) {
-            const errMsg = res.data?.message || res.data?.name || `HTTP ${res.status}`;
+          const detail = await this.fetchSinglePayPalPlan(activePlanId);
+          if (!detail.ok) {
             const failInfo: Partial<PayPalPlanMappingEntry> = {
+              planSource,
               verifiedWithPayPal: false,
-              verificationError: errMsg,
+              verificationError: detail.errorMsg,
             };
-            nextCache.set(entry.envVar, failInfo);
+            nextCache.set(def.envVar, failInfo);
             return {
-              ...entry,
+              ...baseEntry,
+              configured: true,
+              planIdMasked: `${activePlanId.slice(0, 6)}...${activePlanId.slice(-4)}`,
               ...failInfo,
               matchesProposedPrice: false,
             };
           }
 
-          const cycles = res.data.billing_cycles ?? [];
-          const regularCycle =
-            cycles.find((c) => c.tenure_type === 'REGULAR') ?? cycles[cycles.length - 1];
-          const trialCycle = cycles.find((c) => c.tenure_type === 'TRIAL');
-
-          const amountCents = parseDecimalAmountToCents(
-            regularCycle?.pricing_scheme?.fixed_price?.value
-          );
-          const currency = normalizeCurrencyCode(
-            regularCycle?.pricing_scheme?.fixed_price?.currency_code,
-            'USD'
-          );
-          const rawInterval = regularCycle?.frequency?.interval_unit;
-          const paypalInterval =
-            rawInterval === 'YEAR' || rawInterval === 'MONTH' ? rawInterval : null;
-
-          let trialDays = 0;
-          if (trialCycle?.frequency?.interval_unit === 'DAY') {
-            trialDays = Number(trialCycle.frequency.interval_count ?? 0) || 0;
-          } else if (trialCycle?.frequency?.interval_unit === 'WEEK') {
-            trialDays = (Number(trialCycle.frequency.interval_count ?? 0) || 0) * 7;
-          }
-
-          const expectedCents =
-            entry.planId === 'STARTER'
-              ? 3900
-              : entry.planId === 'PROFESSIONAL'
-                ? entry.cadence === 'annual'
-                  ? 129000
-                  : 12900
-                : 360000;
-          const expectedInterval = entry.cadence === 'annual' ? 'YEAR' : 'MONTH';
-          const planStatus = res.data.status || 'UNKNOWN';
-
           const verified: Partial<PayPalPlanMappingEntry> = {
+            planSource,
+            paypalPlanName: detail.name,
             verifiedWithPayPal: true,
-            paypalAmountCents: amountCents ?? null,
-            paypalCurrency: currency,
-            paypalInterval,
-            paypalTrialDays: trialDays,
-            paypalPlanStatus: planStatus,
+            paypalAmountCents: detail.amountCents,
+            paypalCurrency: detail.currency,
+            paypalInterval: detail.paypalInterval,
+            paypalTrialDays: detail.trialDays,
+            paypalPlanStatus: detail.planStatus,
             verificationError: null,
           };
-          nextCache.set(entry.envVar, verified);
+          nextCache.set(def.envVar, verified);
 
           return {
-            ...entry,
+            ...baseEntry,
+            configured: true,
+            planIdMasked: `${activePlanId.slice(0, 6)}...${activePlanId.slice(-4)}`,
             ...verified,
             matchesProposedPrice:
-              planStatus === 'ACTIVE' &&
-              amountCents === expectedCents &&
-              currency === 'USD' &&
-              paypalInterval === expectedInterval,
+              detail.planStatus === 'ACTIVE' &&
+              detail.amountCents === def.expectedCents &&
+              detail.currency === 'USD' &&
+              detail.paypalInterval === def.expectedInterval,
           };
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'PayPal plan verification failed';
           const failInfo: Partial<PayPalPlanMappingEntry> = {
+            planSource,
             verifiedWithPayPal: false,
             verificationError: msg,
           };
-          nextCache.set(entry.envVar, failInfo);
+          nextCache.set(def.envVar, failInfo);
           return {
-            ...entry,
+            ...baseEntry,
+            configured: true,
+            planIdMasked: `${activePlanId.slice(0, 6)}...${activePlanId.slice(-4)}`,
             ...failInfo,
             matchesProposedPrice: false,
           };
@@ -781,12 +1074,347 @@ export class PayPalProviderAdapter {
       })
     );
 
+    // Check / auto-discover registered webhook on PayPal
+    let webhookStatus: 'verified' | 'missing' | 'mismatch' = webhookCfg.webhookId
+      ? 'verified'
+      : 'missing';
+    let webhookUrl = webhookCfg.registeredWebhookUrl;
+    let webhookSource = webhookCfg.source;
+    let discoveredWebhookId: string | undefined;
+    let discoveredWebhookUrl: string | undefined;
+
+    if (webhooksRes.ok && Array.isArray(webhooksRes.data?.webhooks)) {
+      const targetUrl = opts?.originUrl
+        ? `${opts.originUrl.replace(/\/+$/, '')}/api/v1/billing/webhooks/paypal`
+        : null;
+      const byId = webhookCfg.webhookId
+        ? webhooksRes.data.webhooks.find((w) => w.id === webhookCfg.webhookId)
+        : undefined;
+      const byUrl =
+        targetUrl
+          ? webhooksRes.data.webhooks.find(
+              (w) => typeof w.url === 'string' && w.url.replace(/\/+$/, '') === targetUrl
+            )
+          : undefined;
+      const matched = byId ?? byUrl;
+
+      if (matched?.id) {
+        webhookUrl = typeof matched.url === 'string' ? matched.url : webhookUrl;
+        const subscribedNames = new Set(
+          (matched.event_types ?? []).map((e) => String(e.name || '').toUpperCase())
+        );
+        const hasAllEvents = REQUIRED_PAYPAL_WEBHOOK_EVENTS.every((reqEvt) =>
+          subscribedNames.has(reqEvt)
+        );
+        const urlMatchesTarget =
+          !targetUrl || (typeof matched.url === 'string' && matched.url.replace(/\/+$/, '') === targetUrl);
+        webhookStatus = hasAllEvents && urlMatchesTarget ? 'verified' : 'mismatch';
+
+        if (!webhookCfg.webhookId && byUrl?.id) {
+          discoveredWebhookId = byUrl.id;
+          discoveredWebhookUrl = webhookUrl ?? targetUrl ?? undefined;
+          webhookSource = 'stored';
+        }
+      } else if (webhookCfg.webhookId) {
+        webhookStatus = 'mismatch';
+      } else {
+        webhookStatus = 'missing';
+      }
+    }
+
+    if (Object.keys(discoveredToPersist).length > 0 || discoveredWebhookId) {
+      await saveDynamicPayPalConfig({
+        env,
+        ...(Object.keys(discoveredToPersist).length > 0
+          ? { discoveredPlanIds: discoveredToPersist }
+          : {}),
+        ...(discoveredWebhookId
+          ? {
+              registeredWebhookId: discoveredWebhookId,
+              registeredWebhookUrl: discoveredWebhookUrl ?? null,
+            }
+          : {}),
+      });
+    }
+
     cachedVerifiedPlans = {
       atMs: Date.now(),
       env,
       entries: nextCache,
     };
-    return updated;
+
+    const accountStatusMessage = subscriptionsApiSupported
+      ? `PayPal ${env.toUpperCase()} OAuth & Subscriptions API verified (${discoveredProductCount} catalog product(s), ${discoveredPlanCount} billing plan(s)).`
+      : `PayPal OAuth succeeded, but Subscriptions API inspection returned HTTP ${productsRes.ok ? plansListRes.status : productsRes.status} (${productsRes.data?.message || plansListRes.data?.message || 'verify Subscriptions API permissions on this PayPal REST app'}).`;
+
+    return {
+      oauthVerified: true,
+      subscriptionsApiSupported,
+      accountStatusMessage,
+      discoveredProductCount,
+      discoveredPlanCount,
+      autoMatchedEnvVars,
+      webhookStatus,
+      webhookUrl,
+      webhookSource,
+      requiredWebhookEvents: REQUIRED_PAYPAL_WEBHOOK_EVENTS,
+      persistenceMode,
+      planMappings: updatedMappings,
+    };
+  }
+
+  async provisionLivePlans(opts?: {
+    originUrl?: string;
+    isServerless?: boolean;
+  }): Promise<{
+    report: PayPalCatalogVerificationReport;
+    createdPlanIds: Partial<Record<PayPalPlanEnvKey, string>>;
+    productId: string | null;
+  }> {
+    const env = this.getEnvironment();
+    const initial = await this.verifyCatalogPlans(opts);
+    if (!initial.oauthVerified || !initial.subscriptionsApiSupported) {
+      throw new BillingConfigurationError(
+        'SUBSCRIPTIONS_API_UNAVAILABLE',
+        initial.accountStatusMessage,
+        502
+      );
+    }
+
+    const missingDefs = PLAN_SPEC_DEFS.filter((def) => {
+      const mapping = initial.planMappings.find((m) => m.envVar === def.envVar);
+      return !(mapping?.verifiedWithPayPal && mapping.matchesProposedPrice);
+    });
+
+    if (missingDefs.length === 0) {
+      return {
+        report: initial,
+        createdPlanIds: {},
+        productId: null,
+      };
+    }
+
+    // Find or create SENTINEL catalog product on PayPal
+    const productsRes = await this.paypalRequest<{
+      products?: Array<{ id?: string; name?: string }>;
+      message?: string;
+    }>('GET', '/v1/catalogs/products?page_size=20');
+
+    let productId =
+      productsRes.data?.products?.find(
+        (p) => typeof p.name === 'string' && p.name.toUpperCase().includes('SENTINEL')
+      )?.id ?? null;
+
+    if (!productId) {
+      const createdProduct = await this.paypalRequest<{ id?: string; message?: string }>(
+        'POST',
+        '/v1/catalogs/products',
+        {
+          name: 'SENTINEL AI Security Platform',
+          description:
+            'Autonomous AI agent execution governance, Ed25519 capability tokens, and cryptographic audit trails.',
+          type: 'SERVICE',
+          category: 'SOFTWARE',
+        }
+      );
+      if (!createdProduct.ok || !createdProduct.data?.id) {
+        throw new BillingConfigurationError(
+          'PAYPAL_PRODUCT_CREATION_FAILED',
+          createdProduct.data?.message ||
+            `Failed to create PayPal catalog product (HTTP ${createdProduct.status}).`,
+          502
+        );
+      }
+      productId = createdProduct.data.id;
+    }
+
+    const companyTrialDaysRaw = Number(process.env.PAYPAL_COMPANY_TRIAL_DAYS);
+    const companyTrialApproved =
+      process.env.PAYPAL_COMPANY_TRIAL_APPROVED === 'true' && companyTrialDaysRaw === 7;
+
+    const createdPlanIds: Partial<Record<PayPalPlanEnvKey, string>> = {};
+    for (const def of missingDefs) {
+      const priceValue = (def.expectedCents / 100).toFixed(2);
+      const billingCycles: Array<Record<string, unknown>> = [];
+      let seq = 1;
+      if (def.planId === 'COMPANY' && companyTrialApproved) {
+        billingCycles.push({
+          frequency: { interval_unit: 'DAY', interval_count: 7 },
+          tenure_type: 'TRIAL',
+          sequence: seq++,
+          total_cycles: 1,
+          pricing_scheme: {
+            fixed_price: { value: '0.00', currency_code: 'USD' },
+          },
+        });
+      }
+      billingCycles.push({
+        frequency: { interval_unit: def.expectedInterval, interval_count: 1 },
+        tenure_type: 'REGULAR',
+        sequence: seq,
+        total_cycles: 0,
+        pricing_scheme: {
+          fixed_price: { value: priceValue, currency_code: 'USD' },
+        },
+      });
+
+      const createdPlan = await this.paypalRequest<{ id?: string; message?: string }>(
+        'POST',
+        '/v1/billing/plans',
+        {
+          product_id: productId,
+          name: def.displayName,
+          description: `${def.displayName} commercial SaaS subscription`,
+          status: 'ACTIVE',
+          billing_cycles: billingCycles,
+          payment_preferences: {
+            auto_bill_outstanding: true,
+            setup_fee_failure_action: 'CANCEL',
+            payment_failure_threshold: 3,
+          },
+        }
+      );
+
+      if (!createdPlan.ok || !createdPlan.data?.id) {
+        throw new BillingConfigurationError(
+          'PAYPAL_PLAN_CREATION_FAILED',
+          createdPlan.data?.message ||
+            `Failed to create PayPal plan for ${def.envVar} (HTTP ${createdPlan.status}).`,
+          502
+        );
+      }
+      createdPlanIds[def.envVar] = createdPlan.data.id;
+    }
+
+    await saveDynamicPayPalConfig({
+      env,
+      discoveredPlanIds: createdPlanIds,
+    });
+    cachedVerifiedPlans = null;
+    const report = await this.verifyCatalogPlans(opts);
+    return { report, createdPlanIds, productId };
+  }
+
+  async registerPayPalWebhook(opts: {
+    publicOriginUrl: string;
+    isServerless?: boolean;
+  }): Promise<{
+    webhookId: string;
+    webhookUrl: string;
+    created: boolean;
+    report: PayPalCatalogVerificationReport;
+  }> {
+    let parsedOrigin: URL;
+    try {
+      parsedOrigin = new URL(opts.publicOriginUrl.trim());
+    } catch {
+      throw new BillingConfigurationError(
+        'INVALID_WEBHOOK_ORIGIN',
+        'A valid public HTTPS origin URL is required to register a PayPal webhook.',
+        400
+      );
+    }
+    const host = parsedOrigin.hostname.toLowerCase();
+    if (
+      parsedOrigin.protocol !== 'https:' ||
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1'
+    ) {
+      throw new BillingConfigurationError(
+        'INVALID_WEBHOOK_ORIGIN',
+        'PayPal LIVE webhooks require a public HTTPS origin (localhost / HTTP cannot receive PayPal webhooks).',
+        400
+      );
+    }
+
+    const cleanOrigin = parsedOrigin.origin.replace(/\/+$/, '');
+    const targetUrl = `${cleanOrigin}/api/v1/billing/webhooks/paypal`;
+    const env = this.getEnvironment();
+
+    const listRes = await this.paypalRequest<{
+      webhooks?: Array<{
+        id?: string;
+        url?: string;
+        event_types?: Array<{ name?: string }>;
+      }>;
+      message?: string;
+    }>('GET', '/v1/notifications/webhooks');
+
+    if (!listRes.ok) {
+      throw new BillingConfigurationError(
+        'PAYPAL_WEBHOOK_LIST_FAILED',
+        listRes.data?.message ||
+          `Unable to inspect PayPal webhooks (HTTP ${listRes.status}).`,
+        502
+      );
+    }
+
+    const existing = (listRes.data?.webhooks ?? []).find(
+      (w) => typeof w.url === 'string' && w.url.replace(/\/+$/, '') === targetUrl
+    );
+
+    let webhookId = existing?.id?.trim() ?? '';
+    let created = false;
+
+    if (webhookId) {
+      const subscribed = new Set(
+        (existing?.event_types ?? []).map((e) => String(e.name || '').toUpperCase())
+      );
+      const missingEvents = REQUIRED_PAYPAL_WEBHOOK_EVENTS.some((ev) => !subscribed.has(ev));
+      if (missingEvents) {
+        const patchRes = await this.paypalRequest<{ message?: string }>(
+          'PATCH',
+          `/v1/notifications/webhooks/${encodeURIComponent(webhookId)}`,
+          [
+            {
+              op: 'replace',
+              path: '/event_types',
+              value: REQUIRED_PAYPAL_WEBHOOK_EVENTS.map((name) => ({ name })),
+            },
+          ]
+        );
+        if (!patchRes.ok) {
+          throw new BillingConfigurationError(
+            'PAYPAL_WEBHOOK_UPDATE_FAILED',
+            patchRes.data?.message ||
+              `Failed to update PayPal webhook events (HTTP ${patchRes.status}).`,
+            502
+          );
+        }
+      }
+    } else {
+      const createRes = await this.paypalRequest<{
+        id?: string;
+        url?: string;
+        message?: string;
+      }>('POST', '/v1/notifications/webhooks', {
+        url: targetUrl,
+        event_types: REQUIRED_PAYPAL_WEBHOOK_EVENTS.map((name) => ({ name })),
+      });
+      if (!createRes.ok || !createRes.data?.id) {
+        throw new BillingConfigurationError(
+          'PAYPAL_WEBHOOK_CREATE_FAILED',
+          createRes.data?.message ||
+            `Failed to register PayPal webhook for ${targetUrl} (HTTP ${createRes.status}).`,
+          502
+        );
+      }
+      webhookId = createRes.data.id.trim();
+      created = true;
+    }
+
+    await saveDynamicPayPalConfig({
+      env,
+      registeredWebhookId: webhookId,
+      registeredWebhookUrl: targetUrl,
+    });
+
+    const report = await this.verifyCatalogPlans({
+      originUrl: cleanOrigin,
+      isServerless: opts.isServerless,
+    });
+    return { webhookId, webhookUrl: targetUrl, created, report };
   }
 
   async previewPricing(input: {
@@ -1187,10 +1815,12 @@ export class PayPalProviderAdapter {
     const mapType: Record<string, CanonicalBillingEventType> = {
       'BILLING.SUBSCRIPTION.CREATED': 'subscription.created',
       'BILLING.SUBSCRIPTION.ACTIVATED': 'subscription.activated',
+      'BILLING.SUBSCRIPTION.RE-ACTIVATED': 'subscription.activated',
       'BILLING.SUBSCRIPTION.UPDATED': 'subscription.updated',
       'BILLING.SUBSCRIPTION.CANCELLED': 'subscription.canceled',
       'BILLING.SUBSCRIPTION.SUSPENDED': 'subscription.suspended',
       'BILLING.SUBSCRIPTION.EXPIRED': 'subscription.expired',
+      'BILLING.SUBSCRIPTION.PAYMENT.FAILED': 'invoice.payment_failed',
       'PAYMENT.SALE.COMPLETED': 'invoice.paid',
       'PAYMENT.SALE.DENIED': 'invoice.payment_failed',
       'PAYMENT.SALE.REFUNDED': 'invoice.refunded',
@@ -1239,7 +1869,14 @@ export class PayPalProviderAdapter {
 
     const billingInfo = (resource.billing_info ?? {}) as Record<string, any>;
     const lastPayment = (billingInfo.last_payment ?? {}) as Record<string, any>;
-    const saleAmount = (resource.amount ?? lastPayment.amount ?? {}) as Record<string, any>;
+    const lastFailedPayment = (billingInfo.last_failed_payment ?? {}) as Record<string, any>;
+    const saleAmount = (
+      resource.amount ??
+      (rawType === 'BILLING.SUBSCRIPTION.PAYMENT.FAILED'
+        ? lastFailedPayment.amount
+        : lastPayment.amount) ??
+      {}
+    ) as Record<string, any>;
 
     const amountCents = parseDecimalAmountToCents(saleAmount.total ?? saleAmount.value);
     const refundedAmountCents =

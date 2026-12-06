@@ -92,6 +92,7 @@ import type {
   BillingPlanSpec,
   BillingTaxPreview,
   OrgSubscriptionRecord,
+  PayPalCatalogVerificationReport,
   PayPalPlanMappingEntry,
   ProviderCapabilitySnapshot,
   TrialEligibilityRecord,
@@ -581,7 +582,7 @@ interface SentinelContextValue {
     responseId: string,
     reason?: string
   ) => Promise<{ summary: string; response: SecurityResponseRecord }>;
-  refreshBilling: () => Promise<void>;
+  refreshBilling: (opts?: { syncRemote?: boolean }) => Promise<void>;
   createBillingCheckout: (input: {
     planId: SaasPlanId;
     cadence: BillingCadence;
@@ -616,7 +617,22 @@ interface SentinelContextValue {
     cadence: BillingCadence;
     countryCode?: string | null;
   }) => Promise<BillingTaxPreview>;
-  verifyPayPalCatalog: () => Promise<{
+  verifyPayPalCatalog: () => Promise<
+    PayPalCatalogVerificationReport & {
+      capabilities: ProviderCapabilitySnapshot;
+    }
+  >;
+  provisionPayPalPlans: () => Promise<{
+    report: PayPalCatalogVerificationReport;
+    createdPlanIds: Record<string, string>;
+    planMappings: PayPalPlanMappingEntry[];
+    capabilities: ProviderCapabilitySnapshot;
+  }>;
+  registerPayPalWebhook: (originUrl?: string) => Promise<{
+    webhookId: string;
+    webhookUrl: string;
+    created: boolean;
+    report: PayPalCatalogVerificationReport;
     planMappings: PayPalPlanMappingEntry[];
     capabilities: ProviderCapabilitySnapshot;
   }>;
@@ -943,16 +959,17 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     [workspace?.organization.id, getAuthHeaders, refreshDlq, refreshSystemHealth]
   );
 
-  const refreshBilling = useCallback(async () => {
+  const refreshBilling = useCallback(async (opts?: { syncRemote?: boolean }) => {
     setBillingLoading(true);
     try {
       const headers = await getAuthHeaders();
       const canReadSubscription = Boolean(workspace) && !isBackendDemoBlocked();
+      const syncQuery = opts?.syncRemote ? '&sync=true' : '';
       const [catRes, subRes] = await Promise.all([
         fetch('/api/v1/billing/catalog'),
         canReadSubscription && workspace
           ? fetch(
-              `/api/v1/billing/subscription?orgId=${encodeURIComponent(workspace.organization.id)}`,
+              `/api/v1/billing/subscription?orgId=${encodeURIComponent(workspace.organization.id)}${syncQuery}`,
               { headers }
             )
           : Promise.resolve(null),
@@ -1202,30 +1219,122 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
-  const verifyPayPalCatalog = useCallback(async (): Promise<{
-    planMappings: PayPalPlanMappingEntry[];
-    capabilities: ProviderCapabilitySnapshot;
-  }> => {
+  const verifyPayPalCatalog = useCallback(async (): Promise<
+    PayPalCatalogVerificationReport & {
+      capabilities: ProviderCapabilitySnapshot;
+    }
+  > => {
     if (!workspace) throw new Error('Workspace not initialized');
     const headers = await getAuthHeaders();
     const res = await fetch(
       `/api/v1/billing/paypal/catalog-check?orgId=${encodeURIComponent(workspace.organization.id)}`,
       { headers }
     );
-    const data = (await res.json().catch(() => ({}))) as {
-      error?: string;
-      planMappings?: PayPalPlanMappingEntry[];
-      capabilities?: ProviderCapabilitySnapshot;
-    };
+    const data = (await res.json().catch(() => ({}))) as Partial<
+      PayPalCatalogVerificationReport & {
+        error?: string;
+        capabilities?: ProviderCapabilitySnapshot;
+      }
+    >;
     if (!res.ok || !data.planMappings || !data.capabilities) {
       throw new Error(data.error || `PayPal catalog verification failed (${res.status}).`);
     }
     await refreshBilling();
     return {
+      oauthVerified: Boolean(data.oauthVerified),
+      subscriptionsApiSupported: Boolean(data.subscriptionsApiSupported),
+      accountStatusMessage: data.accountStatusMessage || '',
+      discoveredProductCount: Number(data.discoveredProductCount ?? 0),
+      discoveredPlanCount: Number(data.discoveredPlanCount ?? 0),
+      autoMatchedEnvVars: Array.isArray(data.autoMatchedEnvVars) ? data.autoMatchedEnvVars : [],
+      webhookStatus: data.webhookStatus ?? 'missing',
+      webhookUrl: data.webhookUrl ?? null,
+      webhookSource: data.webhookSource ?? 'missing',
+      requiredWebhookEvents: Array.isArray(data.requiredWebhookEvents)
+        ? data.requiredWebhookEvents
+        : [],
+      persistenceMode: data.persistenceMode ?? 'local_disk',
       planMappings: data.planMappings,
       capabilities: data.capabilities,
     };
   }, [workspace, getAuthHeaders, refreshBilling]);
+
+  const provisionPayPalPlans = useCallback(async (): Promise<{
+    report: PayPalCatalogVerificationReport;
+    createdPlanIds: Record<string, string>;
+    planMappings: PayPalPlanMappingEntry[];
+    capabilities: ProviderCapabilitySnapshot;
+  }> => {
+    if (!workspace) throw new Error('Workspace not initialized');
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/v1/billing/paypal/provision-plans', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ orgId: workspace.organization.id }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      report?: PayPalCatalogVerificationReport;
+      createdPlanIds?: Record<string, string>;
+      planMappings?: PayPalPlanMappingEntry[];
+      capabilities?: ProviderCapabilitySnapshot;
+    };
+    if (!res.ok || !data.report || !data.planMappings || !data.capabilities) {
+      throw new Error(data.error || `PayPal plan provisioning failed (${res.status}).`);
+    }
+    await refreshBilling();
+    return {
+      report: data.report,
+      createdPlanIds: data.createdPlanIds ?? {},
+      planMappings: data.planMappings,
+      capabilities: data.capabilities,
+    };
+  }, [workspace, getAuthHeaders, refreshBilling]);
+
+  const registerPayPalWebhook = useCallback(
+    async (originUrl?: string): Promise<{
+      webhookId: string;
+      webhookUrl: string;
+      created: boolean;
+      report: PayPalCatalogVerificationReport;
+      planMappings: PayPalPlanMappingEntry[];
+      capabilities: ProviderCapabilitySnapshot;
+    }> => {
+      if (!workspace) throw new Error('Workspace not initialized');
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/v1/billing/paypal/register-webhook', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          orgId: workspace.organization.id,
+          originUrl:
+            originUrl || (typeof window !== 'undefined' ? window.location.origin : undefined),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        webhookId?: string;
+        webhookUrl?: string;
+        created?: boolean;
+        report?: PayPalCatalogVerificationReport;
+        planMappings?: PayPalPlanMappingEntry[];
+        capabilities?: ProviderCapabilitySnapshot;
+      };
+      if (!res.ok || !data.webhookId || !data.report || !data.planMappings || !data.capabilities) {
+        throw new Error(data.error || `PayPal webhook registration failed (${res.status}).`);
+      }
+      await refreshBilling();
+      return {
+        webhookId: data.webhookId,
+        webhookUrl: data.webhookUrl || '',
+        created: Boolean(data.created),
+        report: data.report,
+        planMappings: data.planMappings,
+        capabilities: data.capabilities,
+      };
+    },
+    [workspace, getAuthHeaders, refreshBilling]
+  );
 
   const refreshIntelligence = useCallback(async () => {
     if (!workspace || isBackendDemoBlocked()) return;
@@ -4660,6 +4769,8 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     cancelCheckoutSession,
     previewBillingPrice,
     verifyPayPalCatalog,
+    provisionPayPalPlans,
+    registerPayPalWebhook,
     retryDlqItem,
     updateModelPricing: (table) => setModelPricing(table),
     registerAgent,

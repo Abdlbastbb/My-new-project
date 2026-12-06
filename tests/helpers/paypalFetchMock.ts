@@ -5,7 +5,46 @@
 const realFetch = globalThis.fetch.bind(globalThis);
 
 const mockSubscriptions = new Map<string, Record<string, any>>();
+const mockProducts: Array<Record<string, any>> = [
+  {
+    id: 'PROD-SENTINEL-001',
+    name: 'SENTINEL AI Security Platform',
+    type: 'SERVICE',
+    category: 'SOFTWARE',
+  },
+];
+const defaultPlanDefs: Record<string, { name: string; value: string; unit: string; trial?: boolean }> = {
+  'P-STARTERMONTHLY001': { name: 'SENTINEL Starter (Monthly)', value: '39.00', unit: 'MONTH' },
+  'P-PROMONTHLY000001': { name: 'SENTINEL Professional (Monthly)', value: '129.00', unit: 'MONTH' },
+  'P-PROANNUAL0000001': { name: 'SENTINEL Professional (Annual)', value: '1290.00', unit: 'YEAR' },
+  'P-COMPANYANNUAL001': { name: 'SENTINEL Company (Annual)', value: '3600.00', unit: 'YEAR', trial: true },
+};
+const dynamicPlans = new Map<string, Record<string, any>>();
+const mockWebhooks = new Map<string, { id: string; url: string; event_types: Array<{ name: string }> }>();
 let subSeq = 0;
+let planSeq = 0;
+let whSeq = 0;
+
+function buildPlanRecord(
+  id: string,
+  def: { name: string; value: string; unit: string; trial?: boolean }
+): Record<string, any> {
+  return {
+    id,
+    name: def.name,
+    status: 'ACTIVE',
+    billing_cycles: [
+      ...(def.trial
+        ? [{ tenure_type: 'TRIAL', frequency: { interval_unit: 'DAY', interval_count: 7 } }]
+        : []),
+      {
+        tenure_type: 'REGULAR',
+        frequency: { interval_unit: def.unit, interval_count: 1 },
+        pricing_scheme: { fixed_price: { value: def.value, currency_code: 'USD' } },
+      },
+    ],
+  };
+}
 
 function jsonRes(status: number, body: unknown): Response {
   return new Response(body === undefined ? null : JSON.stringify(body), {
@@ -45,30 +84,79 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promis
     return jsonRes(200, { access_token: 'e2e_paypal_access_token', expires_in: 3600 });
   }
 
+  if (parsed.pathname === '/v1/catalogs/products' && method === 'GET') {
+    return jsonRes(200, { total_items: mockProducts.length, products: mockProducts });
+  }
+
+  if (parsed.pathname === '/v1/catalogs/products' && method === 'POST') {
+    const prod = {
+      id: `PROD-E2E-${mockProducts.length + 1}`,
+      name: body.name || 'SENTINEL AI Security Platform',
+      type: body.type || 'SERVICE',
+      category: body.category || 'SOFTWARE',
+    };
+    mockProducts.push(prod);
+    return jsonRes(201, prod);
+  }
+
+  if (parsed.pathname === '/v1/billing/plans' && method === 'GET') {
+    const allPlans = [
+      ...Object.entries(defaultPlanDefs).map(([id, def]) => ({ id, name: def.name, status: 'ACTIVE' })),
+      ...Array.from(dynamicPlans.values()).map((p) => ({ id: p.id, name: p.name, status: p.status })),
+    ];
+    return jsonRes(200, { total_items: allPlans.length, plans: allPlans });
+  }
+
+  if (parsed.pathname === '/v1/billing/plans' && method === 'POST') {
+    planSeq += 1;
+    const planId = `P-E2ECREATED${String(planSeq).padStart(7, '0')}`;
+    const rec = {
+      id: planId,
+      product_id: body.product_id,
+      name: body.name,
+      status: body.status || 'ACTIVE',
+      billing_cycles: body.billing_cycles || [],
+    };
+    dynamicPlans.set(planId, rec);
+    return jsonRes(201, rec);
+  }
+
   if (parsed.pathname.startsWith('/v1/billing/plans/') && method === 'GET') {
     const planId = parsed.pathname.split('/').pop()!;
-    const planDefs: Record<string, { value: string; unit: string; trial?: boolean }> = {
-      'P-STARTERMONTHLY001': { value: '39.00', unit: 'MONTH' },
-      'P-PROMONTHLY000001': { value: '129.00', unit: 'MONTH' },
-      'P-PROANNUAL0000001': { value: '1290.00', unit: 'YEAR' },
-      'P-COMPANYANNUAL001': { value: '3600.00', unit: 'YEAR', trial: true },
-    };
-    const cfg = planDefs[planId];
+    const dyn = dynamicPlans.get(planId);
+    if (dyn) return jsonRes(200, dyn);
+    const cfg = defaultPlanDefs[planId];
     if (!cfg) return jsonRes(404, { message: `Plan ${planId} not found` });
-    return jsonRes(200, {
-      id: planId,
-      status: 'ACTIVE',
-      billing_cycles: [
-        ...(cfg.trial
-          ? [{ tenure_type: 'TRIAL', frequency: { interval_unit: 'DAY', interval_count: 7 } }]
-          : []),
-        {
-          tenure_type: 'REGULAR',
-          frequency: { interval_unit: cfg.unit, interval_count: 1 },
-          pricing_scheme: { fixed_price: { value: cfg.value, currency_code: 'USD' } },
-        },
-      ],
-    });
+    return jsonRes(200, buildPlanRecord(planId, cfg));
+  }
+
+  if (parsed.pathname === '/v1/notifications/webhooks' && method === 'GET') {
+    return jsonRes(200, { webhooks: Array.from(mockWebhooks.values()) });
+  }
+
+  if (parsed.pathname === '/v1/notifications/webhooks' && method === 'POST') {
+    whSeq += 1;
+    const whId = `WH-E2E-${String(whSeq).padStart(4, '0')}`;
+    const rec = {
+      id: whId,
+      url: String(body.url || ''),
+      event_types: Array.isArray(body.event_types) ? body.event_types : [],
+    };
+    mockWebhooks.set(whId, rec);
+    return jsonRes(201, rec);
+  }
+
+  if (parsed.pathname.startsWith('/v1/notifications/webhooks/') && method === 'PATCH') {
+    const whId = decodeURIComponent(parsed.pathname.split('/').pop()!);
+    const existing = mockWebhooks.get(whId);
+    if (!existing) return jsonRes(404, { message: 'Webhook not found' });
+    if (Array.isArray(body)) {
+      const replaceEvt = body.find((op: any) => op.path === '/event_types');
+      if (replaceEvt && Array.isArray(replaceEvt.value)) {
+        existing.event_types = replaceEvt.value;
+      }
+    }
+    return jsonRes(200, existing);
   }
 
   if (parsed.pathname === '/v1/billing/subscriptions' && method === 'POST') {

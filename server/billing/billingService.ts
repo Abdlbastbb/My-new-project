@@ -109,11 +109,31 @@ export class BillingService {
     };
   }
 
-  async verifyPayPalCatalog() {
+  async verifyPayPalCatalog(opts?: { originUrl?: string; isServerless?: boolean }) {
     const adapter = this.paypalAdapterFactory();
-    const planMappings = await adapter.verifyCatalogPlans();
+    const report = await adapter.verifyCatalogPlans(opts);
     return {
-      planMappings,
+      ...report,
+      capabilities: this.getCapabilities(),
+    };
+  }
+
+  async provisionPayPalPlans(opts?: { originUrl?: string; isServerless?: boolean }) {
+    const adapter = this.paypalAdapterFactory();
+    const result = await adapter.provisionLivePlans(opts);
+    return {
+      ...result,
+      planMappings: result.report.planMappings,
+      capabilities: this.getCapabilities(),
+    };
+  }
+
+  async registerPayPalWebhook(opts: { publicOriginUrl: string; isServerless?: boolean }) {
+    const adapter = this.paypalAdapterFactory();
+    const result = await adapter.registerPayPalWebhook(opts);
+    return {
+      ...result,
+      planMappings: result.report.planMappings,
       capabilities: this.getCapabilities(),
     };
   }
@@ -726,6 +746,28 @@ export class BillingService {
     };
   }
 
+  async syncRemoteSubscriptionIfBound(params: {
+    org: BillingHostOrgContext;
+    actorUid: string;
+    actorEmail: string;
+    audit: BillingAuditAppender;
+    nowMs?: number;
+  }): Promise<{ synced: boolean; remoteStatus?: string }> {
+    const subId = params.org.billing.subscription.providerSubscriptionId;
+    if (!subId || !this.getCapabilities().configured) {
+      return { synced: false };
+    }
+    const result = await this.verifyAndSyncPayPalSubscription({
+      org: params.org,
+      subscriptionId: subId,
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      audit: params.audit,
+      nowMs: params.nowMs,
+    });
+    return { synced: result.verified, remoteStatus: result.remoteStatus };
+  }
+
   async changeSubscriptionPlan(params: {
     org: BillingHostOrgContext;
     targetPlanId: SaasPlanId;
@@ -1175,7 +1217,11 @@ export class BillingService {
         sub.pastDueSinceMs = sub.pastDueSinceMs ?? verified.eventTimestampMs;
         sub.lastPaymentStatus = 'failed';
         const pricing = computePlanPricing(sub.planId, sub.cadence);
-        if (verified.providerInvoiceId || verified.amountCents) {
+        if (
+          verified.providerInvoiceId ||
+          verified.amountCents ||
+          verified.rawEventType === 'BILLING.SUBSCRIPTION.PAYMENT.FAILED'
+        ) {
           this.upsertInvoice(org, {
             id: `inv_${crypto.randomBytes(6).toString('hex')}`,
             orgId: org.organization.id,
@@ -1188,14 +1234,14 @@ export class BillingService {
             currency: verified.currency || cfg.currency,
             paymentMethodSummary: 'PayPal',
             status: 'failed',
-            description: `PayPal payment denied for ${getBillingPlanSpec(sub.planId).name}`,
+            description: `PayPal recurring payment failed for ${getBillingPlanSpec(sub.planId).name}`,
             periodStartMs: sub.currentPeriodStartMs ?? verified.eventTimestampMs,
             periodEndMs: sub.currentPeriodEndMs ?? verified.eventTimestampMs + periodLenMs,
             hostedInvoiceUrl: null,
             createdAtMs: verified.eventTimestampMs,
           });
         }
-        summary = `PayPal payment denied; subscription moved to past_due.`;
+        summary = `PayPal payment failed (${verified.rawEventType}); subscription moved to past_due.`;
         break;
       }
 

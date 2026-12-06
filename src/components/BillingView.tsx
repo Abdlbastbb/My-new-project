@@ -27,6 +27,7 @@ import {
   type BillingCheckoutSessionRecord,
   type BillingInvoiceRecord,
   type BillingTaxPreview,
+  type PayPalCatalogVerificationReport,
   type PayPalPlanMappingEntry,
   type PayPalReadinessState,
   type SubscriptionStatus,
@@ -148,6 +149,8 @@ export function BillingView({
     cancelCheckoutSession,
     previewBillingPrice,
     verifyPayPalCatalog,
+    provisionPayPalPlans,
+    registerPayPalWebhook,
   } = useSentinel();
 
   const [tab, setTab] = useState<BillingViewTab>(() =>
@@ -157,6 +160,7 @@ export function BillingView({
   const [countryCode, setCountryCode] = useState<string>('US');
   const [planPreviews, setPlanPreviews] = useState<Record<string, BillingTaxPreview>>({});
   const [verifiedMappings, setVerifiedMappings] = useState<PayPalPlanMappingEntry[] | null>(null);
+  const [catalogReport, setCatalogReport] = useState<PayPalCatalogVerificationReport | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
     tone: 'success' | 'info' | 'error';
@@ -509,16 +513,72 @@ export function BillingView({
     setFeedback(null);
     try {
       const res = await verifyPayPalCatalog();
+      setCatalogReport(res);
       setVerifiedMappings(res.planMappings);
       const verifiedCount = res.planMappings.filter((m) => m.verifiedWithPayPal).length;
       setFeedback({
-        tone: verifiedCount === res.planMappings.length ? 'success' : 'info',
-        message: `Verified ${verifiedCount} of ${res.planMappings.length} PayPal Plan IDs against PayPal Subscriptions API (${res.capabilities.readinessLabel}).`,
+        tone:
+          res.oauthVerified &&
+          res.subscriptionsApiSupported &&
+          verifiedCount === res.planMappings.length
+            ? 'success'
+            : res.oauthVerified
+              ? 'info'
+              : 'error',
+        message: `${res.accountStatusMessage} Verified ${verifiedCount}/${res.planMappings.length} PayPal Plan IDs; webhook status: ${res.webhookStatus}.`,
       });
     } catch (err) {
       setFeedback({
         tone: 'error',
         message: err instanceof Error ? err.message : 'PayPal catalog verification failed.',
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleProvisionPayPalPlans = async () => {
+    setBusyAction('provision_plans');
+    setFeedback(null);
+    try {
+      const res = await provisionPayPalPlans();
+      setCatalogReport(res.report);
+      setVerifiedMappings(res.planMappings);
+      const createdCount = Object.keys(res.createdPlanIds).length;
+      setFeedback({
+        tone: 'success',
+        message:
+          createdCount > 0
+            ? `Created ${createdCount} missing PayPal Billing Plan(s) in ${res.capabilities.environment.toUpperCase()} and updated active plan mappings.`
+            : 'All 4 SENTINEL PayPal Billing Plans are already active and matched in PayPal.',
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        message: err instanceof Error ? err.message : 'Unable to provision PayPal Billing Plans.',
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRegisterPayPalWebhook = async () => {
+    setBusyAction('register_webhook');
+    setFeedback(null);
+    try {
+      const res = await registerPayPalWebhook(
+        typeof window !== 'undefined' ? window.location.origin : undefined
+      );
+      setCatalogReport(res.report);
+      setVerifiedMappings(res.planMappings);
+      setFeedback({
+        tone: 'success',
+        message: `PayPal webhook ${res.created ? 'registered' : 'verified'} for ${res.webhookUrl} (${res.report.webhookStatus}).`,
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        message: err instanceof Error ? err.message : 'Unable to register PayPal webhook.',
       });
     } finally {
       setBusyAction(null);
@@ -650,7 +710,7 @@ export function BillingView({
           )}
           <button
             type="button"
-            onClick={() => refreshBilling()}
+            onClick={() => refreshBilling({ syncRemote: true })}
             disabled={billingLoading}
             className={BTN_SECONDARY}
           >
@@ -1274,10 +1334,57 @@ export function BillingView({
                 <div className="flex justify-between border-b border-[var(--snt-border)] pb-2">
                   <span className="text-[var(--snt-text-muted)]">PayPal Webhook ID</span>
                   <span className="font-mono text-[var(--snt-text-primary)]">
-                    {capabilities?.webhookIdConfigured ? 'Configured' : 'Missing'}
+                    {capabilities?.webhookIdConfigured
+                      ? `Configured (${capabilities.webhookRegistration?.source ?? 'env'})`
+                      : 'Missing'}
                   </span>
                 </div>
+                <div className="flex justify-between border-b border-[var(--snt-border)] pb-2">
+                  <span className="text-[var(--snt-text-muted)]">Persistence Store</span>
+                  <span className="font-mono text-[var(--snt-text-primary)]">
+                    {capabilities?.persistenceMode === 'netlify_blobs'
+                      ? 'Netlify Blobs (Durable)'
+                      : capabilities?.persistenceMode === 'ephemeral_tmp'
+                        ? 'Serverless /tmp (Configure Blobs)'
+                        : 'Local Disk Snapshot'}
+                  </span>
+                </div>
+                {catalogReport && (
+                  <div className="flex justify-between border-b border-[var(--snt-border)] pb-2">
+                    <span className="text-[var(--snt-text-muted)]">Subscriptions API</span>
+                    <span className="font-mono text-[var(--snt-text-primary)]">
+                      {catalogReport.subscriptionsApiSupported
+                        ? `Supported (${catalogReport.discoveredPlanCount} plans)`
+                        : 'Unavailable / Unverified'}
+                    </span>
+                  </div>
+                )}
               </div>
+
+              {isAdmin && (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={handleProvisionPayPalPlans}
+                    className={BTN_SECONDARY}
+                  >
+                    {busyAction === 'provision_plans'
+                      ? 'Provisioning Plans...'
+                      : 'Provision Missing Plans'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={handleRegisterPayPalWebhook}
+                    className={BTN_SECONDARY}
+                  >
+                    {busyAction === 'register_webhook'
+                      ? 'Registering Webhook...'
+                      : 'Register Webhook'}
+                  </button>
+                </div>
+              )}
 
               <div className="space-y-2">
                 <p className="text-xs text-[var(--snt-text-muted)]">Enabled Payment Methods</p>
@@ -1305,17 +1412,17 @@ export function BillingView({
                     PayPal Plan ID Mapping
                   </h2>
                   <p className="text-xs text-[var(--snt-text-secondary)]">
-                    Environment variable mapping for Starter, Professional, and Company PayPal Subscription Plans.
+                    Environment variable or PayPal catalog mapping for Starter, Professional, and Company PayPal Subscription Plans.
                   </p>
                 </div>
                 {isAdmin && (
                   <button
                     type="button"
-                    disabled={busyAction === 'verify_catalog'}
+                    disabled={busyAction !== null}
                     onClick={handleVerifyPayPalCatalog}
                     className={BTN_SECONDARY}
                   >
-                    Verify PayPal Plans
+                    {busyAction === 'verify_catalog' ? 'Verifying...' : 'Verify PayPal Plans'}
                   </button>
                 )}
               </div>

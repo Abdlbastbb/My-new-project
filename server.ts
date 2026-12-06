@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
@@ -70,7 +71,17 @@ import {
   type PersistedBillingGlobalSnapshot,
   type PersistedBillingOrgSnapshot,
 } from './server/billing/billingService.ts';
-import { BillingConfigurationError } from './server/billing/providers.ts';
+import { BillingConfigurationError, parsePayPalCustomId } from './server/billing/providers.ts';
+import {
+  hydrateDynamicPayPalConfig,
+  isNetlifyBlobsAvailable,
+  loadBillingGlobalFromStore,
+  loadOrgBundleFromStore,
+  lookupOrgIdByProviderRefsFromStore,
+  saveBillingGlobalToStore,
+  saveOrgBundleToStore,
+  setLocalPayPalConfigPath,
+} from './server/billing/persistenceStore.ts';
 import {
   assessAllAgentBehaviors,
   correlateSecurityEvents,
@@ -144,6 +155,15 @@ function resolvePackageVersion(): string {
 }
 const APP_VERSION = resolvePackageVersion();
 
+function isServerlessRuntime(): boolean {
+  return Boolean(
+    process.env.AWS_LAMBDA_FUNCTION_NAME ||
+      process.env.NETLIFY === 'true' ||
+      process.env.LAMBDA_TASK_ROOT ||
+      process.env.NETLIFY_LOCAL === 'true'
+  );
+}
+
 function resolveAllowedCorsOrigins(): { origins: Set<string>; hosts: Set<string> } {
   const origins = new Set<string>();
   const hosts = new Set<string>();
@@ -164,6 +184,8 @@ function resolveAllowedCorsOrigins(): { origins: Set<string>; hosts: Set<string>
   };
 
   addOrigin(process.env.APP_URL);
+  addOrigin(process.env.URL);
+  addOrigin(process.env.DEPLOY_PRIME_URL);
   const rawCors = process.env.SENTINEL_CORS_ORIGINS || '';
   for (const part of rawCors.split(',')) {
     addOrigin(part);
@@ -185,8 +207,11 @@ const rawStatePath = process.env.SENTINEL_GATEWAY_STATE_PATH?.trim();
 const effectiveStatePath =
   rawStatePath && (rawStatePath.includes('/') || rawStatePath.includes('\\') || rawStatePath.endsWith('.json'))
     ? rawStatePath
-    : '.sentinel-runtime/gateway-state.json';
+    : isServerlessRuntime()
+      ? path.join(os.tmpdir(), 'sentinel-runtime', 'gateway-state.json')
+      : '.sentinel-runtime/gateway-state.json';
 const RUNTIME_STATE_PATH = path.resolve(__dirname, effectiveStatePath);
+setLocalPayPalConfigPath(`${RUNTIME_STATE_PATH}.paypal-config.json`);
 
 if (!getApps().length && firebaseConfig.projectId) {
   initializeApp({ projectId: firebaseConfig.projectId });
@@ -820,6 +845,103 @@ function initDemoGateway(): void {
 
 initDemoGateway();
 
+const hydratedOrgIds = new Set<string>();
+let hydratedGlobalFromBlob = false;
+
+export async function hydrateSharedBillingAndConfig(): Promise<void> {
+  await hydrateDynamicPayPalConfig();
+  if (!hydratedGlobalFromBlob && isNetlifyBlobsAvailable()) {
+    const remoteGlobal = await loadBillingGlobalFromStore();
+    if (remoteGlobal) {
+      billingService.importGlobalSnapshot(remoteGlobal);
+    }
+    hydratedGlobalFromBlob = true;
+  }
+}
+
+export async function ensureOrgHydratedFromStore(orgId: string): Promise<GatewayOrgState | undefined> {
+  const cleanOrgId = orgId.trim();
+  if (!cleanOrgId) return undefined;
+  if (!hydratedOrgIds.has(cleanOrgId) && isNetlifyBlobsAvailable()) {
+    hydratedOrgIds.add(cleanOrgId);
+    const bundle = await loadOrgBundleFromStore(cleanOrgId);
+    if (bundle) {
+      const existing = gatewayOrgs.get(cleanOrgId);
+      const restoredBilling = billingService.createOrgBillingState(bundle.organization, bundle.billing, 'none');
+      if (existing) {
+        existing.organization = bundle.organization;
+        if (Array.isArray(bundle.members) && bundle.members.length > 0) {
+          existing.members = bundle.members;
+        }
+        if (Array.isArray(bundle.agents) && bundle.agents.length > 0) {
+          existing.agents = bundle.agents.map((a) => ({ ...a, status: normalizeAgentStatus(a.status) }));
+        }
+        if (Array.isArray(bundle.policies) && bundle.policies.length > 0) {
+          existing.policies = bundle.policies;
+        }
+        if (bundle.customPricing) existing.customPricing = bundle.customPricing;
+        if (Array.isArray(bundle.auditLogs) && bundle.auditLogs.length > 0) {
+          existing.auditLogs = bundle.auditLogs;
+        }
+        existing.billing = restoredBilling;
+      } else {
+        const orgIntel = hydrateIntelligenceState(cleanOrgId);
+        gatewayOrgs.set(cleanOrgId, {
+          organization: bundle.organization,
+          members: Array.isArray(bundle.members) ? bundle.members : [],
+          agents: Array.isArray(bundle.agents)
+            ? bundle.agents.map((a) => ({ ...a, status: normalizeAgentStatus(a.status) }))
+            : [],
+          serviceIdentities: [],
+          policies: Array.isArray(bundle.policies) ? bundle.policies : [],
+          approvals: new Map(),
+          executions: new Map(),
+          executionIdempotency: new Map(),
+          baselines: new Map(),
+          auditLogs: Array.isArray(bundle.auditLogs) ? bundle.auditLogs : [],
+          events: [],
+          dlq: [],
+          customPricing: bundle.customPricing,
+          recentTimestampsByAgent: new Map(),
+          billing: restoredBilling,
+          incidents: orgIntel.incidents,
+          responsePolicy: orgIntel.responsePolicy,
+          securityResponses: orgIntel.securityResponses,
+          failedAuthRecords: orgIntel.failedAuthRecords,
+        });
+      }
+    }
+  }
+  return gatewayOrgs.get(cleanOrgId);
+}
+
+async function persistOrgBillingDurable(orgId: string): Promise<void> {
+  persistRuntimeSnapshotSync();
+  if (!isNetlifyBlobsAvailable()) return;
+  try {
+    await saveBillingGlobalToStore(billingService.exportGlobalSnapshot());
+    const orgState = gatewayOrgs.get(orgId);
+    if (orgState) {
+      hydratedOrgIds.add(orgId);
+      await saveOrgBundleToStore(orgId, {
+        organization: orgState.organization,
+        members: orgState.members,
+        agents: orgState.agents,
+        policies: orgState.policies,
+        customPricing: orgState.customPricing,
+        auditLogs: orgState.auditLogs.slice(0, 500),
+        billing: billingService.exportOrgSnapshot(orgState.billing),
+        updatedAtMs: Date.now(),
+      });
+    }
+  } catch (err) {
+    logStructured('warn', 'durable_billing_persist_failed', {
+      orgId,
+      error: err instanceof Error ? err.message : 'Unknown error',
+    });
+  }
+}
+
 function broadcastOrgUpdate(
   orgId: string,
   payload: {
@@ -1400,7 +1522,10 @@ function enqueueWebhookDlqIfConfigured(
   return item;
 }
 
-async function startServer(): Promise<void> {
+export async function createSentinelApp(options?: {
+  serveFrontend?: boolean;
+}): Promise<express.Express> {
+  await hydrateSharedBillingAndConfig().catch(() => {});
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -1855,6 +1980,8 @@ async function startServer(): Promise<void> {
     if (!orgId) {
       return res.status(400).json({ error: 'orgId is required.' });
     }
+    await hydrateSharedBillingAndConfig();
+    await ensureOrgHydratedFromStore(orgId);
     const orgCheck = resolveDashboardOrg(authResult, orgId, 'operator');
     if (!orgCheck.ok) {
       return res.status(orgCheck.status).json({ error: orgCheck.error });
@@ -1867,7 +1994,7 @@ async function startServer(): Promise<void> {
       billing: orgState.billing,
     });
     if (lifecycleChanged) {
-      persistRuntimeSnapshotSync();
+      await persistOrgBillingDurable(orgId);
     }
     const entitlements = evaluateSubscriptionEntitlements(
       orgState.billing.subscription,
@@ -1915,6 +2042,8 @@ async function startServer(): Promise<void> {
       return res.status(403).json({ error: 'Demo mode can only sync the demo sandbox organization.' });
     }
 
+    await hydrateSharedBillingAndConfig();
+    await ensureOrgHydratedFromStore(orgId);
     const existing = gatewayOrgs.get(orgId);
     if (!authResult.isDemo && !existing && body.organization.ownerId !== authResult.uid) {
       return res.status(403).json({ error: 'Organization ownership verification failed.' });
@@ -2068,7 +2197,7 @@ async function startServer(): Promise<void> {
       securityResponses: preservedIntel.securityResponses,
       failedAuthRecords: preservedIntel.failedAuthRecords,
     });
-    persistRuntimeSnapshotSync();
+    await persistOrgBillingDurable(orgId);
 
     return res.json({
       synced: true,
@@ -5501,15 +5630,18 @@ async function startServer(): Promise<void> {
   }
 
   function resolveAppOriginUrl(req: express.Request): string {
-    const appUrl = process.env.APP_URL?.trim();
-    if (appUrl && /^https?:\/\//i.test(appUrl) && !appUrl.includes('MY_APP_URL')) {
-      try {
-        const parsed = new URL(appUrl);
-        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-          return parsed.origin;
+    const configuredCandidates = [process.env.APP_URL, process.env.URL];
+    for (const candidate of configuredCandidates) {
+      const appUrl = candidate?.trim();
+      if (appUrl && /^https?:\/\//i.test(appUrl) && !appUrl.includes('MY_APP_URL')) {
+        try {
+          const parsed = new URL(appUrl);
+          if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+            return parsed.origin;
+          }
+        } catch {
+          // Fall through to validated host check
         }
-      } catch {
-        // Fall through to validated host check
       }
     }
     const rawHost = (req.get('host') || '').trim();
@@ -5521,7 +5653,8 @@ async function startServer(): Promise<void> {
       const isLoopback =
         hostnameOnly === 'localhost' || hostnameOnly === '127.0.0.1' || hostnameOnly === '[::1]';
       if (isLoopback || ALLOWED_ORIGIN_HOSTS.has(hostLower) || ALLOWED_ORIGIN_HOSTS.has(hostnameOnly)) {
-        const proto = req.protocol === 'https' && !isLoopback ? 'https' : 'http';
+        const forwardedProto = (req.get('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase();
+        const proto = (req.secure || forwardedProto === 'https') && !isLoopback ? 'https' : 'http';
         return `${proto}://${rawHost}`;
       }
     }
@@ -5585,9 +5718,10 @@ async function startServer(): Promise<void> {
   }
 
   // Public-safe catalog (plans, annual discount, configured provider capabilities; never secrets)
-  app.get('/api/v1/billing/catalog', (req, res) => {
+  app.get('/api/v1/billing/catalog', async (req, res) => {
     if (!enforceBillingRateLimit(req, res, billingPublicRateLimiter, 'billing_catalog')) return;
     try {
+      await hydrateSharedBillingAndConfig();
       return res.json(billingService.getCatalog());
     } catch (err) {
       return sendBillingError(res, err);
@@ -5607,6 +5741,7 @@ async function startServer(): Promise<void> {
         ? req.body.countryCode.trim().slice(0, 2).toUpperCase()
         : null;
     try {
+      await hydrateSharedBillingAndConfig();
       const preview = await billingService.previewPricing({ planId, cadence, countryCode });
       return res.json({ preview });
     } catch (err) {
@@ -5614,33 +5749,142 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Admin-only live verification of PayPal Plan IDs & trial config against PayPal Subscriptions API
+  // Admin-only live verification of PayPal Subscriptions API, Plan IDs, and Webhook registration
   app.get('/api/v1/billing/paypal/catalog-check', async (req, res) => {
     const authResult = await authorizeDashboardRequest(req);
     if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
     const orgId = typeof req.query.orgId === 'string' && req.query.orgId.trim() ? req.query.orgId.trim() : DEMO_ORG_ID;
+    await hydrateSharedBillingAndConfig();
+    await ensureOrgHydratedFromStore(orgId);
     const orgCheck = resolveDashboardOrg(authResult, orgId, 'admin');
     if (!orgCheck.ok) return res.status(orgCheck.status).json({ error: orgCheck.error });
 
     try {
-      const result = await billingService.verifyPayPalCatalog();
+      const result = await billingService.verifyPayPalCatalog({
+        originUrl: resolveAppOriginUrl(req),
+        isServerless: isServerlessRuntime(),
+      });
       return res.json(result);
     } catch (err) {
       return sendBillingError(res, err);
     }
   });
 
-  // Read-only billing status for organization members (viewer+)
+  // Admin-only real PayPal product & billing plan provisioning (creates missing ACTIVE USD plans on merchant account)
+  app.post('/api/v1/billing/paypal/provision-plans', async (req, res) => {
+    const authResult = await authorizeDashboardRequest(req);
+    if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+    const orgId = typeof req.body?.orgId === 'string' && req.body.orgId.trim() ? req.body.orgId.trim() : DEMO_ORG_ID;
+    await hydrateSharedBillingAndConfig();
+    await ensureOrgHydratedFromStore(orgId);
+    const orgCheck = resolveDashboardOrg(authResult, orgId, 'admin');
+    if (!orgCheck.ok) return res.status(orgCheck.status).json({ error: orgCheck.error });
+
+    try {
+      const result = await billingService.provisionPayPalPlans({
+        originUrl: resolveAppOriginUrl(req),
+        isServerless: isServerlessRuntime(),
+      });
+      await makeBillingAuditAppender(orgCheck.orgState)({
+        actorUid: authResult.uid,
+        actorEmail: authResult.email,
+        action: 'BILLING_PAYPAL_PLANS_PROVISIONED',
+        targetId: orgId,
+        severity: 'MEDIUM',
+        summary: `Provisioned/verified PayPal subscription plans (${Object.keys(result.createdPlanIds).length} newly created).`,
+      });
+      await persistOrgBillingDurable(orgId);
+      return res.json(result);
+    } catch (err) {
+      return sendBillingError(res, err);
+    }
+  });
+
+  // Admin-only real PayPal webhook registration on the public HTTPS control-plane URL
+  app.post('/api/v1/billing/paypal/register-webhook', async (req, res) => {
+    const authResult = await authorizeDashboardRequest(req);
+    if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+    const orgId = typeof req.body?.orgId === 'string' && req.body.orgId.trim() ? req.body.orgId.trim() : DEMO_ORG_ID;
+    await hydrateSharedBillingAndConfig();
+    await ensureOrgHydratedFromStore(orgId);
+    const orgCheck = resolveDashboardOrg(authResult, orgId, 'admin');
+    if (!orgCheck.ok) return res.status(orgCheck.status).json({ error: orgCheck.error });
+
+    const requestedOrigin =
+      typeof req.body?.originUrl === 'string' && req.body.originUrl.trim()
+        ? req.body.originUrl.trim()
+        : resolveAppOriginUrl(req);
+    let safePublicOrigin = resolveAppOriginUrl(req);
+    try {
+      const parsedReqOrigin = new URL(requestedOrigin);
+      const reqHost = parsedReqOrigin.hostname.toLowerCase();
+      if (
+        parsedReqOrigin.protocol === 'https:' &&
+        (ALLOWED_ORIGIN_HOSTS.has(parsedReqOrigin.host.toLowerCase()) ||
+          ALLOWED_ORIGIN_HOSTS.has(reqHost) ||
+          reqHost.endsWith('.netlify.app'))
+      ) {
+        safePublicOrigin = parsedReqOrigin.origin;
+      }
+    } catch {
+      // Keep resolveAppOriginUrl fallback
+    }
+
+    try {
+      const result = await billingService.registerPayPalWebhook({
+        publicOriginUrl: safePublicOrigin,
+        isServerless: isServerlessRuntime(),
+      });
+      await makeBillingAuditAppender(orgCheck.orgState)({
+        actorUid: authResult.uid,
+        actorEmail: authResult.email,
+        action: 'BILLING_PAYPAL_WEBHOOK_REGISTERED',
+        targetId: orgId,
+        severity: 'MEDIUM',
+        summary: `Registered PayPal webhook endpoint ${result.webhookUrl} (${result.created ? 'created' : 'verified'}).`,
+      });
+      await persistOrgBillingDurable(orgId);
+      return res.json(result);
+    } catch (err) {
+      return sendBillingError(res, err);
+    }
+  });
+
+  // Read-only billing status for organization members (viewer+), optional ?sync=true remote PayPal reconciliation
   app.get('/api/v1/billing/subscription', async (req, res) => {
     const authResult = await authorizeDashboardRequest(req);
     if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
 
     const orgId = typeof req.query.orgId === 'string' && req.query.orgId.trim() ? req.query.orgId.trim() : DEMO_ORG_ID;
+    await hydrateSharedBillingAndConfig();
+    await ensureOrgHydratedFromStore(orgId);
     const orgCheck = resolveDashboardOrg(authResult, orgId, 'viewer');
     if (!orgCheck.ok) return res.status(orgCheck.status).json({ error: orgCheck.error });
 
     const { orgState } = orgCheck;
     const beforeStatus = orgState.billing.subscription.status;
+    let remoteSynced = false;
+    if (req.query.sync === 'true' && orgState.billing.subscription.providerSubscriptionId) {
+      try {
+        const syncRes = await billingService.syncRemoteSubscriptionIfBound({
+          org: {
+            organization: orgState.organization,
+            agentCount: orgState.agents.length,
+            memberCount: orgState.members.length,
+            billing: orgState.billing,
+          },
+          actorUid: authResult.uid,
+          actorEmail: authResult.email,
+          audit: makeBillingAuditAppender(orgState),
+        });
+        remoteSynced = syncRes.synced;
+      } catch (err) {
+        logStructured('warn', 'remote_subscription_sync_failed', {
+          orgId,
+          error: err instanceof Error ? err.message : 'Sync failed',
+        });
+      }
+    }
     const snapshot = billingService.getBillingStatusSnapshot(
       {
         organization: orgState.organization,
@@ -5651,8 +5895,8 @@ async function startServer(): Promise<void> {
       authResult.uid,
       authResult.email
     );
-    if (snapshot.subscription.status !== beforeStatus) {
-      persistRuntimeSnapshotSync();
+    if (snapshot.subscription.status !== beforeStatus || remoteSynced) {
+      await persistOrgBillingDurable(orgId);
     }
     return res.json(snapshot);
   });
@@ -5663,6 +5907,8 @@ async function startServer(): Promise<void> {
     if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
 
     const orgId = typeof req.body?.orgId === 'string' && req.body.orgId.trim() ? req.body.orgId.trim() : DEMO_ORG_ID;
+    await hydrateSharedBillingAndConfig();
+    await ensureOrgHydratedFromStore(orgId);
     const orgCheck = resolveDashboardOrg(authResult, orgId, 'admin');
     if (!orgCheck.ok) return res.status(orgCheck.status).json({ error: orgCheck.error });
 
@@ -5693,6 +5939,8 @@ async function startServer(): Promise<void> {
     if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
 
     const orgId = typeof req.body?.orgId === 'string' && req.body.orgId.trim() ? req.body.orgId.trim() : DEMO_ORG_ID;
+    await hydrateSharedBillingAndConfig();
+    await ensureOrgHydratedFromStore(orgId);
     const orgCheck = resolveDashboardOrg(authResult, orgId, 'admin');
     if (!orgCheck.ok) return res.status(orgCheck.status).json({ error: orgCheck.error });
 
@@ -5720,7 +5968,7 @@ async function startServer(): Promise<void> {
         originUrl: resolveAppOriginUrl(req),
         audit: makeBillingAuditAppender(orgState),
       });
-      persistRuntimeSnapshotSync();
+      await persistOrgBillingDurable(orgId);
       return res.json({ session });
     } catch (err) {
       return sendBillingError(res, err);
@@ -5733,6 +5981,8 @@ async function startServer(): Promise<void> {
     if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
 
     const orgId = typeof req.body?.orgId === 'string' && req.body.orgId.trim() ? req.body.orgId.trim() : DEMO_ORG_ID;
+    await hydrateSharedBillingAndConfig();
+    await ensureOrgHydratedFromStore(orgId);
     const orgCheck = resolveDashboardOrg(authResult, orgId, 'admin');
     if (!orgCheck.ok) return res.status(orgCheck.status).json({ error: orgCheck.error });
 
@@ -5759,7 +6009,7 @@ async function startServer(): Promise<void> {
         actorEmail: authResult.email,
         audit: makeBillingAuditAppender(orgState),
       });
-      persistRuntimeSnapshotSync();
+      await persistOrgBillingDurable(orgId);
       return res.json({
         ...result,
         status: billingService.getBillingStatusSnapshot(
@@ -5784,6 +6034,8 @@ async function startServer(): Promise<void> {
     if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
 
     const orgId = typeof req.body?.orgId === 'string' && req.body.orgId.trim() ? req.body.orgId.trim() : DEMO_ORG_ID;
+    await hydrateSharedBillingAndConfig();
+    await ensureOrgHydratedFromStore(orgId);
     const orgCheck = resolveDashboardOrg(authResult, orgId, 'admin');
     if (!orgCheck.ok) return res.status(orgCheck.status).json({ error: orgCheck.error });
 
@@ -5810,7 +6062,7 @@ async function startServer(): Promise<void> {
         actorEmail: authResult.email,
         audit: makeBillingAuditAppender(orgState),
       });
-      persistRuntimeSnapshotSync();
+      await persistOrgBillingDurable(orgId);
       return res.json({
         changed: result.changeType !== 'approval_required',
         ...result,
@@ -5836,6 +6088,8 @@ async function startServer(): Promise<void> {
     if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
 
     const orgId = typeof req.body?.orgId === 'string' && req.body.orgId.trim() ? req.body.orgId.trim() : DEMO_ORG_ID;
+    await hydrateSharedBillingAndConfig();
+    await ensureOrgHydratedFromStore(orgId);
     const orgCheck = resolveDashboardOrg(authResult, orgId, 'admin');
     if (!orgCheck.ok) return res.status(orgCheck.status).json({ error: orgCheck.error });
 
@@ -5857,7 +6111,7 @@ async function startServer(): Promise<void> {
         actorEmail: authResult.email,
         audit: makeBillingAuditAppender(orgState),
       });
-      persistRuntimeSnapshotSync();
+      await persistOrgBillingDurable(orgId);
       return res.json({ canceled: true, subscription: sub });
     } catch (err) {
       return sendBillingError(res, err);
@@ -5870,6 +6124,8 @@ async function startServer(): Promise<void> {
     if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
 
     const orgId = typeof req.body?.orgId === 'string' && req.body.orgId.trim() ? req.body.orgId.trim() : DEMO_ORG_ID;
+    await hydrateSharedBillingAndConfig();
+    await ensureOrgHydratedFromStore(orgId);
     const orgCheck = resolveDashboardOrg(authResult, orgId, 'admin');
     if (!orgCheck.ok) return res.status(orgCheck.status).json({ error: orgCheck.error });
 
@@ -5877,7 +6133,7 @@ async function startServer(): Promise<void> {
     if (!sess) return res.status(404).json({ code: 'NOT_FOUND', error: 'Checkout session not found.' });
     if (sess.status === 'pending') {
       sess.status = 'canceled';
-      persistRuntimeSnapshotSync();
+      await persistOrgBillingDurable(orgId);
     }
     return res.json({ canceled: true, session: sess });
   });
@@ -5886,6 +6142,41 @@ async function startServer(): Promise<void> {
   app.post('/api/v1/billing/webhooks/paypal', async (req, res) => {
     if (!enforceBillingRateLimit(req, res, billingWebhookRateLimiter, 'billing_webhook')) return;
     const rawBody = (req as express.Request & { rawBody?: string }).rawBody ?? '';
+    await hydrateSharedBillingAndConfig();
+
+    let hintedOrgId = '';
+    let hintedSubId: string | undefined;
+    let hintedCustId: string | undefined;
+    try {
+      const parsedBody = JSON.parse(rawBody || '{}') as Record<string, any>;
+      const resource = (parsedBody?.resource ?? {}) as Record<string, any>;
+      hintedOrgId = parsePayPalCustomId(resource.custom_id ?? resource.custom).orgId;
+      hintedSubId =
+        typeof resource.billing_agreement_id === 'string'
+          ? resource.billing_agreement_id.trim()
+          : typeof resource.id === 'string' && String(parsedBody?.event_type || '').startsWith('BILLING.SUBSCRIPTION.')
+            ? resource.id.trim()
+            : undefined;
+      hintedCustId =
+        typeof resource.subscriber?.payer_id === 'string'
+          ? resource.subscriber.payer_id.trim()
+          : undefined;
+    } catch {
+      // Malformed JSON is explicitly handled inside adapter.verifyWebhook()
+    }
+
+    if (hintedOrgId) {
+      await ensureOrgHydratedFromStore(hintedOrgId);
+    } else if ((hintedSubId || hintedCustId) && isNetlifyBlobsAvailable()) {
+      const refLookup = await lookupOrgIdByProviderRefsFromStore({
+        providerSubscriptionId: hintedSubId,
+        providerCustomerId: hintedCustId,
+      });
+      if (refLookup?.orgId) {
+        await ensureOrgHydratedFromStore(refLookup.orgId);
+      }
+    }
+
     try {
       const result = await billingService.processWebhookRequest({
         rawBody,
@@ -5911,7 +6202,10 @@ async function startServer(): Promise<void> {
             const matches = Array.from(gatewayOrgs.values()).filter(
               (candidate) =>
                 candidate.billing.subscription.provider === provider &&
-                candidate.billing.subscription.providerSubscriptionId === providerSubscriptionId
+                (candidate.billing.subscription.providerSubscriptionId === providerSubscriptionId ||
+                  Array.from(candidate.billing.checkoutSessions.values()).some(
+                    (s) => s.paypalSubscriptionId === providerSubscriptionId
+                  ))
             );
             if (matches.length > 1) return { ambiguous: true };
             if (matches.length === 1) return { org: toCtx(matches[0]) };
@@ -5934,7 +6228,8 @@ async function startServer(): Promise<void> {
           }
         },
       });
-      persistRuntimeSnapshotSync();
+      const targetOrgId = result.verified.orgId || result.subscription.orgId;
+      await persistOrgBillingDurable(targetOrgId);
       return res.status(200).json({
         received: true,
         duplicate: result.duplicate,
@@ -6418,20 +6713,28 @@ async function startServer(): Promise<void> {
     }
   );
 
-  if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
+  if (options?.serveFrontend !== false) {
+    if (process.env.NODE_ENV !== 'production') {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    } else {
+      const distDir = path.resolve(__dirname, 'dist');
+      app.use(express.static(distDir));
+      app.get('*', (_req, res) => {
+        res.sendFile(path.join(distDir, 'index.html'));
+      });
+    }
   }
+
+  return app;
+}
+
+export async function startServer(): Promise<void> {
+  const app = await createSentinelApp({ serveFrontend: true });
 
   if (process.env.NODE_ENV === 'production' && isDemoAuthEnabled()) {
     logStructured('warn', 'demo_auth_enabled_in_production', {
@@ -6454,7 +6757,14 @@ async function startServer(): Promise<void> {
   process.once('SIGINT', gracefulShutdown);
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start SENTINEL server:', err);
-  process.exit(1);
-});
+const isDirectEntry =
+  !isServerlessRuntime() &&
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isDirectEntry) {
+  startServer().catch((err) => {
+    console.error('Failed to start SENTINEL server:', err);
+    process.exit(1);
+  });
+}

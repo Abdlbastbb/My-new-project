@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -520,6 +520,59 @@ async function run() {
     assert.equal(suspRes.status, 200);
     assert.equal(((await suspRes.json()) as { status: string }).status, 'suspended');
 
+    // BILLING.SUBSCRIPTION.PAYMENT.FAILED -> past_due, then BILLING.SUBSCRIPTION.RE-ACTIVATED -> active
+    const subFailRes = await fetch(`${srv.baseUrl}/api/v1/billing/webhooks/paypal`, {
+      method: 'POST',
+      headers: makePayPalWebhookHeaders('VALID_PAYPAL_SIG', baseTs + 3500),
+      body: JSON.stringify({
+        id: 'WH_E2E_SUBFAIL_35',
+        event_type: 'BILLING.SUBSCRIPTION.PAYMENT.FAILED',
+        create_time: new Date(baseTs + 3500).toISOString(),
+        resource: {
+          id: 'I-E2EACTIVE0001',
+          billing_info: {
+            last_failed_payment: { amount: { value: '1290.00', currency_code: 'USD' } },
+          },
+        },
+      }),
+    });
+    assert.equal(subFailRes.status, 200);
+    assert.equal(((await subFailRes.json()) as { status: string }).status, 'past_due');
+
+    const reactRes = await fetch(`${srv.baseUrl}/api/v1/billing/webhooks/paypal`, {
+      method: 'POST',
+      headers: makePayPalWebhookHeaders('VALID_PAYPAL_SIG', baseTs + 3700),
+      body: JSON.stringify({
+        id: 'WH_E2E_REACT_37',
+        event_type: 'BILLING.SUBSCRIPTION.RE-ACTIVATED',
+        create_time: new Date(baseTs + 3700).toISOString(),
+        resource: { id: 'I-E2EACTIVE0001', status: 'ACTIVE' },
+      }),
+    });
+    assert.equal(reactRes.status, 200);
+    assert.equal(((await reactRes.json()) as { status: string }).status, 'active');
+
+    // Remote PayPal reconciliation (?sync=true) & webhook registration origin validation
+    const syncSubRes = await fetch(
+      `${srv.baseUrl}/api/v1/billing/subscription?orgId=${DEMO_ORG_ID}&sync=true`,
+      { headers: ADMIN_HEADERS }
+    );
+    assert.equal(syncSubRes.status, 200);
+
+    const badRegRes = await fetch(`${srv.baseUrl}/api/v1/billing/paypal/register-webhook`, {
+      method: 'POST',
+      headers: ADMIN_HEADERS,
+      body: JSON.stringify({ orgId: DEMO_ORG_ID, originUrl: 'http://localhost:3000' }),
+    });
+    assert.equal(badRegRes.status, 400);
+
+    const goodRegRes = await fetch(`${srv.baseUrl}/api/v1/billing/paypal/register-webhook`, {
+      method: 'POST',
+      headers: ADMIN_HEADERS,
+      body: JSON.stringify({ orgId: DEMO_ORG_ID, originUrl: 'https://sentinelsoftware.netlify.app' }),
+    });
+    assert.equal(goodRegRes.status, 200);
+
     // BILLING.SUBSCRIPTION.CANCELLED -> canceled
     const cancelWhRes = await fetch(`${srv.baseUrl}/api/v1/billing/webhooks/paypal`, {
       method: 'POST',
@@ -533,7 +586,7 @@ async function run() {
     });
     assert.equal(cancelWhRes.status, 200);
     assert.equal(((await cancelWhRes.json()) as { status: string }).status, 'canceled');
-    console.log('  [PASS] 2d. PayPal webhook verification, replay/cert rejection, past_due, suspended & cancelled verified');
+    console.log('  [PASS] 2d. PayPal webhook verification, replay/cert rejection, failure, reactivation, sync & cancelled verified');
 
     // Host header injection protection in checkout origin resolution
     const forgedCheckoutRes = await new Promise<{ status: number; body: string }>((resolve, reject) => {
@@ -580,6 +633,46 @@ async function run() {
     console.log('  [PASS] 2e. Host header guard and billing rate limiter (429 + Retry-After) verified');
   } finally {
     await srv.stop();
+  }
+
+  // 3. Direct Netlify Functions handler + Netlify Blobs E2E verification
+  console.log('[Billing E2E] 3. Testing Netlify Functions handler (netlify/functions/api.ts) in NETLIFY=true mode...');
+  const nfTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-nf-e2e-'));
+  try {
+    const nfRes = spawnSync(
+      TSX_BIN,
+      ['--import', PAYPAL_MOCK_PRELOAD, path.join(ROOT_DIR, 'tests', 'helpers', 'netlifyFnE2E.ts')],
+      {
+        cwd: ROOT_DIR,
+        env: {
+          ...process.env,
+          NETLIFY: 'true',
+          CONTEXT: 'production',
+          NODE_ENV: 'production',
+          URL: 'https://sentinelsoftware.netlify.app',
+          SENTINEL_ALLOW_DEMO_AUTH: 'true',
+          SENTINEL_CAPABILITY_SECRET: 'billing_e2e_capability_secret_2026',
+          SENTINEL_GATEWAY_STATE_PATH: path.join(nfTmpDir, 'gateway-state.json'),
+          PAYPAL_CLIENT_ID: 'ALiveNetlifyClientId0123456789ABCDEF',
+          PAYPAL_CLIENT_SECRET: 'ELiveNetlifySecretMustNeverLeak_12345678',
+          PAYPAL_ENVIRONMENT: undefined,
+          PAYPAL_WEBHOOK_ID: undefined,
+          PAYPAL_PLAN_STARTER_MONTHLY: undefined,
+          PAYPAL_PLAN_PRO_MONTHLY: undefined,
+          PAYPAL_PLAN_PRO_ANNUAL: undefined,
+          PAYPAL_PLAN_COMPANY_ANNUAL: undefined,
+        },
+        encoding: 'utf8',
+      }
+    );
+    if (nfRes.status !== 0) {
+      throw new Error(`Netlify Function E2E exited ${nfRes.status}:\n${nfRes.stdout}\n${nfRes.stderr}`);
+    }
+    if (nfRes.stdout.trim()) {
+      console.log(nfRes.stdout.trimEnd());
+    }
+  } finally {
+    fs.rmSync(nfTmpDir, { recursive: true, force: true });
   }
 
   console.log('\nALL PAYPAL BUSINESS BILLING & SECURITY E2E SCENARIOS PASSED.');

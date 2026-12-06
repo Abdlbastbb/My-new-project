@@ -279,12 +279,30 @@ export function computePlanPricing(
   };
 }
 
+export const REQUIRED_PAYPAL_WEBHOOK_EVENTS: string[] = [
+  'BILLING.SUBSCRIPTION.CREATED',
+  'BILLING.SUBSCRIPTION.ACTIVATED',
+  'BILLING.SUBSCRIPTION.UPDATED',
+  'BILLING.SUBSCRIPTION.CANCELLED',
+  'BILLING.SUBSCRIPTION.SUSPENDED',
+  'BILLING.SUBSCRIPTION.EXPIRED',
+  'BILLING.SUBSCRIPTION.PAYMENT.FAILED',
+  'BILLING.SUBSCRIPTION.RE-ACTIVATED',
+  'PAYMENT.SALE.COMPLETED',
+  'PAYMENT.SALE.DENIED',
+  'PAYMENT.SALE.REFUNDED',
+];
+
+export type BillingPersistenceMode = 'netlify_blobs' | 'local_disk' | 'ephemeral_tmp';
+
 export interface PayPalPlanMappingEntry {
   planId: SaasPlanId;
   cadence: BillingCadence;
   envVar: string;
   configured: boolean;
   planIdMasked: string | null;
+  planSource?: 'env' | 'paypal_discovered' | 'paypal_provisioned' | 'missing';
+  paypalPlanName?: string | null;
   verifiedWithPayPal: boolean;
   paypalAmountCents: number | null;
   paypalCurrency: string | null;
@@ -293,6 +311,28 @@ export interface PayPalPlanMappingEntry {
   paypalPlanStatus: string | null;
   matchesProposedPrice: boolean | null;
   verificationError?: string | null;
+}
+
+export interface PayPalWebhookStatusInfo {
+  configured: boolean;
+  source: 'env' | 'stored' | 'missing';
+  registeredWebhookUrl: string | null;
+  requiredEvents: string[];
+}
+
+export interface PayPalCatalogVerificationReport {
+  oauthVerified: boolean;
+  subscriptionsApiSupported: boolean;
+  accountStatusMessage: string;
+  discoveredProductCount: number;
+  discoveredPlanCount: number;
+  autoMatchedEnvVars: string[];
+  webhookStatus: 'verified' | 'missing' | 'mismatch';
+  webhookUrl: string | null;
+  webhookSource: 'env' | 'stored' | 'missing';
+  requiredWebhookEvents: string[];
+  persistenceMode: BillingPersistenceMode;
+  planMappings: PayPalPlanMappingEntry[];
 }
 
 export interface PayPalAvailabilityInfo {
@@ -329,6 +369,8 @@ export interface ProviderCapabilitySnapshot {
   environment: 'sandbox' | 'production';
   readinessState: PayPalReadinessState;
   readinessLabel: string;
+  persistenceMode?: BillingPersistenceMode;
+  webhookRegistration?: PayPalWebhookStatusInfo;
   supportedPaymentMethods: PaymentMethodType[];
   paypal: PayPalAvailabilityInfo;
   supportsPayPalSdkCheckout: boolean;
