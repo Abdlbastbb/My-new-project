@@ -238,20 +238,27 @@ export function isPlaceholderSecret(val: string | undefined): boolean {
   );
 }
 
+export function readEnvTrimmed(key: string): string {
+  const raw = process.env[key];
+  if (typeof raw !== 'string') return '';
+  return raw.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+}
+
 export function resolvePayPalEnvironment(): 'sandbox' | 'production' {
-  const raw =
-    process.env.PAYPAL_ENVIRONMENT?.trim().toLowerCase() ||
-    process.env.PAYPAL_ENV?.trim().toLowerCase() ||
-    process.env.VITE_PAYPAL_ENVIRONMENT?.trim().toLowerCase();
+  const raw = (
+    readEnvTrimmed('PAYPAL_ENVIRONMENT') ||
+    readEnvTrimmed('PAYPAL_ENV') ||
+    readEnvTrimmed('VITE_PAYPAL_ENVIRONMENT')
+  ).toLowerCase();
   if (raw === 'production' || raw === 'live') return 'production';
   if (raw === 'sandbox') return 'sandbox';
 
   const isProductionDeploy =
-    process.env.NETLIFY === 'true' ||
-    process.env.CONTEXT === 'production' ||
-    process.env.NODE_ENV === 'production';
+    readEnvTrimmed('NETLIFY').toLowerCase() === 'true' ||
+    readEnvTrimmed('CONTEXT').toLowerCase() === 'production' ||
+    readEnvTrimmed('NODE_ENV').toLowerCase() === 'production';
   const hasAnyClientId = Boolean(
-    process.env.PAYPAL_CLIENT_ID?.trim() || process.env.VITE_PAYPAL_CLIENT_ID?.trim()
+    readEnvTrimmed('PAYPAL_CLIENT_ID') || readEnvTrimmed('VITE_PAYPAL_CLIENT_ID')
   );
   if (isProductionDeploy && hasAnyClientId) {
     return 'production';
@@ -312,7 +319,7 @@ function getEffectivePlanConfig(envVar: PayPalPlanEnvKey): {
   source: 'env' | 'paypal_discovered' | 'missing';
   hostedButtonCollision?: string;
 } {
-  const fromEnv = process.env[envVar]?.trim() ?? '';
+  const fromEnv = readEnvTrimmed(envVar);
   if (isKnownPayPalHostedButtonId(fromEnv)) {
     return { planId: '', source: 'missing', hostedButtonCollision: fromEnv };
   }
@@ -332,7 +339,7 @@ function getEffectiveWebhookConfig(): {
   source: 'env' | 'stored' | 'missing';
   registeredWebhookUrl: string | null;
 } {
-  const fromEnv = process.env.PAYPAL_WEBHOOK_ID?.trim() ?? '';
+  const fromEnv = readEnvTrimmed('PAYPAL_WEBHOOK_ID');
   if (!isPlaceholderSecret(fromEnv)) {
     return { webhookId: fromEnv, source: 'env', registeredWebhookUrl: null };
   }
@@ -512,11 +519,11 @@ export class PayPalProviderAdapter {
   }
 
   private getClientId(): string {
-    const serverClientId = process.env.PAYPAL_CLIENT_ID?.trim() ?? '';
+    const serverClientId = readEnvTrimmed('PAYPAL_CLIENT_ID');
     if (isValidPayPalClientId(serverClientId)) {
       return serverClientId;
     }
-    const viteClientId = process.env.VITE_PAYPAL_CLIENT_ID?.trim() ?? '';
+    const viteClientId = readEnvTrimmed('VITE_PAYPAL_CLIENT_ID');
     return isValidPayPalClientId(viteClientId) ? viteClientId : serverClientId || viteClientId;
   }
 
@@ -525,8 +532,8 @@ export class PayPalProviderAdapter {
     clientIdConfigured: boolean;
     mismatch: boolean;
   } {
-    const serverClientId = process.env.PAYPAL_CLIENT_ID?.trim() ?? '';
-    const viteClientId = process.env.VITE_PAYPAL_CLIENT_ID?.trim() ?? '';
+    const serverClientId = readEnvTrimmed('PAYPAL_CLIENT_ID');
+    const viteClientId = readEnvTrimmed('VITE_PAYPAL_CLIENT_ID');
     const serverValid = isValidPayPalClientId(serverClientId);
     const viteValid = isValidPayPalClientId(viteClientId);
 
@@ -547,7 +554,7 @@ export class PayPalProviderAdapter {
   }
 
   private getClientSecret(): string {
-    return process.env.PAYPAL_CLIENT_SECRET?.trim() ?? '';
+    return readEnvTrimmed('PAYPAL_CLIENT_SECRET');
   }
 
   private getWebhookId(): string {
@@ -559,12 +566,13 @@ export class PayPalProviderAdapter {
     configured: boolean;
     allRequiredPlanIdsConfigured: boolean;
   }): boolean {
-    const raw = process.env.PAYPAL_CHECKOUT_ENABLED?.trim().toLowerCase();
+    const raw = readEnvTrimmed('PAYPAL_CHECKOUT_ENABLED').toLowerCase();
     if (raw === 'false') return false;
     if (raw === 'true') return true;
     const isNetlifyProd =
       opts.env === 'production' &&
-      (process.env.NETLIFY === 'true' || process.env.CONTEXT === 'production');
+      (readEnvTrimmed('NETLIFY').toLowerCase() === 'true' ||
+        readEnvTrimmed('CONTEXT').toLowerCase() === 'production');
     return isNetlifyProd && opts.configured && opts.allRequiredPlanIdsConfigured;
   }
 
@@ -582,16 +590,17 @@ export class PayPalProviderAdapter {
     const webhookCfg = getEffectiveWebhookConfig();
     const webhookIdConfigured = Boolean(webhookCfg.webhookId);
     const configured = clientIdConfigured && clientSecretConfigured && webhookIdConfigured;
-    const sandboxTested = process.env.PAYPAL_SANDBOX_TESTED === 'true';
-    const currency = normalizeCurrencyCode(process.env.BILLING_DEFAULT_CURRENCY, 'USD');
+    const sandboxTested = readEnvTrimmed('PAYPAL_SANDBOX_TESTED').toLowerCase() === 'true';
+    const currency = normalizeCurrencyCode(readEnvTrimmed('BILLING_DEFAULT_CURRENCY'), 'USD');
 
-    const companyTrialDaysRaw = Number(process.env.PAYPAL_COMPANY_TRIAL_DAYS);
+    const companyTrialDaysRaw = Number(readEnvTrimmed('PAYPAL_COMPANY_TRIAL_DAYS'));
     const companyTrialDays =
       Number.isFinite(companyTrialDaysRaw) && companyTrialDaysRaw > 0
         ? Math.min(30, Math.floor(companyTrialDaysRaw))
         : 0;
     const companyTrialApproved =
-      process.env.PAYPAL_COMPANY_TRIAL_APPROVED === 'true' && companyTrialDays === 7;
+      readEnvTrimmed('PAYPAL_COMPANY_TRIAL_APPROVED').toLowerCase() === 'true' &&
+      companyTrialDays === 7;
 
     const cached =
       cachedVerifiedPlans &&
@@ -632,7 +641,7 @@ export class PayPalProviderAdapter {
     });
 
     const allRequiredPlanIdsConfigured = planMappings.every((m) => m.configured);
-    const explicitMode = process.env.BILLING_PAYPAL_MODE?.trim().toLowerCase();
+    const explicitMode = readEnvTrimmed('BILLING_PAYPAL_MODE').toLowerCase();
     const checkoutArchitecture: PayPalCheckoutArchitecture =
       explicitMode === 'subscriptions_api'
         ? 'subscriptions_api'
@@ -642,7 +651,7 @@ export class PayPalProviderAdapter {
             ? 'subscriptions_api'
             : 'hosted_buttons';
 
-    const checkoutFlagRaw = process.env.PAYPAL_CHECKOUT_ENABLED?.trim().toLowerCase();
+    const checkoutFlagRaw = readEnvTrimmed('PAYPAL_CHECKOUT_ENABLED').toLowerCase();
     const checkoutEnabled = this.isCheckoutFlagEnabled({
       env,
       configured,

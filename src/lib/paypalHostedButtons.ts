@@ -123,6 +123,11 @@ export function resolveHostedButtonForPlanCard(
   return spec;
 }
 
+function normalizeEnvToken(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+}
+
 export function resolvePayPalPublicClientConfig(input: {
   viteClientId?: string | null;
   catalogClientId?: string | null;
@@ -132,9 +137,8 @@ export function resolvePayPalPublicClientConfig(input: {
   environment: 'sandbox' | 'production';
   mismatchError?: string | null;
 } {
-  const viteCandidate = typeof input.viteClientId === 'string' ? input.viteClientId.trim() : '';
-  const catalogCandidate =
-    typeof input.catalogClientId === 'string' ? input.catalogClientId.trim() : '';
+  const viteCandidate = normalizeEnvToken(input.viteClientId);
+  const catalogCandidate = normalizeEnvToken(input.catalogClientId);
 
   const viteValid = isValidPayPalClientId(viteCandidate);
   const catalogValid = isValidPayPalClientId(catalogCandidate);

@@ -30,7 +30,9 @@ import {
   parsePayPalCustomId,
   resolvePayPalEnvironment,
   resolvePayPalReadiness,
+  readEnvTrimmed,
 } from '../../server/billing/providers';
+import { normalizeNetlifyPath } from '../../netlify/functions/api';
 import {
   clearDynamicPayPalConfigCache,
   hydrateDynamicPayPalConfig,
@@ -2036,5 +2038,48 @@ test('Hosted Button verifyAndSyncPayPalOrder, full refund/reversal revocation, H
       assert.equal(entSafeguard.allowsActiveEnforcement, false);
       assert.equal(entSafeguard.agentLimit, 0);
     }
+  );
+});
+
+test('Quoted Netlify PayPal env vars normalize cleanly and Netlify Function path normalization preserves /.well-known and /api routes', async () => {
+  await withSavedEnv(
+    {
+      NETLIFY: 'true',
+      CONTEXT: 'production',
+      PAYPAL_CLIENT_ID: `"${VALID_PAYPAL_ENV.PAYPAL_CLIENT_ID}"`,
+      VITE_PAYPAL_CLIENT_ID: `'${VALID_PAYPAL_ENV.PAYPAL_CLIENT_ID}'`,
+      PAYPAL_CLIENT_SECRET: `"${VALID_PAYPAL_ENV.PAYPAL_CLIENT_SECRET}"`,
+      PAYPAL_WEBHOOK_ID: ' "3YV738650S732724E" ',
+      PAYPAL_ENVIRONMENT: '"production"',
+      PAYPAL_CHECKOUT_ENABLED: undefined,
+      BILLING_PAYPAL_MODE: undefined,
+    },
+    () => {
+      assert.equal(readEnvTrimmed('PAYPAL_WEBHOOK_ID'), '3YV738650S732724E');
+      assert.equal(resolvePayPalEnvironment(), 'production');
+
+      const adapter = new PayPalProviderAdapter();
+      const caps = adapter.getCapabilities({
+        trialDays: 7,
+        annualDiscountPct: 17,
+        defaultTrialMode: 'payment_method_required',
+        isServerless: true,
+      });
+      assert.equal(caps.clientIdConfigured, true);
+      assert.equal(caps.clientSecretConfigured, true);
+      assert.equal(caps.webhookIdConfigured, true);
+      assert.equal(caps.commercial.purchasingEnabled, true);
+      assert.equal(caps.hostedButtons?.enabled, true);
+      assert.equal(caps.hostedButtons?.serverVerificationReady, true);
+    }
+  );
+
+  assert.equal(normalizeNetlifyPath('/.netlify/functions/api'), '/api/health');
+  assert.equal(normalizeNetlifyPath('/.netlify/functions/api/v1/billing/catalog'), '/api/v1/billing/catalog');
+  assert.equal(normalizeNetlifyPath('/.netlify/functions/api/.well-known/security.txt'), '/.well-known/security.txt');
+  assert.equal(normalizeNetlifyPath('/.netlify/functions/api/security.txt'), '/.well-known/security.txt');
+  assert.equal(
+    normalizeNetlifyPath('/.netlify/functions/api/sentinel-enforcement-protocol.json'),
+    '/.well-known/sentinel-enforcement-protocol.json'
   );
 });

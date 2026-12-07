@@ -828,10 +828,30 @@ export function resolveClientCheckoutStrategy(input: {
     'provider' | 'checkoutUrl' | 'paypalSubscriptionId' | 'currency'
   > | null;
   publicClientIdOverride?: string | null;
+  publicEnvironmentOverride?: 'sandbox' | 'production' | null;
   currentOrigin?: string;
 }): ClientCheckoutStrategy {
-  const { capabilities, session, currentOrigin, publicClientIdOverride } = input;
+  const {
+    capabilities,
+    session,
+    currentOrigin,
+    publicClientIdOverride,
+    publicEnvironmentOverride,
+  } = input;
+  const normalizedOverride =
+    typeof publicClientIdOverride === 'string'
+      ? publicClientIdOverride.trim().replace(/^(['"])(.*)\1$/, '$2').trim()
+      : '';
+
   if (!capabilities) {
+    if (isValidPayPalClientId(normalizedOverride)) {
+      return {
+        mode: 'paypal_hosted_buttons',
+        clientId: normalizedOverride,
+        environment: publicEnvironmentOverride === 'sandbox' ? 'sandbox' : 'production',
+        currency: normalizeCurrencyCode(session?.currency, 'USD'),
+      };
+    }
     return {
       mode: 'error',
       reason: 'PayPal billing capabilities have not finished loading.',
@@ -839,7 +859,7 @@ export function resolveClientCheckoutStrategy(input: {
   }
 
   const resolvedClientId =
-    (isValidPayPalClientId(publicClientIdOverride) ? publicClientIdOverride!.trim() : '') ||
+    (isValidPayPalClientId(normalizedOverride) ? normalizedOverride : '') ||
     (capabilities.paypalClientId?.trim() ?? '');
 
   if (capabilities.checkoutArchitecture === 'hosted_buttons') {

@@ -6,24 +6,41 @@ import { createSentinelApp, hydrateSharedBillingAndConfig } from '../../server.t
 let cachedExpressHandler: ReturnType<typeof serverless> | null = null;
 let appInitPromise: Promise<ReturnType<typeof serverless>> | null = null;
 
+const WELL_KNOWN_FILENAMES = new Set([
+  'security.txt',
+  'sentinel-enforcement-protocol.json',
+  'sentinel-jwks.json',
+]);
+
+export function normalizeNetlifyPath(rawPath: string): string {
+  const pathOnly = rawPath || '/';
+  if (pathOnly.startsWith('/.netlify/functions/api/.well-known/')) {
+    return pathOnly.slice('/.netlify/functions/api'.length);
+  }
+  if (pathOnly.startsWith('/.netlify/functions/api/')) {
+    const rest = pathOnly.slice('/.netlify/functions/api'.length);
+    const bareRest = rest.startsWith('/') ? rest.slice(1) : rest;
+    if (WELL_KNOWN_FILENAMES.has(bareRest)) {
+      return `/.well-known/${bareRest}`;
+    }
+    return rest.startsWith('/api/') ? rest : `/api${rest}`;
+  }
+  if (pathOnly === '/.netlify/functions/api') {
+    return '/api/health';
+  }
+  return pathOnly;
+}
+
 async function getServerlessHandler() {
   if (cachedExpressHandler) return cachedExpressHandler;
   if (!appInitPromise) {
     appInitPromise = createSentinelApp({ serveFrontend: false }).then((app) => {
       cachedExpressHandler = serverless(app, {
         request: (req: any, event: any) => {
-          // Ensure Express routes see /api/* or /.well-known/* regardless of Netlify's /.netlify/functions/api prefix
           const rawPath = typeof event?.path === 'string' ? event.path : req.url || '/';
-          if (rawPath.startsWith('/.netlify/functions/api/.well-known/')) {
-            req.url = rawPath.replace('/.netlify/functions/api', '');
-          } else if (rawPath.startsWith('/.netlify/functions/api/')) {
-            const rest = rawPath.slice('/.netlify/functions/api'.length);
-            const normalizedPath = rest.startsWith('/api/') ? rest : `/api${rest}`;
-            const q = event?.rawQuery ? `?${event.rawQuery}` : '';
-            req.url = `${normalizedPath}${q}`;
-          } else if (rawPath === '/.netlify/functions/api') {
-            req.url = '/api/health';
-          }
+          const normalizedPath = normalizeNetlifyPath(rawPath);
+          const q = event?.rawQuery ? `?${event.rawQuery}` : '';
+          req.url = `${normalizedPath}${q}`;
         },
       });
       return cachedExpressHandler;
@@ -44,25 +61,10 @@ export const handler: Handler = async (event, context) => {
   }
 
   // Normalize event.path before passing to serverless-http so rawQuery/path match Express routes
-  let normalizedEvent = event;
   const incomingPath = event.path || '/';
-  if (incomingPath.startsWith('/.netlify/functions/api/.well-known/')) {
-    normalizedEvent = {
-      ...event,
-      path: incomingPath.replace('/.netlify/functions/api', ''),
-    };
-  } else if (incomingPath.startsWith('/.netlify/functions/api/')) {
-    const rest = incomingPath.slice('/.netlify/functions/api'.length);
-    normalizedEvent = {
-      ...event,
-      path: rest.startsWith('/api/') ? rest : `/api${rest}`,
-    };
-  } else if (incomingPath === '/.netlify/functions/api') {
-    normalizedEvent = {
-      ...event,
-      path: '/api/health',
-    };
-  }
+  const normalizedPath = normalizeNetlifyPath(incomingPath);
+  const normalizedEvent =
+    normalizedPath === incomingPath ? event : { ...event, path: normalizedPath };
 
   await hydrateSharedBillingAndConfig().catch(() => {});
   const expressHandler = await getServerlessHandler();

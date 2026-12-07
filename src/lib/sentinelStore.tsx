@@ -521,6 +521,7 @@ interface SentinelContextValue {
   intelligenceResponses: SecurityResponseRecord[];
   intelligenceLoading: boolean;
   billingCatalog: BillingCatalogSnapshot | null;
+  billingCatalogError: string | null;
   billingStatus: BillingStatusSnapshot | null;
   billingLoading: boolean;
   modelPricing: ModelPricingTable;
@@ -823,6 +824,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
   const [intelligenceResponses, setIntelligenceResponses] = useState<SecurityResponseRecord[]>([]);
   const [intelligenceLoading, setIntelligenceLoading] = useState(false);
   const [billingCatalog, setBillingCatalog] = useState<BillingCatalogSnapshot | null>(null);
+  const [billingCatalogError, setBillingCatalogError] = useState<string | null>(null);
   const [billingStatus, setBillingStatus] = useState<BillingStatusSnapshot | null>(null);
   const [billingLoading, setBillingLoading] = useState(false);
   const [modelPricing, setModelPricing] = useState<ModelPricingTable>(() => ({
@@ -1018,7 +1020,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
       const headers = await getAuthHeaders();
       const canReadSubscription = Boolean(workspace) && !isBackendDemoBlocked();
       const syncQuery = opts?.syncRemote ? '&sync=true' : '';
-      const [catRes, subRes] = await Promise.all([
+      const [catSettled, subSettled] = await Promise.allSettled([
         fetch('/api/v1/billing/catalog'),
         canReadSubscription && workspace
           ? fetchBillingWithOrgSyncRetry(
@@ -1029,13 +1031,30 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
             )
           : Promise.resolve(null),
       ]);
-      const catContentType = (catRes.headers.get('content-type') || '').toLowerCase();
-      if (catRes.ok && catContentType.includes('application/json')) {
-        const catData = (await catRes.json()) as BillingCatalogSnapshot;
-        setBillingCatalog(catData);
+
+      if (catSettled.status === 'fulfilled') {
+        const catRes = catSettled.value;
+        const catContentType = (catRes.headers.get('content-type') || '').toLowerCase();
+        if (catRes.ok && catContentType.includes('application/json')) {
+          const catData = (await catRes.json()) as BillingCatalogSnapshot;
+          setBillingCatalog(catData);
+          setBillingCatalogError(null);
+        } else {
+          setBillingCatalogError(
+            `Billing API /api/v1/billing/catalog returned HTTP ${catRes.status} (${catContentType || 'non-JSON'}). Verify Netlify Functions (netlify/functions/api) and /api/* redirects are deployed.`
+          );
+        }
+      } else {
+        const reason = catSettled.reason;
+        setBillingCatalogError(
+          reason instanceof Error && reason.message
+            ? reason.message
+            : 'Unable to reach /api/v1/billing/catalog.'
+        );
       }
-      if (subRes && subRes.ok) {
-        const statusData = (await subRes.json()) as BillingStatusSnapshot;
+
+      if (subSettled.status === 'fulfilled' && subSettled.value && subSettled.value.ok) {
+        const statusData = (await subSettled.value.json()) as BillingStatusSnapshot;
         setBillingStatus(statusData);
         if (
           statusData.subscription.status === 'trialing' ||
@@ -1066,8 +1085,10 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
           );
         }
       }
-    } catch {
-      // Non-fatal transient fetch
+    } catch (err) {
+      setBillingCatalogError(
+        err instanceof Error && err.message ? err.message : 'Unable to reach /api/v1/billing/catalog.'
+      );
     } finally {
       setBillingLoading(false);
     }
@@ -4908,6 +4929,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     intelligenceResponses,
     intelligenceLoading,
     billingCatalog,
+    billingCatalogError,
     billingStatus,
     billingLoading,
     modelPricing,

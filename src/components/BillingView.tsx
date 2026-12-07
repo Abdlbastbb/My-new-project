@@ -145,6 +145,7 @@ export function BillingView({
     userRole,
     workspace,
     billingCatalog,
+    billingCatalogError,
     billingStatus,
     billingLoading,
     refreshBilling,
@@ -385,9 +386,10 @@ export function BillingView({
         capabilities,
         session: null,
         publicClientIdOverride: payPalPublicConfig.clientId,
+        publicEnvironmentOverride: payPalPublicConfig.environment,
         currentOrigin: typeof window !== 'undefined' ? window.location.origin : undefined,
       }),
-    [capabilities, payPalPublicConfig.clientId]
+    [capabilities, payPalPublicConfig.clientId, payPalPublicConfig.environment]
   );
 
   // Mount official PayPal JS SDK Subscription Buttons inside the Review Modal when configured
@@ -884,7 +886,16 @@ export function BillingView({
         </div>
       )}
 
-      {/* Honest Readiness / Configuration Notice */}
+      {/* Honest Readiness / Configuration / API Routing Notices */}
+      {billingCatalogError && !capabilities && (
+        <div
+          role="alert"
+          className="rounded-md border border-[var(--snt-warn-border)] bg-[var(--snt-warn-bg)] px-4 py-3 text-xs text-[var(--snt-warn-text)] space-y-1"
+        >
+          <p className="font-medium">Billing API Routing Unavailable</p>
+          <p className="opacity-90">{billingCatalogError}</p>
+        </div>
+      )}
       {capabilities && !capabilities.commercial.purchasingEnabled && capabilities.commercial.purchasingBlockedReason && (
         <div className="rounded-md border border-[var(--snt-warn-border)] bg-[var(--snt-warn-bg)] px-4 py-3 text-xs text-[var(--snt-warn-text)] space-y-1">
           <p className="font-medium">
@@ -1976,6 +1987,13 @@ export function BillingView({
                 {capabilities.commercial.purchasingBlockedReason ||
                   'PayPal Checkout requires PAYPAL_CLIENT_ID matching the active PayPal environment.'}
               </div>
+            ) : !capabilities && billingCatalogError ? (
+              <div
+                role="alert"
+                className="rounded-md border border-[var(--snt-warn-border)] bg-[var(--snt-warn-bg)] px-3.5 py-2.5 text-xs text-[var(--snt-warn-text)]"
+              >
+                {billingCatalogError}
+              </div>
             ) : null}
 
             {/* Unified PayPal Hosted Buttons Checkout inside Review Modal */}
@@ -2046,7 +2064,7 @@ export function BillingView({
                 Back
               </button>
               {(Boolean(payPalPublicConfig.mismatchError) ||
-                !capabilities?.commercial.purchasingEnabled ||
+                (capabilities ? !capabilities.commercial.purchasingEnabled : false) ||
                 (checkoutStrategy.mode !== 'paypal_hosted_buttons' &&
                   checkoutStrategy.mode !== 'paypal_sdk_buttons')) && (
                 <button
@@ -2065,7 +2083,13 @@ export function BillingView({
                     ? 'PayPal Client ID Mismatch'
                     : busyAction === 'launch_checkout'
                       ? 'Preparing PayPal Checkout...'
-                      : 'PayPal Checkout Requires Client ID'}
+                      : billingLoading && !capabilities
+                        ? 'Loading PayPal Checkout...'
+                        : capabilities && !capabilities.clientIdConfigured
+                          ? 'PayPal Checkout Requires Client ID'
+                          : capabilities && !capabilities.commercial.purchasingEnabled
+                            ? 'PayPal Checkout Disabled'
+                            : 'PayPal Checkout Requires Client ID'}
                 </button>
               )}
             </div>

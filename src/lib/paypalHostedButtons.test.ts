@@ -10,7 +10,7 @@ import {
   resolveHostedButtonSpecByAmountCents,
   resolvePayPalPublicClientConfig,
 } from './paypalHostedButtons';
-import { computePlanPricing } from './billingDomain';
+import { computePlanPricing, resolveClientCheckoutStrategy } from './billingDomain';
 import { decidePayPalSdkLoadAction } from './paypalClient';
 
 test('PayPal Hosted Button mapping preserves exact 4 Hosted Button IDs, prices, and intervals', () => {
@@ -164,4 +164,73 @@ test('decidePayPalSdkLoadAction prevents duplicate PayPal SDK script tags', () =
 test('Hosted Button notice does not claim automatic subscription activation without server verification', () => {
   assert.ok(HOSTED_BUTTON_SERVER_VERIFICATION_NOTICE.toLowerCase().includes('does not automatically activate'));
   assert.ok(HOSTED_BUTTON_SERVER_VERIFICATION_NOTICE.toLowerCase().includes('verified by the server'));
+});
+
+test('resolvePayPalPublicClientConfig trims accidental surrounding quotes and resolves Hosted Buttons when catalog is unavailable', () => {
+  const validClientId =
+    'BAAqGK0wAmgsTwTXgnX_piBISptBcHzFCn7A2jmZRgnIN-1NCiKE0zIPyW3phNzk0IWoDD5Tu0DdN6wNP8';
+
+  const quoted = resolvePayPalPublicClientConfig({
+    viteClientId: `"${validClientId}"`,
+    catalogClientId: null,
+    environment: 'production',
+  });
+  assert.equal(quoted.clientId, validClientId);
+  assert.equal(quoted.environment, 'production');
+  assert.equal(quoted.mismatchError, null);
+
+  // Even if /api/v1/billing/catalog hasn't loaded or returned 404, valid VITE_PAYPAL_CLIENT_ID enables Hosted Buttons
+  const strategyNoCaps = resolveClientCheckoutStrategy({
+    capabilities: null,
+    publicClientIdOverride: quoted.clientId,
+    publicEnvironmentOverride: 'production',
+  });
+  assert.equal(strategyNoCaps.mode, 'paypal_hosted_buttons');
+  if (strategyNoCaps.mode === 'paypal_hosted_buttons') {
+    assert.equal(strategyNoCaps.clientId, validClientId);
+    assert.equal(strategyNoCaps.environment, 'production');
+  }
+
+  // Without capabilities OR override, strategy stays fail-closed
+  const strategyMissingAll = resolveClientCheckoutStrategy({
+    capabilities: null,
+    publicClientIdOverride: null,
+  });
+  assert.equal(strategyMissingAll.mode, 'error');
+
+  // If server capabilities explicitly disable Hosted Buttons (e.g. PAYPAL_CHECKOUT_ENABLED=false), remain fail-closed
+  const strategyDisabledByServer = resolveClientCheckoutStrategy({
+    capabilities: {
+      activeProvider: 'paypal',
+      checkoutArchitecture: 'hosted_buttons',
+      supportsPayPalSdkCheckout: false,
+      paypalClientId: validClientId,
+      environment: 'production',
+      hostedButtons: {
+        enabled: false,
+        clientIdConfigured: true,
+        serverVerificationReady: true,
+        environment: 'production',
+        blockedReason: 'PayPal Checkout is currently disabled (PAYPAL_CHECKOUT_ENABLED=false).',
+        buttons: [],
+      },
+      commercial: {
+        checkoutArchitecture: 'hosted_buttons',
+        pricesConfirmed: true,
+        allRequiredPlanIdsConfigured: false,
+        companyTrialApprovedByAdmin: false,
+        companyTrialDays: 0,
+        checkoutEnabled: false,
+        sandboxTested: false,
+        readinessState: 'live_checkout_disabled',
+        readinessLabel: 'Live checkout disabled',
+        planMappings: [],
+        purchasingEnabled: false,
+        purchasingBlockedReason: 'PayPal Checkout is currently disabled (PAYPAL_CHECKOUT_ENABLED=false).',
+      },
+    },
+    publicClientIdOverride: validClientId,
+    publicEnvironmentOverride: 'production',
+  });
+  assert.equal(strategyDisabledByServer.mode, 'error');
 });
