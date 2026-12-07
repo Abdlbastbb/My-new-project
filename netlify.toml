@@ -1,0 +1,4 @@
+[functions]
+  # Vite is only loaded by server.ts in local development (dynamic import),
+  # never in the deployed function. Keep it out of the function bundle.
+  external_node_modules = ["vite"]
