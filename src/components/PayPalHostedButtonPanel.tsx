@@ -8,6 +8,7 @@ import {
 export interface PayPalHostedButtonPanelProps {
   spec: PayPalHostedButtonSpec;
   clientId: string | null;
+  clientIdMismatchError?: string | null;
   environment: 'sandbox' | 'production';
   variant: 'light' | 'theme';
   onClearSelection?: () => void;
@@ -16,6 +17,7 @@ export interface PayPalHostedButtonPanelProps {
 export function PayPalHostedButtonPanel({
   spec,
   clientId,
+  clientIdMismatchError,
   environment,
   variant,
   onClearSelection,
@@ -128,7 +130,18 @@ export function PayPalHostedButtonPanel({
         )}
       </div>
 
-      {!clientId ? (
+      {clientIdMismatchError ? (
+        <div
+          role="alert"
+          className={`rounded border px-3 py-2.5 text-[11px] leading-relaxed ${
+            isLight
+              ? 'border-red-200 bg-red-50 text-red-800'
+              : 'border-[var(--snt-crit-border)] bg-[var(--snt-crit-bg)] text-[var(--snt-crit-text)]'
+          }`}
+        >
+          {clientIdMismatchError}
+        </div>
+      ) : !clientId ? (
         <div
           className={`rounded border px-3 py-2.5 text-[11px] leading-relaxed ${
             isLight

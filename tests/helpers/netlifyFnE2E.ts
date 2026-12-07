@@ -229,6 +229,68 @@ async function run() {
   assert.equal(whReactRes.statusCode, 200);
   assert.equal(JSON.parse(whReactRes.body || '{}').status, 'active');
 
+  // 6. Verify /api/v1/billing/webhooks/paypal Netlify redirect path, duplicate suppression, and signature/payload guards
+  const whDupRes = await invoke({
+    httpMethod: 'POST',
+    path: '/api/v1/billing/webhooks/paypal',
+    headers: {
+      'paypal-transmission-id': `tx_nf_react_${now}`,
+      'paypal-transmission-time': new Date(now + 1000).toISOString(),
+      'paypal-transmission-sig': 'VALID_PAYPAL_SIG',
+      'paypal-cert-url': 'https://api.paypal.com/v1/notifications/certs/CERT-LIVE-1',
+      'paypal-auth-algo': 'SHA256withRSA',
+    },
+    rawBodyString: JSON.stringify({
+      id: `WH_NF_REACT_${now}`,
+      event_type: 'BILLING.SUBSCRIPTION.RE-ACTIVATED',
+      create_time: new Date(now + 1000).toISOString(),
+      resource: {
+        id: 'I-E2EACTIVE0001',
+        status: 'ACTIVE',
+      },
+    }),
+  });
+  assert.equal(whDupRes.statusCode, 200);
+  assert.equal(JSON.parse(whDupRes.body || '{}').duplicate, true);
+
+  const whBadSigRes = await invoke({
+    httpMethod: 'POST',
+    path: '/api/v1/billing/webhooks/paypal',
+    headers: {
+      'paypal-transmission-id': `tx_nf_bad_${now}`,
+      'paypal-transmission-time': new Date(now + 1000).toISOString(),
+      'paypal-transmission-sig': 'TAMPERED_SIG',
+      'paypal-cert-url': 'https://api.paypal.com/v1/notifications/certs/CERT-LIVE-1',
+      'paypal-auth-algo': 'SHA256withRSA',
+    },
+    rawBodyString: JSON.stringify({
+      id: `WH_NF_BAD_${now}`,
+      event_type: 'BILLING.SUBSCRIPTION.CANCELLED',
+      create_time: new Date(now + 1000).toISOString(),
+      resource: { id: 'I-E2EACTIVE0001', status: 'CANCELLED' },
+    }),
+  });
+  assert.equal(whBadSigRes.statusCode, 401);
+  assert.equal(
+    (whBadSigRes.body || '').includes(process.env.PAYPAL_CLIENT_SECRET || 'ELiveNetlifySecret'),
+    false,
+    'PAYPAL_CLIENT_SECRET must never leak in error output'
+  );
+
+  const whBadJsonRes = await invoke({
+    httpMethod: 'POST',
+    path: '/api/v1/billing/webhooks/paypal',
+    headers: {
+      'paypal-transmission-id': `tx_nf_json_${now}`,
+      'paypal-transmission-time': new Date(now + 1000).toISOString(),
+      'paypal-transmission-sig': 'VALID_PAYPAL_SIG',
+      'paypal-cert-url': 'https://api.paypal.com/v1/notifications/certs/CERT-LIVE-1',
+      'paypal-auth-algo': 'SHA256withRSA',
+    },
+    rawBodyString: '{malformed-json',
+  });
+  assert.equal(whBadJsonRes.statusCode, 400);
+
   console.log('  [PASS] 3. Netlify Functions handler + Netlify Blobs persistence & webhooks verified');
 }
 

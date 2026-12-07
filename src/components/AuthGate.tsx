@@ -859,6 +859,7 @@ export function AuthGate({ initialAuthMode = 'signin' }: { initialAuthMode?: Aut
                         <PayPalHostedButtonPanel
                           spec={hostedButtonSpec}
                           clientId={payPalPublicConfig.clientId}
+                          clientIdMismatchError={payPalPublicConfig.mismatchError}
                           environment={payPalPublicConfig.environment}
                           variant="light"
                           onClearSelection={() => setSelectedPricingPlanId(null)}

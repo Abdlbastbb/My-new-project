@@ -12,6 +12,8 @@ import {
   type BillingCadence,
   type BillingTaxPreview,
   type PayPalCatalogVerificationReport,
+  type PayPalCheckoutArchitecture,
+  type PayPalHostedButtonCapabilityEntry,
   type PayPalPlanMappingEntry,
   type PayPalReadinessState,
   type PaymentMethodType,
@@ -19,6 +21,11 @@ import {
   type ProviderCapabilitySnapshot,
   type TrialActivationMode,
 } from '../../src/lib/billingDomain.ts';
+import {
+  ALL_PAYPAL_HOSTED_BUTTON_LIST,
+  isKnownPayPalHostedButtonId,
+  resolveHostedButtonSpecByAmountCents,
+} from '../../src/lib/paypalHostedButtons.ts';
 import type { SaasPlanId } from '../../src/lib/sentinelEngine.ts';
 import {
   clearDynamicPayPalConfigCache,
@@ -97,7 +104,17 @@ export interface VerifiedBillingWebhookEvent {
   currentPeriodStartMs?: number | null;
   currentPeriodEndMs?: number | null;
   cancelAtPeriodEnd?: boolean;
-  remoteStatus?: 'trialing' | 'active' | 'past_due' | 'suspended' | 'canceled' | 'expired';
+  remoteStatus?:
+    | 'approval_pending'
+    | 'approved'
+    | 'trialing'
+    | 'active'
+    | 'past_due'
+    | 'suspended'
+    | 'canceled'
+    | 'expired';
+  paymentCompleted?: boolean;
+  paypalPlanId?: string;
   checkoutSessionId?: string;
   hostedInvoiceUrl?: string | null;
 }
@@ -130,6 +147,24 @@ export interface PayPalSubscriptionDetails {
 export interface PayPalSubscriptionRevisionResult {
   approvalRequiredUrl?: string | null;
   subscription: PayPalSubscriptionDetails | null;
+}
+
+export interface PayPalOrderOrCaptureDetails {
+  orderId: string;
+  captureId: string | null;
+  lookupType: 'order' | 'capture';
+  remoteStatus: string;
+  isCompleted: boolean;
+  amountCents: number | null;
+  currency: string;
+  planId?: SaasPlanId;
+  cadence?: BillingCadence;
+  hostedButtonId?: string;
+  orgId: string;
+  checkoutSessionId?: string;
+  providerCustomerId?: string;
+  payerEmail?: string;
+  paidAtMs: number;
 }
 
 export interface PayPalAdapterDependencies {
@@ -206,7 +241,8 @@ export function isPlaceholderSecret(val: string | undefined): boolean {
 export function resolvePayPalEnvironment(): 'sandbox' | 'production' {
   const raw =
     process.env.PAYPAL_ENVIRONMENT?.trim().toLowerCase() ||
-    process.env.PAYPAL_ENV?.trim().toLowerCase();
+    process.env.PAYPAL_ENV?.trim().toLowerCase() ||
+    process.env.VITE_PAYPAL_ENVIRONMENT?.trim().toLowerCase();
   if (raw === 'production' || raw === 'live') return 'production';
   if (raw === 'sandbox') return 'sandbox';
 
@@ -214,7 +250,10 @@ export function resolvePayPalEnvironment(): 'sandbox' | 'production' {
     process.env.NETLIFY === 'true' ||
     process.env.CONTEXT === 'production' ||
     process.env.NODE_ENV === 'production';
-  if (isProductionDeploy && Boolean(process.env.PAYPAL_CLIENT_ID?.trim())) {
+  const hasAnyClientId = Boolean(
+    process.env.PAYPAL_CLIENT_ID?.trim() || process.env.VITE_PAYPAL_CLIENT_ID?.trim()
+  );
+  if (isProductionDeploy && hasAnyClientId) {
     return 'production';
   }
   return 'sandbox';
@@ -271,14 +310,18 @@ const PLAN_SPEC_DEFS: ReadonlyArray<{
 function getEffectivePlanConfig(envVar: PayPalPlanEnvKey): {
   planId: string;
   source: 'env' | 'paypal_discovered' | 'missing';
+  hostedButtonCollision?: string;
 } {
   const fromEnv = process.env[envVar]?.trim() ?? '';
+  if (isKnownPayPalHostedButtonId(fromEnv)) {
+    return { planId: '', source: 'missing', hostedButtonCollision: fromEnv };
+  }
   if (isValidPayPalPlanId(fromEnv)) {
     return { planId: fromEnv, source: 'env' };
   }
   const env = resolvePayPalEnvironment();
   const fromDynamic = getDynamicPayPalConfig(env)?.discoveredPlanIds?.[envVar]?.trim() ?? '';
-  if (isValidPayPalPlanId(fromDynamic)) {
+  if (!isKnownPayPalHostedButtonId(fromDynamic) && isValidPayPalPlanId(fromDynamic)) {
     return { planId: fromDynamic, source: 'paypal_discovered' };
   }
   return { planId: '', source: 'missing' };
@@ -469,7 +512,38 @@ export class PayPalProviderAdapter {
   }
 
   private getClientId(): string {
-    return process.env.PAYPAL_CLIENT_ID?.trim() ?? '';
+    const serverClientId = process.env.PAYPAL_CLIENT_ID?.trim() ?? '';
+    if (isValidPayPalClientId(serverClientId)) {
+      return serverClientId;
+    }
+    const viteClientId = process.env.VITE_PAYPAL_CLIENT_ID?.trim() ?? '';
+    return isValidPayPalClientId(viteClientId) ? viteClientId : serverClientId || viteClientId;
+  }
+
+  private getClientIdAlignment(): {
+    clientId: string;
+    clientIdConfigured: boolean;
+    mismatch: boolean;
+  } {
+    const serverClientId = process.env.PAYPAL_CLIENT_ID?.trim() ?? '';
+    const viteClientId = process.env.VITE_PAYPAL_CLIENT_ID?.trim() ?? '';
+    const serverValid = isValidPayPalClientId(serverClientId);
+    const viteValid = isValidPayPalClientId(viteClientId);
+
+    if (serverValid && viteValid && serverClientId !== viteClientId) {
+      return {
+        clientId: '',
+        clientIdConfigured: false,
+        mismatch: true,
+      };
+    }
+
+    const clientId = serverValid ? serverClientId : viteValid ? viteClientId : '';
+    return {
+      clientId,
+      clientIdConfigured: isValidPayPalClientId(clientId),
+      mismatch: false,
+    };
   }
 
   private getClientSecret(): string {
@@ -501,8 +575,9 @@ export class PayPalProviderAdapter {
     isServerless?: boolean;
   }): ProviderCapabilitySnapshot {
     const env = this.getEnvironment();
-    const rawClientId = this.getClientId();
-    const clientIdConfigured = isValidPayPalClientId(rawClientId);
+    const clientAlignment = this.getClientIdAlignment();
+    const rawClientId = clientAlignment.clientId;
+    const clientIdConfigured = clientAlignment.clientIdConfigured;
     const clientSecretConfigured = !isPlaceholderSecret(this.getClientSecret());
     const webhookCfg = getEffectiveWebhookConfig();
     const webhookIdConfigured = Boolean(webhookCfg.webhookId);
@@ -530,6 +605,9 @@ export class PayPalProviderAdapter {
       const rawId = effective.planId;
       const validId = isValidPayPalPlanId(rawId);
       const verifiedInfo = cached?.get(m.envVar);
+      const collisionError = effective.hostedButtonCollision
+        ? `Hosted Button ID (${effective.hostedButtonCollision}) cannot be placed in ${m.envVar} (Subscriptions REST API requires a P-... Plan ID).`
+        : null;
       return {
         planId: m.planId,
         cadence: m.cadence,
@@ -549,16 +627,70 @@ export class PayPalProviderAdapter {
             ? verifiedInfo.paypalAmountCents === m.expectedCents &&
               verifiedInfo.paypalCurrency === 'USD'
             : null,
-        verificationError: verifiedInfo?.verificationError ?? null,
+        verificationError: collisionError ?? verifiedInfo?.verificationError ?? null,
       };
     });
 
     const allRequiredPlanIdsConfigured = planMappings.every((m) => m.configured);
+    const explicitMode = process.env.BILLING_PAYPAL_MODE?.trim().toLowerCase();
+    const checkoutArchitecture: PayPalCheckoutArchitecture =
+      explicitMode === 'subscriptions_api'
+        ? 'subscriptions_api'
+        : explicitMode === 'hosted_buttons'
+          ? 'hosted_buttons'
+          : allRequiredPlanIdsConfigured
+            ? 'subscriptions_api'
+            : 'hosted_buttons';
+
+    const checkoutFlagRaw = process.env.PAYPAL_CHECKOUT_ENABLED?.trim().toLowerCase();
     const checkoutEnabled = this.isCheckoutFlagEnabled({
       env,
       configured,
       allRequiredPlanIdsConfigured,
     });
+    const hostedButtonsCheckoutEnabled =
+      clientIdConfigured &&
+      !clientAlignment.mismatch &&
+      checkoutFlagRaw !== 'false';
+    const hostedServerVerificationReady =
+      clientIdConfigured && clientSecretConfigured && webhookIdConfigured;
+
+    const hostedButtonsList: PayPalHostedButtonCapabilityEntry[] = ALL_PAYPAL_HOSTED_BUTTON_LIST.map(
+      (spec) => ({
+        planId: spec.planId,
+        cadence: spec.cadence,
+        hostedButtonId: spec.hostedButtonId,
+        planLabel: spec.planLabel,
+        amountUsd: spec.amountUsd,
+        priceLabel: spec.priceLabel,
+        configured: Boolean(spec.hostedButtonId),
+      })
+    );
+
+    const missingParts: string[] = [];
+    if (clientAlignment.mismatch) {
+      missingParts.push('matching PAYPAL_CLIENT_ID & VITE_PAYPAL_CLIENT_ID');
+    } else if (!clientIdConfigured) {
+      missingParts.push('PAYPAL_CLIENT_ID');
+    }
+    if (!clientSecretConfigured) missingParts.push('PAYPAL_CLIENT_SECRET');
+    if (!webhookIdConfigured) missingParts.push('PAYPAL_WEBHOOK_ID');
+    if (checkoutArchitecture === 'subscriptions_api' && !allRequiredPlanIdsConfigured) {
+      missingParts.push(
+        'PayPal Plan IDs (PAYPAL_PLAN_STARTER_MONTHLY, PAYPAL_PLAN_PRO_MONTHLY, PAYPAL_PLAN_PRO_ANNUAL, PAYPAL_PLAN_COMPANY_ANNUAL)'
+      );
+    }
+
+    const hostedBlockedReason = clientAlignment.mismatch
+      ? 'PAYPAL_CLIENT_ID and VITE_PAYPAL_CLIENT_ID do not match. Align both credentials in the same PayPal environment.'
+      : !clientIdConfigured
+        ? 'PayPal Hosted Buttons Checkout requires PAYPAL_CLIENT_ID (or VITE_PAYPAL_CLIENT_ID) matching the active PayPal environment.'
+        : checkoutFlagRaw === 'false'
+          ? `PayPal Checkout is currently disabled (PAYPAL_CHECKOUT_ENABLED=false).${
+              missingParts.length > 0 ? ` Missing: ${missingParts.join(', ')}.` : ''
+            }`
+          : null;
+
     const readiness = resolvePayPalReadiness({
       clientIdConfigured,
       clientSecretConfigured,
@@ -570,20 +702,14 @@ export class PayPalProviderAdapter {
     });
 
     const purchasingEnabled =
-      configured && allRequiredPlanIdsConfigured && checkoutEnabled;
-
-    const missingParts: string[] = [];
-    if (!clientIdConfigured) missingParts.push('PAYPAL_CLIENT_ID');
-    if (!clientSecretConfigured) missingParts.push('PAYPAL_CLIENT_SECRET');
-    if (!webhookIdConfigured) missingParts.push('PAYPAL_WEBHOOK_ID');
-    if (!allRequiredPlanIdsConfigured) {
-      missingParts.push(
-        'PayPal Plan IDs (PAYPAL_PLAN_STARTER_MONTHLY, PAYPAL_PLAN_PRO_MONTHLY, PAYPAL_PLAN_PRO_ANNUAL, PAYPAL_PLAN_COMPANY_ANNUAL)'
-      );
-    }
+      checkoutArchitecture === 'hosted_buttons'
+        ? hostedButtonsCheckoutEnabled
+        : configured && allRequiredPlanIdsConfigured && checkoutEnabled;
 
     let purchasingBlockedReason: string | null = null;
-    if (!purchasingEnabled) {
+    if (checkoutArchitecture === 'hosted_buttons') {
+      purchasingBlockedReason = hostedBlockedReason;
+    } else if (!purchasingEnabled) {
       if (missingParts.length > 0) {
         purchasingBlockedReason = `PayPal Subscriptions configuration incomplete. Missing: ${missingParts.join(', ')}.`;
       } else if (!checkoutEnabled) {
@@ -592,9 +718,10 @@ export class PayPalProviderAdapter {
       }
     }
 
-    const methods: PaymentMethodType[] = configured
-      ? ['paypal', 'card', 'visa', 'mastercard', 'amex']
-      : [];
+    const methods: PaymentMethodType[] =
+      (checkoutArchitecture === 'hosted_buttons' ? hostedButtonsCheckoutEnabled : configured)
+        ? ['paypal', 'card', 'visa', 'mastercard', 'amex']
+        : [];
 
     const isServerless =
       opts.isServerless ??
@@ -606,16 +733,36 @@ export class PayPalProviderAdapter {
 
     return {
       activeProvider: 'paypal',
-      providerDisplayName: this.displayName,
-      configured,
+      providerDisplayName:
+        checkoutArchitecture === 'hosted_buttons'
+          ? 'PayPal Hosted Buttons'
+          : this.displayName,
+      checkoutArchitecture,
+      configured:
+        checkoutArchitecture === 'hosted_buttons' ? hostedButtonsCheckoutEnabled : configured,
       clientIdConfigured,
       paypalClientId: clientIdConfigured ? rawClientId : null,
       clientSecretConfigured,
       webhookIdConfigured,
-      checkoutEnabled,
+      checkoutEnabled:
+        checkoutArchitecture === 'hosted_buttons' ? hostedButtonsCheckoutEnabled : checkoutEnabled,
       environment: env,
-      readinessState: readiness.readinessState,
-      readinessLabel: readiness.readinessLabel,
+      readinessState:
+        checkoutArchitecture === 'hosted_buttons' && hostedButtonsCheckoutEnabled
+          ? env === 'production'
+            ? 'live_checkout_enabled'
+            : sandboxTested
+              ? 'sandbox_tested'
+              : 'sandbox_configured'
+          : readiness.readinessState,
+      readinessLabel:
+        checkoutArchitecture === 'hosted_buttons' && hostedButtonsCheckoutEnabled
+          ? env === 'production'
+            ? hostedServerVerificationReady
+              ? 'Hosted Buttons live (webhook verification ready)'
+              : 'Hosted Buttons live (server verification unconfigured)'
+            : 'Hosted Buttons sandbox ready'
+          : readiness.readinessLabel,
       persistenceMode: getPersistenceMode(isServerless),
       webhookRegistration: {
         configured: webhookIdConfigured,
@@ -631,26 +778,54 @@ export class PayPalProviderAdapter {
         currency,
         reason: purchasingBlockedReason
           ? purchasingBlockedReason
-          : 'PayPal Business Subscriptions Checkout is enabled.',
+          : checkoutArchitecture === 'hosted_buttons'
+            ? 'PayPal Hosted Buttons Checkout is enabled.'
+            : 'PayPal Business Subscriptions Checkout is enabled.',
+      },
+      hostedButtons: {
+        enabled: hostedButtonsCheckoutEnabled,
+        clientIdConfigured,
+        serverVerificationReady: hostedServerVerificationReady,
+        environment: env,
+        blockedReason: hostedBlockedReason,
+        buttons: hostedButtonsList,
       },
       supportsPayPalSdkCheckout: purchasingEnabled,
-      supportsHostedRedirectFallback: purchasingEnabled,
+      supportsHostedRedirectFallback:
+        checkoutArchitecture === 'subscriptions_api' && purchasingEnabled,
       supportsCustomerPortal: false,
-      supportsTrialWithPaymentMethod: companyTrialApproved && purchasingEnabled,
+      supportsTrialWithPaymentMethod:
+        checkoutArchitecture === 'subscriptions_api' && companyTrialApproved && purchasingEnabled,
       trialDays: companyTrialApproved ? companyTrialDays : opts.trialDays,
       companyTrialDays,
-      companyTrialEnabled: companyTrialApproved,
+      companyTrialEnabled:
+        checkoutArchitecture === 'subscriptions_api' && companyTrialApproved,
       annualDiscountPct: opts.annualDiscountPct,
       defaultTrialMode: 'payment_method_required',
       commercial: {
-        pricesConfirmed: allRequiredPlanIdsConfigured,
+        checkoutArchitecture,
+        pricesConfirmed:
+          checkoutArchitecture === 'hosted_buttons' ? true : allRequiredPlanIdsConfigured,
         allRequiredPlanIdsConfigured,
         companyTrialApprovedByAdmin: companyTrialApproved,
         companyTrialDays,
-        checkoutEnabled,
+        checkoutEnabled:
+          checkoutArchitecture === 'hosted_buttons'
+            ? hostedButtonsCheckoutEnabled
+            : checkoutEnabled,
         sandboxTested,
-        readinessState: readiness.readinessState,
-        readinessLabel: readiness.readinessLabel,
+        readinessState:
+          checkoutArchitecture === 'hosted_buttons' && hostedButtonsCheckoutEnabled
+            ? env === 'production'
+              ? 'live_checkout_enabled'
+              : 'sandbox_configured'
+            : readiness.readinessState,
+        readinessLabel:
+          checkoutArchitecture === 'hosted_buttons' && hostedButtonsCheckoutEnabled
+            ? env === 'production'
+              ? 'Hosted Buttons live'
+              : 'Hosted Buttons sandbox'
+            : readiness.readinessLabel,
         planMappings,
         purchasingEnabled,
         purchasingBlockedReason,
@@ -829,6 +1004,7 @@ export class PayPalProviderAdapter {
   async verifyCatalogPlans(opts?: {
     originUrl?: string;
     isServerless?: boolean;
+    forceSubscriptionsApi?: boolean;
   }): Promise<PayPalCatalogVerificationReport> {
     const env = this.getEnvironment();
     const isServerless =
@@ -846,14 +1022,24 @@ export class PayPalProviderAdapter {
       isServerless,
     });
     const mappings = caps.commercial.planMappings;
+    const hostedButtonMappings = caps.hostedButtons?.buttons ?? [];
     const webhookCfg = getEffectiveWebhookConfig();
+    const checkoutArchitecture: PayPalCheckoutArchitecture = opts?.forceSubscriptionsApi
+      ? 'subscriptions_api'
+      : caps.checkoutArchitecture ?? 'hosted_buttons';
 
     if (!caps.clientIdConfigured || !caps.clientSecretConfigured) {
+      const statusDetail =
+        checkoutArchitecture === 'hosted_buttons'
+          ? caps.clientIdConfigured
+            ? `PayPal Hosted Buttons Client ID configured (${env.toUpperCase()}). Server PAYPAL_CLIENT_SECRET is required to verify OAuth credentials and PayPal webhook signatures.`
+            : 'PAYPAL_CLIENT_ID (or VITE_PAYPAL_CLIENT_ID) and PAYPAL_CLIENT_SECRET are not configured on this server.'
+          : 'PAYPAL_CLIENT_ID and PAYPAL_CLIENT_SECRET are not configured on this server.';
       return {
+        checkoutArchitecture,
         oauthVerified: false,
         subscriptionsApiSupported: false,
-        accountStatusMessage:
-          'PAYPAL_CLIENT_ID and PAYPAL_CLIENT_SECRET are not configured on this server.',
+        accountStatusMessage: statusDetail,
         discoveredProductCount: 0,
         discoveredPlanCount: 0,
         autoMatchedEnvVars: [],
@@ -863,6 +1049,7 @@ export class PayPalProviderAdapter {
         requiredWebhookEvents: REQUIRED_PAYPAL_WEBHOOK_EVENTS,
         persistenceMode,
         planMappings: mappings,
+        hostedButtonMappings,
       };
     }
 
@@ -871,6 +1058,7 @@ export class PayPalProviderAdapter {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'PayPal OAuth verification failed.';
       return {
+        checkoutArchitecture,
         oauthVerified: false,
         subscriptionsApiSupported: false,
         accountStatusMessage: msg,
@@ -883,6 +1071,116 @@ export class PayPalProviderAdapter {
         requiredWebhookEvents: REQUIRED_PAYPAL_WEBHOOK_EVENTS,
         persistenceMode,
         planMappings: mappings,
+        hostedButtonMappings,
+      };
+    }
+
+    // Check webhooks (and Subscriptions catalog only if in subscriptions_api mode or probing available plans)
+    const webhooksResPromise = this.paypalRequest<{
+      webhooks?: Array<{
+        id?: string;
+        url?: string;
+        event_types?: Array<{ name?: string }>;
+      }>;
+    }>('GET', '/v1/notifications/webhooks').catch(() => ({
+      status: 502,
+      ok: false,
+      data: {} as {
+        webhooks?: Array<{
+          id?: string;
+          url?: string;
+          event_types?: Array<{ name?: string }>;
+        }>;
+      },
+    }));
+
+    if (checkoutArchitecture === 'hosted_buttons') {
+      const webhooksRes = await webhooksResPromise;
+
+      let webhookStatus: 'verified' | 'missing' | 'mismatch' = webhookCfg.webhookId
+        ? 'verified'
+        : 'missing';
+      let webhookUrl = webhookCfg.registeredWebhookUrl;
+      let webhookSource = webhookCfg.source;
+      let discoveredWebhookId: string | undefined;
+      let discoveredWebhookUrl: string | undefined;
+
+      if (webhooksRes.ok && Array.isArray(webhooksRes.data?.webhooks)) {
+        const targetUrl = opts?.originUrl
+          ? `${opts.originUrl.replace(/\/+$/, '')}/api/v1/billing/webhooks/paypal`
+          : null;
+        const configuredAppOrigin = process.env.APP_URL?.trim().replace(/\/+$/, '');
+        const configuredAppWebhookUrl = configuredAppOrigin
+          ? `${configuredAppOrigin}/api/v1/billing/webhooks/paypal`
+          : null;
+        const byId = webhookCfg.webhookId
+          ? webhooksRes.data.webhooks.find((w) => w.id === webhookCfg.webhookId)
+          : undefined;
+        const byUrl = targetUrl
+          ? webhooksRes.data.webhooks.find(
+              (w) => typeof w.url === 'string' && w.url.replace(/\/+$/, '') === targetUrl
+            )
+          : undefined;
+        const matched = byId ?? byUrl;
+
+        if (matched?.id) {
+          webhookUrl = typeof matched.url === 'string' ? matched.url : webhookUrl;
+          const cleanMatchedUrl = typeof matched.url === 'string' ? matched.url.replace(/\/+$/, '') : '';
+          const subscribedNames = new Set(
+            (matched.event_types ?? []).map((e) => String(e.name || '').toUpperCase())
+          );
+          const hasPaymentOrSubEvents =
+            subscribedNames.size === 0 ||
+            subscribedNames.has('*') ||
+            subscribedNames.has('PAYMENT.CAPTURE.COMPLETED') ||
+            subscribedNames.has('CHECKOUT.ORDER.COMPLETED') ||
+            subscribedNames.has('PAYMENT.SALE.COMPLETED') ||
+            subscribedNames.has('BILLING.SUBSCRIPTION.ACTIVATED');
+          const urlIsCanonicalWebhookPath =
+            cleanMatchedUrl.startsWith('https://') &&
+            cleanMatchedUrl.endsWith('/api/v1/billing/webhooks/paypal');
+          const urlMatchesTarget =
+            !targetUrl ||
+            cleanMatchedUrl === targetUrl ||
+            (Boolean(configuredAppWebhookUrl) && cleanMatchedUrl === configuredAppWebhookUrl) ||
+            (Boolean(byId) && urlIsCanonicalWebhookPath);
+          webhookStatus = hasPaymentOrSubEvents && urlMatchesTarget ? 'verified' : 'mismatch';
+
+          if (!webhookCfg.webhookId && byUrl?.id) {
+            discoveredWebhookId = byUrl.id;
+            discoveredWebhookUrl = webhookUrl ?? targetUrl ?? undefined;
+            webhookSource = 'stored';
+          }
+        } else if (webhookCfg.webhookId) {
+          webhookStatus = 'mismatch';
+        } else {
+          webhookStatus = 'missing';
+        }
+      }
+
+      if (discoveredWebhookId) {
+        await saveDynamicPayPalConfig({
+          env,
+          registeredWebhookId: discoveredWebhookId,
+          registeredWebhookUrl: discoveredWebhookUrl ?? null,
+        });
+      }
+
+      return {
+        checkoutArchitecture: 'hosted_buttons',
+        oauthVerified: true,
+        subscriptionsApiSupported: false,
+        accountStatusMessage: `PayPal ${env.toUpperCase()} OAuth verified for PayPal Hosted Buttons (${hostedButtonMappings.length} configured buttons: ${hostedButtonMappings.map((b) => b.hostedButtonId).join(', ')}). Hosted Button IDs are never passed to /v1/billing/plans.`,
+        discoveredProductCount: 0,
+        discoveredPlanCount: 0,
+        autoMatchedEnvVars: [],
+        webhookStatus,
+        webhookUrl,
+        webhookSource,
+        requiredWebhookEvents: REQUIRED_PAYPAL_WEBHOOK_EVENTS,
+        persistenceMode,
+        planMappings: mappings,
+        hostedButtonMappings,
       };
     }
 
@@ -918,23 +1216,7 @@ export class PayPalProviderAdapter {
           name?: string;
         },
       })),
-      this.paypalRequest<{
-        webhooks?: Array<{
-          id?: string;
-          url?: string;
-          event_types?: Array<{ name?: string }>;
-        }>;
-      }>('GET', '/v1/notifications/webhooks').catch(() => ({
-        status: 502,
-        ok: false,
-        data: {} as {
-          webhooks?: Array<{
-            id?: string;
-            url?: string;
-            event_types?: Array<{ name?: string }>;
-          }>;
-        },
-      })),
+      webhooksResPromise,
     ]);
 
     const subscriptionsApiSupported = productsRes.ok && plansListRes.ok;
@@ -1148,6 +1430,7 @@ export class PayPalProviderAdapter {
       : `PayPal OAuth succeeded, but Subscriptions API inspection returned HTTP ${productsRes.ok ? plansListRes.status : productsRes.status} (${productsRes.data?.message || plansListRes.data?.message || 'verify Subscriptions API permissions on this PayPal REST app'}).`;
 
     return {
+      checkoutArchitecture: 'subscriptions_api',
       oauthVerified: true,
       subscriptionsApiSupported,
       accountStatusMessage,
@@ -1160,6 +1443,7 @@ export class PayPalProviderAdapter {
       requiredWebhookEvents: REQUIRED_PAYPAL_WEBHOOK_EVENTS,
       persistenceMode,
       planMappings: updatedMappings,
+      hostedButtonMappings,
     };
   }
 
@@ -1172,7 +1456,10 @@ export class PayPalProviderAdapter {
     productId: string | null;
   }> {
     const env = this.getEnvironment();
-    const initial = await this.verifyCatalogPlans(opts);
+    const initial = await this.verifyCatalogPlans({
+      ...opts,
+      forceSubscriptionsApi: true,
+    });
     if (!initial.oauthVerified || !initial.subscriptionsApiSupported) {
       throw new BillingConfigurationError(
         'SUBSCRIPTIONS_API_UNAVAILABLE',
@@ -1645,6 +1932,129 @@ export class PayPalProviderAdapter {
     return this.parseSubscriptionResource(res.data);
   }
 
+  async getOrderOrCaptureDetails(rawId: string): Promise<PayPalOrderOrCaptureDetails> {
+    const cleanId = rawId.trim();
+    if (!cleanId) {
+      throw new BillingConfigurationError(
+        'INVALID_PAYMENT_ID',
+        'PayPal Order ID or Capture/Transaction ID is required.',
+        400
+      );
+    }
+
+    const orderRes = await this.paypalRequest<Record<string, any>>(
+      'GET',
+      `/v2/checkout/orders/${encodeURIComponent(cleanId)}`
+    );
+
+    if (orderRes.ok && orderRes.data?.id) {
+      const order = orderRes.data;
+      const units = Array.isArray(order.purchase_units)
+        ? (order.purchase_units as Array<Record<string, any>>)
+        : [];
+      const firstUnit = units[0] ?? {};
+      const captures = Array.isArray(firstUnit.payments?.captures)
+        ? (firstUnit.payments.captures as Array<Record<string, any>>)
+        : [];
+      const completedCapture =
+        captures.find((c) => String(c.status || '').toUpperCase() === 'COMPLETED') ?? captures[0];
+
+      const amountObj = (completedCapture?.amount ?? firstUnit.amount ?? {}) as Record<string, any>;
+      const amountCents = parseDecimalAmountToCents(amountObj.value) ?? null;
+      const currency = normalizeCurrencyCode(amountObj.currency_code, 'USD');
+      const remoteStatus = String(
+        completedCapture?.status ?? order.status ?? 'UNKNOWN'
+      ).toUpperCase();
+      const isCompleted =
+        String(order.status || '').toUpperCase() === 'COMPLETED' ||
+        String(completedCapture?.status || '').toUpperCase() === 'COMPLETED';
+      const customParsed = parsePayPalCustomId(
+        firstUnit.custom_id ?? completedCapture?.custom_id ?? order.custom_id
+      );
+      const matchedSpec =
+        currency === 'USD' && amountCents !== null
+          ? resolveHostedButtonSpecByAmountCents(amountCents)
+          : null;
+      const timeRaw = completedCapture?.create_time ?? order.update_time ?? order.create_time;
+
+      return {
+        orderId: String(order.id),
+        captureId:
+          typeof completedCapture?.id === 'string' && completedCapture.id.trim()
+            ? completedCapture.id.trim()
+            : null,
+        lookupType: 'order',
+        remoteStatus,
+        isCompleted,
+        amountCents,
+        currency,
+        planId: matchedSpec?.planId,
+        cadence: matchedSpec?.cadence,
+        hostedButtonId: matchedSpec?.hostedButtonId,
+        orgId: customParsed.orgId,
+        checkoutSessionId: customParsed.checkoutSessionId,
+        providerCustomerId:
+          typeof order.payer?.payer_id === 'string' ? order.payer.payer_id : undefined,
+        payerEmail:
+          typeof order.payer?.email_address === 'string'
+            ? order.payer.email_address
+            : undefined,
+        paidAtMs: parseEpochMs(timeRaw, Date.now()),
+      };
+    }
+
+    // Fallback to PayPal Captures API (supports PayPal Transaction / Capture IDs)
+    const captureRes = await this.paypalRequest<Record<string, any>>(
+      'GET',
+      `/v2/payments/captures/${encodeURIComponent(cleanId)}`
+    );
+
+    if (captureRes.status === 404 || !captureRes.ok || !captureRes.data?.id) {
+      throw new BillingConfigurationError(
+        captureRes.status === 404 ? 'PAYMENT_NOT_FOUND' : 'PAYPAL_VERIFICATION_FAILED',
+        captureRes.status === 404
+          ? `PayPal Order/Capture "${cleanId}" was not found in the active PayPal environment.`
+          : String(
+              captureRes.data?.message ||
+                orderRes.data?.message ||
+                `Unable to verify PayPal payment (${captureRes.status}).`
+            ),
+        captureRes.status === 404 ? 404 : 502
+      );
+    }
+
+    const cap = captureRes.data;
+    const capStatus = String(cap.status || 'UNKNOWN').toUpperCase();
+    const amountCents = parseDecimalAmountToCents(cap.amount?.value) ?? null;
+    const currency = normalizeCurrencyCode(cap.amount?.currency_code, 'USD');
+    const customParsed = parsePayPalCustomId(cap.custom_id);
+    const matchedSpec =
+      currency === 'USD' && amountCents !== null
+        ? resolveHostedButtonSpecByAmountCents(amountCents)
+        : null;
+    const relatedOrderId =
+      typeof cap.supplementary_data?.related_ids?.order_id === 'string' &&
+      cap.supplementary_data.related_ids.order_id.trim()
+        ? cap.supplementary_data.related_ids.order_id.trim()
+        : String(cap.id);
+
+    return {
+      orderId: relatedOrderId,
+      captureId: String(cap.id),
+      lookupType: 'capture',
+      remoteStatus: capStatus,
+      isCompleted: capStatus === 'COMPLETED',
+      amountCents,
+      currency,
+      planId: matchedSpec?.planId,
+      cadence: matchedSpec?.cadence,
+      hostedButtonId: matchedSpec?.hostedButtonId,
+      orgId: customParsed.orgId,
+      checkoutSessionId: customParsed.checkoutSessionId,
+      paidAtMs: parseEpochMs(cap.create_time ?? cap.update_time, Date.now()),
+    };
+  }
+
   async reviseRemoteSubscriptionPlan(params: {
     providerSubscriptionId: string;
     planId: SaasPlanId;
@@ -1770,13 +2180,34 @@ export class PayPalProviderAdapter {
       );
     }
 
+    if (!rawBody || !rawBody.trim()) {
+      throw new BillingConfigurationError(
+        'INVALID_WEBHOOK_PAYLOAD',
+        'PayPal webhook request body is empty.',
+        400
+      );
+    }
+
     let webhookEvent: Record<string, any>;
     try {
-      webhookEvent = JSON.parse(rawBody || '{}') as Record<string, any>;
+      const parsed = JSON.parse(rawBody) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Webhook body must be a JSON object.');
+      }
+      webhookEvent = parsed as Record<string, any>;
     } catch {
       throw new BillingConfigurationError(
         'INVALID_WEBHOOK_PAYLOAD',
         'Invalid JSON in PayPal webhook body.',
+        400
+      );
+    }
+
+    const providerEventId = typeof webhookEvent.id === 'string' ? webhookEvent.id.trim() : '';
+    if (!providerEventId) {
+      throw new BillingConfigurationError(
+        'INVALID_WEBHOOK_PAYLOAD',
+        'PayPal webhook event payload is missing an event id.',
         400
       );
     }
@@ -1811,8 +2242,14 @@ export class PayPalProviderAdapter {
       );
     }
 
-    const rawType = String(webhookEvent.event_type || '');
+    const rawType = String(webhookEvent.event_type || '').trim();
     const mapType: Record<string, CanonicalBillingEventType> = {
+      'CHECKOUT.ORDER.APPROVED': 'subscription.created',
+      'CHECKOUT.ORDER.COMPLETED': 'invoice.paid',
+      'PAYMENT.CAPTURE.COMPLETED': 'invoice.paid',
+      'PAYMENT.CAPTURE.DENIED': 'invoice.payment_failed',
+      'PAYMENT.CAPTURE.REFUNDED': 'invoice.refunded',
+      'PAYMENT.CAPTURE.REVERSED': 'invoice.refunded',
       'BILLING.SUBSCRIPTION.CREATED': 'subscription.created',
       'BILLING.SUBSCRIPTION.ACTIVATED': 'subscription.activated',
       'BILLING.SUBSCRIPTION.RE-ACTIVATED': 'subscription.activated',
@@ -1824,6 +2261,7 @@ export class PayPalProviderAdapter {
       'PAYMENT.SALE.COMPLETED': 'invoice.paid',
       'PAYMENT.SALE.DENIED': 'invoice.payment_failed',
       'PAYMENT.SALE.REFUNDED': 'invoice.refunded',
+      'PAYMENT.SALE.REVERSED': 'invoice.refunded',
     };
 
     let canonicalType = mapType[rawType];
@@ -1836,22 +2274,56 @@ export class PayPalProviderAdapter {
     }
 
     const resource = (webhookEvent.resource ?? {}) as Record<string, any>;
-    const customParsed = parsePayPalCustomId(resource.custom_id ?? resource.custom);
+    const firstPurchaseUnit = Array.isArray(resource.purchase_units)
+      ? (resource.purchase_units[0] as Record<string, any> | undefined)
+      : undefined;
+    const customParsed = parsePayPalCustomId(
+      resource.custom_id ?? resource.custom ?? firstPurchaseUnit?.custom_id
+    );
     const isSaleEvent = rawType.startsWith('PAYMENT.SALE.');
+    const isCaptureOrOrderEvent =
+      rawType.startsWith('PAYMENT.CAPTURE.') || rawType.startsWith('CHECKOUT.ORDER.');
     const isSubEvent = rawType.startsWith('BILLING.SUBSCRIPTION.');
 
+    const relatedOrderId =
+      typeof resource.supplementary_data?.related_ids?.order_id === 'string' &&
+      resource.supplementary_data.related_ids.order_id.trim()
+        ? resource.supplementary_data.related_ids.order_id.trim()
+        : undefined;
+    const relatedCaptureId =
+      typeof resource.supplementary_data?.related_ids?.capture_id === 'string' &&
+      resource.supplementary_data.related_ids.capture_id.trim()
+        ? resource.supplementary_data.related_ids.capture_id.trim()
+        : undefined;
+    const refundUpLinkId = Array.isArray(resource.links)
+      ? (resource.links as Array<{ rel?: string; href?: string }>)
+          .find((l) => l.rel === 'up' && typeof l.href === 'string')
+          ?.href?.split('/')
+          .pop()
+          ?.trim()
+      : undefined;
+
     const providerSubscriptionId = isSaleEvent
-      ? typeof resource.billing_agreement_id === 'string'
+      ? typeof resource.billing_agreement_id === 'string' && resource.billing_agreement_id.trim()
         ? resource.billing_agreement_id.trim()
         : undefined
-      : isSubEvent && typeof resource.id === 'string'
+      : isSubEvent && typeof resource.id === 'string' && resource.id.trim()
         ? resource.id.trim()
-        : undefined;
+        : isCaptureOrOrderEvent
+          ? relatedOrderId ||
+            (rawType.startsWith('CHECKOUT.ORDER.') &&
+            typeof resource.id === 'string' &&
+            resource.id.trim()
+              ? resource.id.trim()
+              : relatedCaptureId || refundUpLinkId)
+          : undefined;
 
     const providerCustomerId =
-      typeof resource.subscriber?.payer_id === 'string'
+      typeof resource.subscriber?.payer_id === 'string' && resource.subscriber.payer_id.trim()
         ? resource.subscriber.payer_id.trim()
-        : undefined;
+        : typeof resource.payer?.payer_id === 'string' && resource.payer.payer_id.trim()
+          ? resource.payer.payer_id.trim()
+          : undefined;
 
     const orgId = customParsed.orgId;
     if (!orgId && !providerSubscriptionId && !providerCustomerId) {
@@ -1862,16 +2334,12 @@ export class PayPalProviderAdapter {
       );
     }
 
-    const paypalPlanId = typeof resource.plan_id === 'string' ? resource.plan_id.trim() : undefined;
-    const mappedPlan = resolvePlanFromPayPalPlanId(paypalPlanId);
-    const planId = mappedPlan?.planId ?? normalizePlanFromMetadata(resource.plan_code);
-    const cadence = mappedPlan?.cadence ?? normalizeCadenceFromMetadata(resource.cadence);
-
     const billingInfo = (resource.billing_info ?? {}) as Record<string, any>;
     const lastPayment = (billingInfo.last_payment ?? {}) as Record<string, any>;
     const lastFailedPayment = (billingInfo.last_failed_payment ?? {}) as Record<string, any>;
     const saleAmount = (
       resource.amount ??
+      firstPurchaseUnit?.amount ??
       (rawType === 'BILLING.SUBSCRIPTION.PAYMENT.FAILED'
         ? lastFailedPayment.amount
         : lastPayment.amount) ??
@@ -1880,7 +2348,10 @@ export class PayPalProviderAdapter {
 
     const amountCents = parseDecimalAmountToCents(saleAmount.total ?? saleAmount.value);
     const refundedAmountCents =
-      rawType === 'PAYMENT.SALE.REFUNDED'
+      rawType === 'PAYMENT.SALE.REFUNDED' ||
+      rawType === 'PAYMENT.SALE.REVERSED' ||
+      rawType === 'PAYMENT.CAPTURE.REFUNDED' ||
+      rawType === 'PAYMENT.CAPTURE.REVERSED'
         ? parseDecimalAmountToCents(
             saleAmount.total ?? resource.refund_amount?.value ?? saleAmount.value
           )
@@ -1890,10 +2361,39 @@ export class PayPalProviderAdapter {
       'USD'
     );
 
+    const rawPayPalPlanId =
+      typeof resource.plan_id === 'string' && resource.plan_id.trim()
+        ? resource.plan_id.trim()
+        : undefined;
+    if (rawPayPalPlanId && isKnownPayPalHostedButtonId(rawPayPalPlanId)) {
+      throw new BillingConfigurationError(
+        'INVALID_PAYPAL_PLAN_ID',
+        `Hosted Button ID (${rawPayPalPlanId}) cannot be treated as a PayPal Subscription Plan ID.`,
+        400
+      );
+    }
+
+    const paypalPlanId = rawPayPalPlanId;
+    const mappedPlan = resolvePlanFromPayPalPlanId(paypalPlanId);
+    const matchedHostedSpec =
+      isCaptureOrOrderEvent && currency === 'USD'
+        ? resolveHostedButtonSpecByAmountCents(amountCents)
+        : null;
+    const planId =
+      mappedPlan?.planId ??
+      normalizePlanFromMetadata(resource.plan_code) ??
+      matchedHostedSpec?.planId;
+    const cadence =
+      mappedPlan?.cadence ??
+      normalizeCadenceFromMetadata(resource.cadence) ??
+      matchedHostedSpec?.cadence;
+
     let remoteStatus: VerifiedBillingWebhookEvent['remoteStatus'];
     if (isSubEvent) {
-      const st = String(resource.status || '').toUpperCase();
-      if (st === 'ACTIVE') remoteStatus = 'active';
+      const st = String(resource.status || '').trim().toUpperCase();
+      if (st === 'APPROVAL_PENDING') remoteStatus = 'approval_pending';
+      else if (st === 'APPROVED') remoteStatus = 'approved';
+      else if (st === 'ACTIVE') remoteStatus = 'active';
       else if (st === 'SUSPENDED') {
         remoteStatus = 'suspended';
         if (rawType === 'BILLING.SUBSCRIPTION.UPDATED') canonicalType = 'subscription.suspended';
@@ -1903,6 +2403,18 @@ export class PayPalProviderAdapter {
       } else if (st === 'EXPIRED') {
         remoteStatus = 'expired';
         if (rawType === 'BILLING.SUBSCRIPTION.UPDATED') canonicalType = 'subscription.expired';
+      }
+    }
+
+    let paymentCompleted: boolean | undefined;
+    if (canonicalType === 'invoice.paid') {
+      const paymentStateRaw = String(resource.state ?? resource.status ?? '')
+        .trim()
+        .toUpperCase();
+      if (paymentStateRaw) {
+        paymentCompleted = paymentStateRaw === 'COMPLETED' || paymentStateRaw === 'APPROVED';
+      } else {
+        paymentCompleted = true;
       }
     }
 
@@ -1920,19 +2432,21 @@ export class PayPalProviderAdapter {
     const nextBillingRaw = billingInfo.next_billing_time;
     const startTimeRaw = resource.start_time ?? webhookEvent.create_time;
 
-    const providerInvoiceId = isSaleEvent
-      ? typeof resource.sale_id === 'string' && resource.sale_id.trim()
-        ? resource.sale_id.trim()
-        : typeof resource.id === 'string'
-          ? resource.id.trim()
-          : undefined
-      : undefined;
+    const providerInvoiceId =
+      isSaleEvent || isCaptureOrOrderEvent
+        ? typeof resource.sale_id === 'string' && resource.sale_id.trim()
+          ? resource.sale_id.trim()
+          : (rawType === 'PAYMENT.CAPTURE.REFUNDED' || rawType === 'PAYMENT.CAPTURE.REVERSED') &&
+              (relatedCaptureId || refundUpLinkId)
+            ? relatedCaptureId || refundUpLinkId
+            : typeof resource.id === 'string'
+              ? resource.id.trim()
+              : undefined
+        : undefined;
 
     return {
       provider: 'paypal',
-      providerEventId: String(
-        webhookEvent.id || `pp_evt_${crypto.randomBytes(6).toString('hex')}`
-      ),
+      providerEventId,
       rawEventType: rawType,
       canonicalType,
       eventTimestampMs: parseEpochMs(webhookEvent.create_time, nowMs),
@@ -1952,6 +2466,8 @@ export class PayPalProviderAdapter {
       currentPeriodEndMs: nextBillingRaw ? parseEpochMs(nextBillingRaw, nowMs) : undefined,
       cancelAtPeriodEnd: false,
       remoteStatus,
+      paymentCompleted,
+      paypalPlanId,
       checkoutSessionId: customParsed.checkoutSessionId,
       hostedInvoiceUrl: null,
     };

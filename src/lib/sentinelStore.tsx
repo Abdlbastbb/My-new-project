@@ -597,6 +597,16 @@ interface SentinelContextValue {
     remoteStatus: string;
     status: BillingStatusSnapshot;
   }>;
+  verifyPayPalOrder: (input: {
+    orderOrCaptureId: string;
+  }) => Promise<{
+    verified: boolean;
+    activated: boolean;
+    remoteStatus: string;
+    orderId: string;
+    captureId: string | null;
+    status: BillingStatusSnapshot;
+  }>;
   changeBillingPlan: (input: {
     planId: SaasPlanId;
     cadence?: BillingCadence;
@@ -959,6 +969,49 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     [workspace?.organization.id, getAuthHeaders, refreshDlq, refreshSystemHealth]
   );
 
+  const fetchBillingWithOrgSyncRetry = useCallback(
+    async (
+      url: string,
+      init: RequestInit,
+      authHeaders: Record<string, string>,
+      orgSnapshot?: SentinelWorkspaceState | null
+    ): Promise<Response> => {
+      let res = await fetch(url, init);
+      let contentType = (res.headers.get('content-type') || '').toLowerCase();
+
+      if (res.status === 404 && contentType.includes('application/json') && orgSnapshot) {
+        const peek = (await res.clone().json().catch(() => ({}))) as { error?: string };
+        if (peek.error && /Organization gateway state not found/i.test(peek.error)) {
+          const syncRes = await fetch('/api/v1/gateway/sync', {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({
+              organization: orgSnapshot.organization,
+              members: orgSnapshot.members,
+              agents: orgSnapshot.agents,
+              policies: orgSnapshot.policies,
+              approvals: orgSnapshot.approvals,
+              customPricing: modelPricing,
+            }),
+          });
+          if (syncRes.ok) {
+            res = await fetch(url, init);
+            contentType = (res.headers.get('content-type') || '').toLowerCase();
+          }
+        }
+      }
+
+      if (!contentType.includes('application/json')) {
+        throw new Error(
+          `API endpoint ${url.split('?')[0]} returned HTTP ${res.status} (${contentType || 'non-JSON'}). Check deployment API routing (/api/* -> Express/Netlify Function).`
+        );
+      }
+
+      return res;
+    },
+    [modelPricing]
+  );
+
   const refreshBilling = useCallback(async (opts?: { syncRemote?: boolean }) => {
     setBillingLoading(true);
     try {
@@ -968,13 +1021,16 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
       const [catRes, subRes] = await Promise.all([
         fetch('/api/v1/billing/catalog'),
         canReadSubscription && workspace
-          ? fetch(
+          ? fetchBillingWithOrgSyncRetry(
               `/api/v1/billing/subscription?orgId=${encodeURIComponent(workspace.organization.id)}${syncQuery}`,
-              { headers }
+              { headers },
+              headers,
+              workspace
             )
           : Promise.resolve(null),
       ]);
-      if (catRes.ok) {
+      const catContentType = (catRes.headers.get('content-type') || '').toLowerCase();
+      if (catRes.ok && catContentType.includes('application/json')) {
         const catData = (await catRes.json()) as BillingCatalogSnapshot;
         setBillingCatalog(catData);
       }
@@ -996,6 +1052,18 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
                 }
               : prev
           );
+        } else if (statusData.subscription.status === 'none') {
+          setWorkspace((prev) =>
+            prev && prev.organization.plan !== 'STARTER'
+              ? {
+                  ...prev,
+                  organization: {
+                    ...prev.organization,
+                    plan: 'STARTER',
+                  },
+                }
+              : prev
+          );
         }
       }
     } catch {
@@ -1003,7 +1071,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setBillingLoading(false);
     }
-  }, [workspace?.organization.id, getAuthHeaders]);
+  }, [workspace, getAuthHeaders, fetchBillingWithOrgSyncRetry]);
 
   const createBillingCheckout = useCallback(
     async (input: {
@@ -1013,16 +1081,21 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     }): Promise<BillingCheckoutSessionRecord> => {
       if (!workspace) throw new Error('Workspace not initialized');
       const headers = await getAuthHeaders();
-      const res = await fetch('/api/v1/billing/checkout', {
-        method: 'POST',
+      const res = await fetchBillingWithOrgSyncRetry(
+        '/api/v1/billing/checkout',
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            orgId: workspace.organization.id,
+            planId: input.planId,
+            cadence: input.cadence,
+            startWithTrial: Boolean(input.startWithTrial),
+          }),
+        },
         headers,
-        body: JSON.stringify({
-          orgId: workspace.organization.id,
-          planId: input.planId,
-          cadence: input.cadence,
-          startWithTrial: Boolean(input.startWithTrial),
-        }),
-      });
+        workspace
+      );
       const data = (await res.json().catch(() => ({}))) as {
         error?: string;
         session?: BillingCheckoutSessionRecord;
@@ -1033,7 +1106,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
       await refreshBilling();
       return data.session;
     },
-    [workspace, getAuthHeaders, refreshBilling]
+    [workspace, getAuthHeaders, fetchBillingWithOrgSyncRetry, refreshBilling]
   );
 
   const verifyPayPalSubscription = useCallback(
@@ -1048,15 +1121,20 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     }> => {
       if (!workspace) throw new Error('Workspace not initialized');
       const headers = await getAuthHeaders();
-      const res = await fetch('/api/v1/billing/paypal/verify-subscription', {
-        method: 'POST',
+      const res = await fetchBillingWithOrgSyncRetry(
+        '/api/v1/billing/paypal/verify-subscription',
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            orgId: workspace.organization.id,
+            subscriptionId: input.subscriptionId,
+            sessionId: input.sessionId,
+          }),
+        },
         headers,
-        body: JSON.stringify({
-          orgId: workspace.organization.id,
-          subscriptionId: input.subscriptionId,
-          sessionId: input.sessionId,
-        }),
-      });
+        workspace
+      );
       const data = (await res.json().catch(() => ({}))) as {
         error?: string;
         verified?: boolean;
@@ -1090,7 +1168,74 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
         status: data.status,
       };
     },
-    [workspace, getAuthHeaders]
+    [workspace, getAuthHeaders, fetchBillingWithOrgSyncRetry]
+  );
+
+  const verifyPayPalOrder = useCallback(
+    async (input: {
+      orderOrCaptureId: string;
+    }): Promise<{
+      verified: boolean;
+      activated: boolean;
+      remoteStatus: string;
+      orderId: string;
+      captureId: string | null;
+      status: BillingStatusSnapshot;
+    }> => {
+      if (!workspace) throw new Error('Workspace not initialized');
+      const headers = await getAuthHeaders();
+      const trimmedId = input.orderOrCaptureId.trim();
+      const res = await fetchBillingWithOrgSyncRetry(
+        '/api/v1/billing/paypal/verify-order',
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            orgId: workspace.organization.id,
+            orderId: trimmedId,
+          }),
+        },
+        headers,
+        workspace
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        verified?: boolean;
+        activated?: boolean;
+        remoteStatus?: string;
+        orderId?: string;
+        captureId?: string | null;
+        status?: BillingStatusSnapshot;
+      };
+      if (!res.ok || !data.status) {
+        throw new Error(data.error || `PayPal order/capture verification failed (${res.status}).`);
+      }
+      setBillingStatus(data.status);
+      if (data.activated) {
+        setWorkspace((prev) =>
+          prev
+            ? {
+                ...prev,
+                organization: {
+                  ...prev.organization,
+                  plan: data.status!.subscription.planId,
+                  retentionDays: data.status!.entitlements.auditRetentionDays,
+                  updatedAtMs: Date.now(),
+                },
+              }
+            : prev
+        );
+      }
+      return {
+        verified: Boolean(data.verified),
+        activated: Boolean(data.activated),
+        remoteStatus: data.remoteStatus || 'UNKNOWN',
+        orderId: data.orderId || trimmedId,
+        captureId: data.captureId ?? null,
+        status: data.status,
+      };
+    },
+    [workspace, getAuthHeaders, fetchBillingWithOrgSyncRetry]
   );
 
   const changeBillingPlan = useCallback(
@@ -1106,16 +1251,21 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     }> => {
       if (!workspace) throw new Error('Workspace not initialized');
       const headers = await getAuthHeaders();
-      const res = await fetch('/api/v1/billing/change-plan', {
-        method: 'POST',
+      const res = await fetchBillingWithOrgSyncRetry(
+        '/api/v1/billing/change-plan',
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            orgId: workspace.organization.id,
+            planId: input.planId,
+            cadence: input.cadence,
+            effectiveAt: input.effectiveAt,
+          }),
+        },
         headers,
-        body: JSON.stringify({
-          orgId: workspace.organization.id,
-          planId: input.planId,
-          cadence: input.cadence,
-          effectiveAt: input.effectiveAt,
-        }),
-      });
+        workspace
+      );
       const data = (await res.json().catch(() => ({}))) as {
         error?: string;
         changed?: boolean;
@@ -1149,22 +1299,27 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
         status: data.status,
       };
     },
-    [workspace, getAuthHeaders]
+    [workspace, getAuthHeaders, fetchBillingWithOrgSyncRetry]
   );
 
   const cancelBillingSubscription = useCallback(
     async (input: { immediate?: boolean; reason?: string }): Promise<OrgSubscriptionRecord> => {
       if (!workspace) throw new Error('Workspace not initialized');
       const headers = await getAuthHeaders();
-      const res = await fetch('/api/v1/billing/cancel', {
-        method: 'POST',
+      const res = await fetchBillingWithOrgSyncRetry(
+        '/api/v1/billing/cancel',
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            orgId: workspace.organization.id,
+            immediate: Boolean(input.immediate),
+            reason: input.reason,
+          }),
+        },
         headers,
-        body: JSON.stringify({
-          orgId: workspace.organization.id,
-          immediate: Boolean(input.immediate),
-          reason: input.reason,
-        }),
-      });
+        workspace
+      );
       const data = (await res.json().catch(() => ({}))) as {
         error?: string;
         subscription?: OrgSubscriptionRecord;
@@ -1175,7 +1330,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
       await refreshBilling();
       return data.subscription;
     },
-    [workspace, getAuthHeaders, refreshBilling]
+    [workspace, getAuthHeaders, fetchBillingWithOrgSyncRetry, refreshBilling]
   );
 
   const cancelCheckoutSession = useCallback(
@@ -1207,6 +1362,12 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
           countryCode: input.countryCode || undefined,
         }),
       });
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.includes('application/json')) {
+        throw new Error(
+          `API endpoint /api/v1/billing/preview returned HTTP ${res.status} (non-JSON). Check deployment API routing.`
+        );
+      }
       const data = (await res.json().catch(() => ({}))) as {
         error?: string;
         preview?: BillingTaxPreview;
@@ -1226,10 +1387,9 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
   > => {
     if (!workspace) throw new Error('Workspace not initialized');
     const headers = await getAuthHeaders();
-    const res = await fetch(
-      `/api/v1/billing/paypal/catalog-check?orgId=${encodeURIComponent(workspace.organization.id)}`,
-      { headers }
-    );
+    const url = `/api/v1/billing/paypal/catalog-check?orgId=${encodeURIComponent(workspace.organization.id)}`;
+    const res = await fetchBillingWithOrgSyncRetry(url, { headers }, headers, workspace);
+
     const data = (await res.json().catch(() => ({}))) as Partial<
       PayPalCatalogVerificationReport & {
         error?: string;
@@ -1237,10 +1397,11 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
       }
     >;
     if (!res.ok || !data.planMappings || !data.capabilities) {
-      throw new Error(data.error || `PayPal catalog verification failed (${res.status}).`);
+      throw new Error(data.error || `PayPal verification failed (${res.status}).`);
     }
     await refreshBilling();
     return {
+      checkoutArchitecture: data.checkoutArchitecture,
       oauthVerified: Boolean(data.oauthVerified),
       subscriptionsApiSupported: Boolean(data.subscriptionsApiSupported),
       accountStatusMessage: data.accountStatusMessage || '',
@@ -1255,9 +1416,12 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
         : [],
       persistenceMode: data.persistenceMode ?? 'local_disk',
       planMappings: data.planMappings,
+      hostedButtonMappings: Array.isArray(data.hostedButtonMappings)
+        ? data.hostedButtonMappings
+        : undefined,
       capabilities: data.capabilities,
     };
-  }, [workspace, getAuthHeaders, refreshBilling]);
+  }, [workspace, getAuthHeaders, fetchBillingWithOrgSyncRetry, refreshBilling]);
 
   const provisionPayPalPlans = useCallback(async (): Promise<{
     report: PayPalCatalogVerificationReport;
@@ -1267,11 +1431,16 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
   }> => {
     if (!workspace) throw new Error('Workspace not initialized');
     const headers = await getAuthHeaders();
-    const res = await fetch('/api/v1/billing/paypal/provision-plans', {
-      method: 'POST',
+    const res = await fetchBillingWithOrgSyncRetry(
+      '/api/v1/billing/paypal/provision-plans',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ orgId: workspace.organization.id }),
+      },
       headers,
-      body: JSON.stringify({ orgId: workspace.organization.id }),
-    });
+      workspace
+    );
     const data = (await res.json().catch(() => ({}))) as {
       error?: string;
       report?: PayPalCatalogVerificationReport;
@@ -1289,7 +1458,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
       planMappings: data.planMappings,
       capabilities: data.capabilities,
     };
-  }, [workspace, getAuthHeaders, refreshBilling]);
+  }, [workspace, getAuthHeaders, fetchBillingWithOrgSyncRetry, refreshBilling]);
 
   const registerPayPalWebhook = useCallback(
     async (originUrl?: string): Promise<{
@@ -1302,15 +1471,20 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     }> => {
       if (!workspace) throw new Error('Workspace not initialized');
       const headers = await getAuthHeaders();
-      const res = await fetch('/api/v1/billing/paypal/register-webhook', {
-        method: 'POST',
+      const res = await fetchBillingWithOrgSyncRetry(
+        '/api/v1/billing/paypal/register-webhook',
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            orgId: workspace.organization.id,
+            originUrl:
+              originUrl || (typeof window !== 'undefined' ? window.location.origin : undefined),
+          }),
+        },
         headers,
-        body: JSON.stringify({
-          orgId: workspace.organization.id,
-          originUrl:
-            originUrl || (typeof window !== 'undefined' ? window.location.origin : undefined),
-        }),
-      });
+        workspace
+      );
       const data = (await res.json().catch(() => ({}))) as {
         error?: string;
         webhookId?: string;
@@ -1333,7 +1507,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
         capabilities: data.capabilities,
       };
     },
-    [workspace, getAuthHeaders, refreshBilling]
+    [workspace, getAuthHeaders, fetchBillingWithOrgSyncRetry, refreshBilling]
   );
 
   const refreshIntelligence = useCallback(async () => {
@@ -4764,6 +4938,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     refreshBilling,
     createBillingCheckout,
     verifyPayPalSubscription,
+    verifyPayPalOrder,
     changeBillingPlan,
     cancelBillingSubscription,
     cancelCheckoutSession,

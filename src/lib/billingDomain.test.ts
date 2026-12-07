@@ -1050,7 +1050,7 @@ test('Netlify Blobs persistenceStore preserves dynamic PayPal config, org bundle
       members: [],
       agents: [],
       policies: [],
-      billing: svc.exportOrgBillingSnapshot(billing),
+      billing: svc.exportOrgSnapshot(billing),
       updatedAtMs: Date.now(),
     });
 
@@ -1085,6 +1085,7 @@ test('PayPal plan auto-discovery, live plan provisioning, webhook registration, 
       PAYPAL_PLAN_PRO_ANNUAL: undefined,
       PAYPAL_PLAN_COMPANY_ANNUAL: undefined,
       PAYPAL_CHECKOUT_ENABLED: undefined,
+      BILLING_PAYPAL_MODE: 'subscriptions_api',
       NETLIFY: 'true',
       CONTEXT: 'production',
     },
@@ -1283,6 +1284,757 @@ test('PayPal plan auto-discovery, live plan provisioning, webhook registration, 
       );
       assert.equal(reactRes.subscription.status, 'active');
       assert.equal(evaluateSubscriptionEntitlements(ctx.billing.subscription, 'PROFESSIONAL').allowsNewAgents, true);
+    }
+  );
+});
+
+test('Hosted Buttons mode enables checkout cleanly without P-* plan IDs and rejects Hosted Button IDs placed in PAYPAL_PLAN_*', async () => {
+  await withSavedEnv(
+    {
+      ...VALID_PAYPAL_ENV,
+      PAYPAL_PLAN_STARTER_MONTHLY: 'G87NB5GYJ3CAL',
+      PAYPAL_PLAN_PRO_MONTHLY: undefined,
+      PAYPAL_PLAN_PRO_ANNUAL: undefined,
+      PAYPAL_PLAN_COMPANY_ANNUAL: 'K256JTJ4V9H8Y',
+      PAYPAL_CHECKOUT_ENABLED: undefined,
+      BILLING_PAYPAL_MODE: undefined,
+    },
+    async () => {
+      clearPayPalPlanVerificationCache();
+      let planLookupAttempted = false;
+      const fakeFetch: typeof fetch = async (input) => {
+        const parsed = new URL(typeof input === 'string' ? input : input.toString());
+        if (parsed.pathname === '/v1/oauth2/token') {
+          return makeJsonResponse(200, { access_token: 'pp_tok_hosted', expires_in: 3600 });
+        }
+        if (parsed.pathname.startsWith('/v1/billing/plans')) {
+          planLookupAttempted = true;
+        }
+        if (parsed.pathname === '/v1/notifications/webhooks') {
+          return makeJsonResponse(200, {
+            webhooks: [
+              {
+                id: VALID_PAYPAL_ENV.PAYPAL_WEBHOOK_ID,
+                url: 'https://sentinelsoftware.netlify.app/api/v1/billing/webhooks/paypal',
+                event_types: [{ name: 'PAYMENT.CAPTURE.COMPLETED' }],
+              },
+            ],
+          });
+        }
+        return makeJsonResponse(404, { message: 'Not Found' });
+      };
+
+      const adapter = new PayPalProviderAdapter({ fetchImpl: fakeFetch });
+      const caps = adapter.getCapabilities({
+        trialDays: 7,
+        annualDiscountPct: 17,
+        defaultTrialMode: 'payment_method_required',
+      });
+
+      assert.equal(caps.checkoutArchitecture, 'hosted_buttons');
+      assert.equal(caps.commercial.purchasingEnabled, true);
+      assert.equal(caps.hostedButtons?.enabled, true);
+      assert.equal(caps.hostedButtons?.buttons.length, 4);
+      const starterMap = caps.commercial.planMappings.find(
+        (m) => m.envVar === 'PAYPAL_PLAN_STARTER_MONTHLY'
+      );
+      assert.equal(starterMap?.configured, false);
+      assert.match(starterMap?.verificationError ?? '', /Hosted Button ID/i);
+
+      const strategy = resolveClientCheckoutStrategy({ capabilities: caps });
+      assert.equal(strategy.mode, 'paypal_hosted_buttons');
+      if (strategy.mode === 'paypal_hosted_buttons') {
+        assert.equal(strategy.clientId, VALID_PAYPAL_ENV.PAYPAL_CLIENT_ID);
+      }
+
+      const report = await adapter.verifyCatalogPlans({
+        originUrl: 'https://sentinelsoftware.netlify.app',
+      });
+      assert.equal(report.checkoutArchitecture, 'hosted_buttons');
+      assert.equal(report.oauthVerified, true);
+      assert.equal(report.hostedButtonMappings?.length, 4);
+      assert.equal(planLookupAttempted, false);
+    }
+  );
+});
+
+test('Client ID mismatch between PAYPAL_CLIENT_ID and VITE_PAYPAL_CLIENT_ID disables checkout explicitly', async () => {
+  await withSavedEnv(
+    {
+      ...VALID_PAYPAL_ENV,
+      PAYPAL_CLIENT_ID: 'BAAqGK0wAmgsTwTXgnX_piBISptBcHzFCn7A2jmZRgnIN-1NCiKE0zIPyW3phNzk0IWoDD5Tu0DdN6wNP8',
+      VITE_PAYPAL_CLIENT_ID: 'AMismatchedClientId0123456789ABCDEF',
+      PAYPAL_PLAN_STARTER_MONTHLY: undefined,
+      PAYPAL_PLAN_PRO_MONTHLY: undefined,
+      PAYPAL_PLAN_PRO_ANNUAL: undefined,
+      PAYPAL_PLAN_COMPANY_ANNUAL: undefined,
+    },
+    () => {
+      const adapter = new PayPalProviderAdapter();
+      const caps = adapter.getCapabilities({
+        trialDays: 7,
+        annualDiscountPct: 17,
+        defaultTrialMode: 'payment_method_required',
+      });
+      assert.equal(caps.clientIdConfigured, false);
+      assert.equal(caps.commercial.purchasingEnabled, false);
+      assert.match(caps.commercial.purchasingBlockedReason ?? '', /do not match/i);
+    }
+  );
+});
+
+test('Unverified status=none never grants COMPANY entitlements or displays COMPANY plan as active', () => {
+  const org = makeOrg('org_unverified_company', 'COMPANY');
+  const svc = new BillingService(() => new PayPalProviderAdapter());
+  const billing = svc.createOrgBillingState(org, undefined, 'none');
+
+  assert.equal(billing.subscription.status, 'none');
+  assert.equal(billing.subscription.planId, 'STARTER');
+
+  const ents = evaluateSubscriptionEntitlements(billing.subscription, 'COMPANY');
+  assert.equal(ents.effectivePlanId, 'STARTER');
+  assert.equal(ents.agentLimit, 5);
+});
+
+test('Verified PAYMENT.CAPTURE.COMPLETED webhook for $39.00 activates Starter subscription in Hosted Buttons mode', async () => {
+  await withSavedEnv(
+    {
+      ...VALID_PAYPAL_ENV,
+      PAYPAL_PLAN_STARTER_MONTHLY: undefined,
+      PAYPAL_PLAN_PRO_MONTHLY: undefined,
+      PAYPAL_PLAN_PRO_ANNUAL: undefined,
+      PAYPAL_PLAN_COMPANY_ANNUAL: undefined,
+    },
+    async () => {
+      const fakeFetch: typeof fetch = async (input) => {
+        const parsed = new URL(typeof input === 'string' ? input : input.toString());
+        if (parsed.pathname === '/v1/oauth2/token') {
+          return makeJsonResponse(200, { access_token: 'pp_tok_wh', expires_in: 3600 });
+        }
+        if (parsed.pathname === '/v1/notifications/verify-webhook-signature') {
+          return makeJsonResponse(200, { verification_status: 'SUCCESS' });
+        }
+        return makeJsonResponse(404, { message: 'Not Found' });
+      };
+
+      const org = makeOrg('org_hosted_capture_1', 'STARTER');
+      const svc = new BillingService(() => new PayPalProviderAdapter({ fetchImpl: fakeFetch }));
+      const ctx = {
+        organization: org,
+        agentCount: 1,
+        memberCount: 1,
+        billing: svc.createOrgBillingState(org, undefined, 'none'),
+      };
+
+      const ts = 1_766_000_000_000;
+      const res = await svc.processWebhookRequest({
+        rawBody: JSON.stringify({
+          id: 'EVT_HOSTED_CAPTURE_1',
+          event_type: 'PAYMENT.CAPTURE.COMPLETED',
+          create_time: new Date(ts).toISOString(),
+          resource: {
+            id: 'CAP_STARTER_001',
+            custom_id: org.id,
+            status: 'COMPLETED',
+            amount: { value: '39.00', currency_code: 'USD' },
+          },
+        }),
+        headers: {
+          'paypal-transmission-id': 'tx_hosted_1',
+          'paypal-transmission-time': new Date(ts).toISOString(),
+          'paypal-transmission-sig': 'sig_ok',
+          'paypal-cert-url': 'https://api.paypal.com/v1/notifications/certs/CERT-LIVE-1',
+          'paypal-auth-algo': 'SHA256withRSA',
+        },
+        resolveOrg: (id) => (id === org.id ? ctx : undefined),
+        resolveOrgByProviderRefs: () => undefined,
+        appendOrgAudit: async () => {},
+        nowMs: ts,
+      });
+
+      assert.equal(res.subscription.status, 'active');
+      assert.equal(res.subscription.planId, 'STARTER');
+      assert.ok(ctx.billing.invoices.some((i) => i.status === 'paid' && i.amountCents === 3900));
+    }
+  );
+});
+
+test('PayPal webhook rejects invalid signatures, untrusted certs, malformed payloads, missing IDs, Hosted Button plan IDs, and cross-tenant spoofing', async () => {
+  await withSavedEnv({ ...VALID_PAYPAL_ENV }, async () => {
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const parsed = new URL(typeof input === 'string' ? input : input.toString());
+      if (parsed.pathname === '/v1/oauth2/token') {
+        return makeJsonResponse(200, { access_token: 'pp_tok_sec', expires_in: 3600 });
+      }
+      if (parsed.pathname === '/v1/notifications/verify-webhook-signature') {
+        const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
+        return makeJsonResponse(200, {
+          verification_status: body.transmission_sig === 'SIG_OK' ? 'SUCCESS' : 'FAILURE',
+        });
+      }
+      return makeJsonResponse(404, { message: 'Not Found' });
+    };
+
+    const orgA = makeOrg('org_wh_sec_a', 'STARTER');
+    const orgB = makeOrg('org_wh_sec_b', 'PROFESSIONAL');
+    const svc = new BillingService(() => new PayPalProviderAdapter({ fetchImpl: fakeFetch }));
+    const ctxA = {
+      organization: orgA,
+      agentCount: 1,
+      memberCount: 1,
+      billing: svc.createOrgBillingState(orgA, undefined, 'none'),
+    };
+    const ctxB = {
+      organization: orgB,
+      agentCount: 1,
+      memberCount: 1,
+      billing: svc.createOrgBillingState(orgB, undefined, 'active'),
+    };
+    ctxB.billing.subscription.provider = 'paypal';
+    ctxB.billing.subscription.providerSubscriptionId = 'I-ORGB-LOCKED';
+
+    const orgs = new Map([
+      [orgA.id, ctxA],
+      [orgB.id, ctxB],
+    ]);
+
+    const nowMs = 1_767_000_000_000;
+    const okHeaders = {
+      'paypal-transmission-id': 'tx_sec_1',
+      'paypal-transmission-time': new Date(nowMs).toISOString(),
+      'paypal-transmission-sig': 'SIG_OK',
+      'paypal-cert-url': 'https://api.sandbox.paypal.com/v1/notifications/certs/CERT-SBX-1',
+      'paypal-auth-algo': 'SHA256withRSA',
+    };
+
+    const callWh = (rawBody: string, headers: Record<string, string> = okHeaders) =>
+      svc.processWebhookRequest({
+        rawBody,
+        headers,
+        resolveOrg: (id) => orgs.get(id),
+        resolveOrgByProviderRefs: ({ provider, providerSubscriptionId }) => {
+          const hit = Array.from(orgs.values()).find(
+            (c) =>
+              c.billing.subscription.provider === provider &&
+              c.billing.subscription.providerSubscriptionId === providerSubscriptionId
+          );
+          return hit ? { org: hit } : undefined;
+        },
+        appendOrgAudit: async () => {},
+        nowMs,
+      });
+
+    // Empty & malformed JSON -> 400
+    await assert.rejects(
+      () => callWh('   '),
+      (e: unknown) => e instanceof BillingConfigurationError && e.status === 400 && e.code === 'INVALID_WEBHOOK_PAYLOAD'
+    );
+    await assert.rejects(
+      () => callWh('{not-valid-json'),
+      (e: unknown) => e instanceof BillingConfigurationError && e.status === 400 && e.code === 'INVALID_WEBHOOK_PAYLOAD'
+    );
+
+    // Missing event.id -> 400
+    await assert.rejects(
+      () =>
+        callWh(
+          JSON.stringify({
+            event_type: 'BILLING.SUBSCRIPTION.ACTIVATED',
+            resource: { id: 'I-NEW-1', custom_id: orgA.id, status: 'ACTIVE' },
+          })
+        ),
+      (e: unknown) => e instanceof BillingConfigurationError && e.status === 400
+    );
+
+    // Invalid signature -> 401
+    await assert.rejects(
+      () =>
+        callWh(
+          JSON.stringify({
+            id: 'WH_BAD_SIG',
+            event_type: 'BILLING.SUBSCRIPTION.ACTIVATED',
+            create_time: new Date(nowMs).toISOString(),
+            resource: { id: 'I-NEW-1', custom_id: orgA.id, status: 'ACTIVE' },
+          }),
+          { ...okHeaders, 'paypal-transmission-sig': 'SIG_TAMPERED' }
+        ),
+      (e: unknown) => e instanceof BillingConfigurationError && e.status === 401 && e.code === 'INVALID_WEBHOOK_SIGNATURE'
+    );
+
+    // Untrusted cert URL -> 401
+    await assert.rejects(
+      () =>
+        callWh(
+          JSON.stringify({
+            id: 'WH_BAD_CERT',
+            event_type: 'BILLING.SUBSCRIPTION.ACTIVATED',
+            resource: { id: 'I-NEW-1', custom_id: orgA.id, status: 'ACTIVE' },
+          }),
+          { ...okHeaders, 'paypal-cert-url': 'https://attacker.example/paypal-cert.pem' }
+        ),
+      (e: unknown) => e instanceof BillingConfigurationError && e.status === 401
+    );
+
+    // Hosted Button ID passed as plan_id -> 400
+    await assert.rejects(
+      () =>
+        callWh(
+          JSON.stringify({
+            id: 'WH_HB_PLAN_ABUSE',
+            event_type: 'BILLING.SUBSCRIPTION.ACTIVATED',
+            create_time: new Date(nowMs).toISOString(),
+            resource: {
+              id: 'I-NEW-1',
+              custom_id: orgA.id,
+              plan_id: 'G87NB5GYJ3CAL',
+              status: 'ACTIVE',
+            },
+          })
+        ),
+      (e: unknown) => e instanceof BillingConfigurationError && e.code === 'INVALID_PAYPAL_PLAN_ID'
+    );
+
+    // Cross-tenant subscription ID ownership mismatch -> 409
+    await assert.rejects(
+      () =>
+        callWh(
+          JSON.stringify({
+            id: 'WH_CROSS_TENANT',
+            event_type: 'BILLING.SUBSCRIPTION.ACTIVATED',
+            create_time: new Date(nowMs).toISOString(),
+            resource: {
+              id: 'I-ORGB-LOCKED',
+              custom_id: orgA.id,
+              plan_id: VALID_PAYPAL_ENV.PAYPAL_PLAN_COMPANY_ANNUAL,
+              status: 'ACTIVE',
+            },
+          })
+        ),
+      (e: unknown) => e instanceof BillingConfigurationError && e.status === 409 && e.code === 'SUBSCRIPTION_TENANT_MISMATCH'
+    );
+
+    assert.equal(ctxA.billing.subscription.status, 'none');
+    assert.equal(ctxB.billing.subscription.planId, 'PROFESSIONAL');
+  });
+});
+
+test('PayPal webhook enforces full subscription & sale lifecycle transitions and remote status verification', async () => {
+  await withSavedEnv({ ...VALID_PAYPAL_ENV }, async () => {
+    const fakeFetch: typeof fetch = async (input) => {
+      const parsed = new URL(typeof input === 'string' ? input : input.toString());
+      if (parsed.pathname === '/v1/oauth2/token') {
+        return makeJsonResponse(200, { access_token: 'pp_tok_life', expires_in: 3600 });
+      }
+      if (parsed.pathname === '/v1/notifications/verify-webhook-signature') {
+        return makeJsonResponse(200, { verification_status: 'SUCCESS' });
+      }
+      if (parsed.pathname === '/v1/billing/subscriptions/I-SUB-LIFE-1') {
+        return makeJsonResponse(200, {
+          id: 'I-SUB-LIFE-1',
+          status: 'ACTIVE',
+          plan_id: VALID_PAYPAL_ENV.PAYPAL_PLAN_PRO_MONTHLY,
+          custom_id: 'org_wh_life_1',
+        });
+      }
+      return makeJsonResponse(404, { message: 'Not Found' });
+    };
+
+    const org = makeOrg('org_wh_life_1', 'STARTER');
+    const svc = new BillingService(() => new PayPalProviderAdapter({ fetchImpl: fakeFetch }));
+    const ctx = {
+      organization: org,
+      agentCount: 1,
+      memberCount: 1,
+      billing: svc.createOrgBillingState(org, undefined, 'none'),
+    };
+
+    const baseTs = 1_768_000_000_000;
+    const send = (offsetMs: number, event_type: string, id: string, resource: Record<string, any>) => {
+      const ts = baseTs + offsetMs;
+      return svc.processWebhookRequest({
+        rawBody: JSON.stringify({
+          id,
+          event_type,
+          create_time: new Date(ts).toISOString(),
+          resource,
+        }),
+        headers: {
+          'paypal-transmission-id': `tx_${id}`,
+          'paypal-transmission-time': new Date(ts).toISOString(),
+          'paypal-transmission-sig': 'SIG',
+          'paypal-cert-url': 'https://api.sandbox.paypal.com/v1/notifications/certs/CERT-1',
+          'paypal-auth-algo': 'SHA256withRSA',
+        },
+        resolveOrg: (orgId) => (orgId === org.id ? ctx : undefined),
+        resolveOrgByProviderRefs: ({ providerSubscriptionId }) =>
+          providerSubscriptionId === ctx.billing.subscription.providerSubscriptionId
+            ? { org: ctx }
+            : undefined,
+        appendOrgAudit: async () => {},
+        nowMs: ts,
+      });
+    };
+
+    // 1. BILLING.SUBSCRIPTION.CREATED -> must remain 'none' (unpaid)
+    const created = await send(1000, 'BILLING.SUBSCRIPTION.CREATED', 'EVT_CRT_1', {
+      id: 'I-SUB-LIFE-1',
+      custom_id: org.id,
+      plan_id: VALID_PAYPAL_ENV.PAYPAL_PLAN_PRO_MONTHLY,
+      status: 'APPROVAL_PENDING',
+    });
+    assert.equal(created.subscription.status, 'none');
+
+    // 2. BILLING.SUBSCRIPTION.ACTIVATED with APPROVAL_PENDING -> must NOT activate
+    const badAct = await send(2000, 'BILLING.SUBSCRIPTION.ACTIVATED', 'EVT_ACT_PENDING', {
+      id: 'I-SUB-LIFE-1',
+      custom_id: org.id,
+      plan_id: VALID_PAYPAL_ENV.PAYPAL_PLAN_PRO_MONTHLY,
+      status: 'APPROVAL_PENDING',
+    });
+    assert.equal(badAct.subscription.status, 'none');
+
+    // 3. BILLING.SUBSCRIPTION.ACTIVATED with omitted status -> verifies against PayPal GET /subscriptions -> activates PROFESSIONAL
+    const verifiedAct = await send(3000, 'BILLING.SUBSCRIPTION.ACTIVATED', 'EVT_ACT_OK', {
+      id: 'I-SUB-LIFE-1',
+      custom_id: org.id,
+      plan_id: VALID_PAYPAL_ENV.PAYPAL_PLAN_PRO_MONTHLY,
+    });
+    assert.equal(verifiedAct.subscription.status, 'active');
+    assert.equal(verifiedAct.subscription.planId, 'PROFESSIONAL');
+    assert.equal(org.plan, 'PROFESSIONAL');
+
+    // 4. BILLING.SUBSCRIPTION.UPDATED -> upgrades to PROFESSIONAL annual
+    const updated = await send(4000, 'BILLING.SUBSCRIPTION.UPDATED', 'EVT_UPD_1', {
+      id: 'I-SUB-LIFE-1',
+      plan_id: VALID_PAYPAL_ENV.PAYPAL_PLAN_PRO_ANNUAL,
+      status: 'ACTIVE',
+    });
+    assert.equal(updated.subscription.status, 'active');
+    assert.equal(updated.subscription.cadence, 'annual');
+
+    // 5. PAYMENT.SALE.COMPLETED (by billing_agreement_id only) -> creates paid invoice
+    const saleOk = await send(5000, 'PAYMENT.SALE.COMPLETED', 'EVT_SALE_OK_1', {
+      id: 'SALE_LIFE_1',
+      billing_agreement_id: 'I-SUB-LIFE-1',
+      state: 'completed',
+      amount: { total: '1290.00', currency: 'USD' },
+    });
+    assert.equal(saleOk.subscription.status, 'active');
+    assert.equal(ctx.billing.invoices.some((i) => i.providerInvoiceId === 'SALE_LIFE_1' && i.status === 'paid'), true);
+
+    // 6. Duplicate event ID returns duplicate=true with zero extra invoices
+    const dupSale = await send(5000, 'PAYMENT.SALE.COMPLETED', 'EVT_SALE_OK_1', {
+      id: 'SALE_LIFE_1',
+      billing_agreement_id: 'I-SUB-LIFE-1',
+      state: 'completed',
+      amount: { total: '1290.00', currency: 'USD' },
+    });
+    assert.equal(dupSale.duplicate, true);
+    assert.equal(ctx.billing.invoices.filter((i) => i.providerInvoiceId === 'SALE_LIFE_1').length, 1);
+
+    // 7. PAYMENT.SALE.DENIED -> past_due
+    const saleDenied = await send(6000, 'PAYMENT.SALE.DENIED', 'EVT_SALE_DENY_1', {
+      id: 'SALE_LIFE_FAIL_1',
+      billing_agreement_id: 'I-SUB-LIFE-1',
+      amount: { total: '1290.00', currency: 'USD' },
+    });
+    assert.equal(saleDenied.subscription.status, 'past_due');
+
+    // 8. PAYMENT.SALE.REFUNDED -> marks refund on original sale & updates lastPaymentStatus
+    const saleRefunded = await send(7000, 'PAYMENT.SALE.REFUNDED', 'EVT_SALE_REF_1', {
+      id: 'REFUND_LIFE_1',
+      sale_id: 'SALE_LIFE_1',
+      billing_agreement_id: 'I-SUB-LIFE-1',
+      amount: { total: '1290.00', currency: 'USD' },
+    });
+    assert.equal(saleRefunded.subscription.lastPaymentStatus, 'refunded');
+    assert.equal(
+      ctx.billing.invoices.find((i) => i.providerInvoiceId === 'SALE_LIFE_1')?.status,
+      'refunded'
+    );
+
+    // 9. BILLING.SUBSCRIPTION.SUSPENDED -> suspended
+    const suspended = await send(8000, 'BILLING.SUBSCRIPTION.SUSPENDED', 'EVT_SUSP_1', {
+      id: 'I-SUB-LIFE-1',
+      status: 'SUSPENDED',
+    });
+    assert.equal(suspended.subscription.status, 'suspended');
+
+    // 10. BILLING.SUBSCRIPTION.EXPIRED -> expired
+    const expired = await send(9000, 'BILLING.SUBSCRIPTION.EXPIRED', 'EVT_EXP_1', {
+      id: 'I-SUB-LIFE-1',
+      status: 'EXPIRED',
+    });
+    assert.equal(expired.subscription.status, 'expired');
+
+    // 11. BILLING.SUBSCRIPTION.CANCELLED -> canceled
+    const canceled = await send(10000, 'BILLING.SUBSCRIPTION.CANCELLED', 'EVT_CNC_1', {
+      id: 'I-SUB-LIFE-1',
+      status: 'CANCELLED',
+    });
+    assert.equal(canceled.subscription.status, 'canceled');
+  });
+});
+
+test('Hosted Button verifyAndSyncPayPalOrder, full refund/reversal revocation, Hosted cancellation, and unknown webhook events work accurately', async () => {
+  await withSavedEnv(
+    {
+      ...VALID_PAYPAL_ENV,
+      PAYPAL_ENVIRONMENT: 'production',
+      PAYPAL_WEBHOOK_ID: '3YV738650S732724E',
+      PAYPAL_PLAN_STARTER_MONTHLY: undefined,
+      PAYPAL_PLAN_PRO_MONTHLY: undefined,
+      PAYPAL_PLAN_PRO_ANNUAL: undefined,
+      PAYPAL_PLAN_COMPANY_ANNUAL: undefined,
+      APP_URL: 'https://sentinelsoftware.netlify.app',
+    },
+    async () => {
+      let subCancelCalled = false;
+      const fakeFetch: typeof fetch = async (input) => {
+        const parsed = new URL(typeof input === 'string' ? input : input.toString());
+        if (parsed.pathname === '/v1/oauth2/token') {
+          return makeJsonResponse(200, { access_token: 'pp_live_tok', expires_in: 3600 });
+        }
+        if (parsed.pathname === '/v1/notifications/verify-webhook-signature') {
+          return makeJsonResponse(200, { verification_status: 'SUCCESS' });
+        }
+        if (parsed.pathname === '/v1/notifications/webhooks') {
+          return makeJsonResponse(200, {
+            webhooks: [
+              {
+                id: '3YV738650S732724E',
+                url: 'https://sentinelsoftware.netlify.app/api/v1/billing/webhooks/paypal',
+                event_types: [{ name: 'BILLING.SUBSCRIPTION.ACTIVATED' }],
+              },
+            ],
+          });
+        }
+        if (parsed.pathname.includes('/v1/billing/subscriptions/') && parsed.pathname.endsWith('/cancel')) {
+          subCancelCalled = true;
+          return makeJsonResponse(404, { message: 'Not a subscription ID' });
+        }
+        if (parsed.pathname === '/v2/checkout/orders/ORD_COMPLETE_129') {
+          return makeJsonResponse(200, {
+            id: 'ORD_COMPLETE_129',
+            status: 'COMPLETED',
+            payer: { payer_id: 'PAYER_LIVE_1', email_address: 'buyer@example.com' },
+            purchase_units: [
+              {
+                custom_id: 'org_hb_1',
+                payments: {
+                  captures: [
+                    {
+                      id: 'CAP_LIVE_129',
+                      status: 'COMPLETED',
+                      custom_id: 'org_hb_1',
+                      create_time: new Date().toISOString(),
+                      amount: { value: '129.00', currency_code: 'USD' },
+                    },
+                  ],
+                },
+              },
+            ],
+          });
+        }
+        if (parsed.pathname === '/v2/checkout/orders/ORD_PENDING_1') {
+          return makeJsonResponse(200, {
+            id: 'ORD_PENDING_1',
+            status: 'APPROVED',
+            purchase_units: [{ custom_id: 'org_hb_1', amount: { value: '39.00', currency_code: 'USD' } }],
+          });
+        }
+        if (parsed.pathname === '/v2/checkout/orders/ORD_OTHER_TENANT') {
+          return makeJsonResponse(200, {
+            id: 'ORD_OTHER_TENANT',
+            status: 'COMPLETED',
+            purchase_units: [
+              {
+                custom_id: 'org_someone_else',
+                payments: {
+                  captures: [
+                    {
+                      id: 'CAP_OTHER_1',
+                      status: 'COMPLETED',
+                      amount: { value: '39.00', currency_code: 'USD' },
+                    },
+                  ],
+                },
+              },
+            ],
+          });
+        }
+        if (parsed.pathname === '/v2/checkout/orders/ORD_UNMAPPED_AMT') {
+          return makeJsonResponse(200, {
+            id: 'ORD_UNMAPPED_AMT',
+            status: 'COMPLETED',
+            purchase_units: [
+              {
+                custom_id: 'org_hb_1',
+                payments: {
+                  captures: [
+                    {
+                      id: 'CAP_ODD_1',
+                      status: 'COMPLETED',
+                      amount: { value: '77.00', currency_code: 'USD' },
+                    },
+                  ],
+                },
+              },
+            ],
+          });
+        }
+        return makeJsonResponse(404, { message: 'Not Found' });
+      };
+
+      const adapter = new PayPalProviderAdapter({ fetchImpl: fakeFetch });
+      // Webhook registered on Netlify Live origin stays verified even when catalog check runs from preview origin
+      const catReport = await adapter.verifyCatalogPlans({
+        originUrl: 'https://preview.local.example:3000',
+      });
+      assert.equal(catReport.webhookStatus, 'verified');
+
+      const svc = new BillingService(() => adapter);
+      const org = makeOrg('org_hb_1', 'STARTER');
+      const ctx = {
+        organization: org,
+        agentCount: 1,
+        memberCount: 1,
+        billing: svc.createOrgBillingState(org, undefined, 'none'),
+      };
+
+      // Pending order must NOT activate paid subscription
+      const pendingRes = await svc.verifyAndSyncPayPalOrder({
+        org: ctx,
+        orderOrCaptureId: 'ORD_PENDING_1',
+        actorUid: 'uid_a',
+        actorEmail: 'a@example.com',
+        audit: async () => {},
+      });
+      assert.equal(pendingRes.activated, false);
+      assert.equal(ctx.billing.subscription.status, 'none');
+
+      // Other tenant's custom_id rejects with 403
+      await assert.rejects(
+        () =>
+          svc.verifyAndSyncPayPalOrder({
+            org: ctx,
+            orderOrCaptureId: 'ORD_OTHER_TENANT',
+            actorUid: 'uid_a',
+            actorEmail: 'a@example.com',
+            audit: async () => {},
+          }),
+        (e: unknown) => e instanceof BillingConfigurationError && e.status === 403 && e.code === 'PAYMENT_OWNERSHIP_UNVERIFIED'
+      );
+
+      // Unmapped amount rejects cleanly
+      await assert.rejects(
+        () =>
+          svc.verifyAndSyncPayPalOrder({
+            org: ctx,
+            orderOrCaptureId: 'ORD_UNMAPPED_AMT',
+            actorUid: 'uid_a',
+            actorEmail: 'a@example.com',
+            audit: async () => {},
+          }),
+        (e: unknown) => e instanceof BillingConfigurationError && e.status === 400 && e.code === 'UNMAPPED_PAYPAL_PAYMENT'
+      );
+
+      // Completed $129 order activates PROFESSIONAL monthly
+      const okRes = await svc.verifyAndSyncPayPalOrder({
+        org: ctx,
+        orderOrCaptureId: 'ORD_COMPLETE_129',
+        actorUid: 'uid_a',
+        actorEmail: 'a@example.com',
+        audit: async () => {},
+      });
+      assert.equal(okRes.activated, true);
+      assert.equal(okRes.captureId, 'CAP_LIVE_129');
+      assert.equal(ctx.billing.subscription.status, 'active');
+      assert.equal(ctx.billing.subscription.planId, 'PROFESSIONAL');
+      assert.equal(evaluateSubscriptionEntitlements(ctx.billing.subscription, 'PROFESSIONAL').allowsNewAgents, true);
+
+      // Hosted Button cancel never sends a bogus /v1/billing/subscriptions/{orderId}/cancel request
+      const cancelledSub = await svc.cancelSubscription({
+        org: ctx,
+        immediate: true,
+        actorUid: 'uid_a',
+        actorEmail: 'a@example.com',
+        audit: async () => {},
+      });
+      assert.equal(cancelledSub.status, 'canceled');
+      assert.equal(subCancelCalled, false);
+
+      // Re-activate via verifyAndSyncPayPalOrder, then test PAYMENT.CAPTURE.REVERSED & unknown event
+      await svc.verifyAndSyncPayPalOrder({
+        org: ctx,
+        orderOrCaptureId: 'ORD_COMPLETE_129',
+        actorUid: 'uid_a',
+        actorEmail: 'a@example.com',
+        audit: async () => {},
+      });
+      assert.equal(ctx.billing.subscription.status, 'active');
+
+      const ts = 1_769_000_000_000;
+      const sendWh = (evt: Record<string, any>) =>
+        svc.processWebhookRequest({
+          rawBody: JSON.stringify({ create_time: new Date(ts).toISOString(), ...evt }),
+          headers: {
+            'paypal-transmission-id': `tx_${evt.id}`,
+            'paypal-transmission-time': new Date(ts).toISOString(),
+            'paypal-transmission-sig': 'SIG',
+            'paypal-cert-url': 'https://api.paypal.com/v1/notifications/certs/CERT-LIVE-1',
+            'paypal-auth-algo': 'SHA256withRSA',
+          },
+          resolveOrg: (id) => (id === org.id ? ctx : undefined),
+          resolveOrgByProviderRefs: ({ providerSubscriptionId }) => {
+            if (
+              ctx.billing.subscription.providerSubscriptionId === providerSubscriptionId ||
+              ctx.billing.invoices.some(
+                (i) => i.providerInvoiceId === providerSubscriptionId || i.subscriptionId === providerSubscriptionId
+              )
+            ) {
+              return { org: ctx };
+            }
+            return undefined;
+          },
+          appendOrgAudit: async () => {},
+          nowMs: ts,
+        });
+
+      // Unknown event type -> 400 UNSUPPORTED_WEBHOOK_EVENT
+      await assert.rejects(
+        () =>
+          sendWh({
+            id: 'EVT_UNKNOWN_HB_1',
+            event_type: 'MERCHANT.PARTNER-CONSENT.REVOKED',
+            resource: { id: 'X-1' },
+          }),
+        (e: unknown) => e instanceof BillingConfigurationError && e.status === 400 && e.code === 'UNSUPPORTED_WEBHOOK_EVENT'
+      );
+
+      // PAYMENT.CAPTURE.REVERSED linked by supplementary_data.related_ids.capture_id revokes entitlements
+      const revRes = await sendWh({
+        id: 'EVT_REV_HB_1',
+        event_type: 'PAYMENT.CAPTURE.REVERSED',
+        resource: {
+          id: 'REV_LIVE_1',
+          amount: { value: '129.00', currency_code: 'USD' },
+          supplementary_data: { related_ids: { capture_id: 'CAP_LIVE_129', order_id: 'ORD_COMPLETE_129' } },
+        },
+      });
+      assert.equal(revRes.subscription.status, 'canceled');
+      assert.equal(revRes.subscription.lastPaymentStatus, 'refunded');
+      const entAfterRev = evaluateSubscriptionEntitlements(revRes.subscription, 'PROFESSIONAL', ts);
+      assert.equal(entAfterRev.allowsNewAgents, false);
+      assert.equal(entAfterRev.allowsActiveEnforcement, false);
+      assert.equal(entAfterRev.agentLimit, 0);
+
+      // Direct safeguard: even if subscription status were 'active' while lastPaymentStatus === 'refunded', entitlements remain locked
+      const forgedActiveRefunded = { ...ctx.billing.subscription, status: 'active' as const, lastPaymentStatus: 'refunded' as const };
+      const entSafeguard = evaluateSubscriptionEntitlements(forgedActiveRefunded, 'COMPANY', ts);
+      assert.equal(entSafeguard.allowsNewAgents, false);
+      assert.equal(entSafeguard.allowsActiveEnforcement, false);
+      assert.equal(entSafeguard.agentLimit, 0);
     }
   );
 });

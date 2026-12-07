@@ -295,6 +295,15 @@ function generateAgentKey(): { plaintextKeyOnce: string; apiKeyPrefix: string; a
   return { plaintextKeyOnce, apiKeyPrefix, apiKeyHash };
 }
 
+function scrubSecretValues(input: string): string {
+  let sanitized = redactSensitiveData(input);
+  const ppSecret = process.env.PAYPAL_CLIENT_SECRET?.trim();
+  if (ppSecret && ppSecret.length >= 6) {
+    sanitized = sanitized.split(ppSecret).join('[REDACTED_PAYPAL_SECRET]');
+  }
+  return sanitized;
+}
+
 function logStructured(
   level: 'info' | 'warn' | 'error',
   event: string,
@@ -302,7 +311,7 @@ function logStructured(
 ): void {
   const safeFields: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(fields)) {
-    safeFields[k] = typeof v === 'string' ? redactSensitiveData(v) : v;
+    safeFields[k] = typeof v === 'string' ? scrubSecretValues(v) : v;
   }
   const line = JSON.stringify({
     ts: new Date().toISOString(),
@@ -1570,6 +1579,18 @@ export async function createSentinelApp(options?: {
     });
     next();
   });
+
+  // Preserve exact UTF-8 webhook payload regardless of Content-Type charset or Netlify proxy normalization
+  app.use(
+    '/api/v1/billing/webhooks/paypal',
+    express.text({ type: '*/*', limit: '128kb' }),
+    (req, _res, next) => {
+      if (typeof req.body === 'string') {
+        (req as express.Request & { rawBody?: string }).rawBody = req.body;
+      }
+      next();
+    }
+  );
 
   app.use(
     express.json({
@@ -5621,11 +5642,16 @@ export async function createSentinelApp(options?: {
 
   function sendBillingError(res: express.Response, err: unknown) {
     if (err instanceof BillingConfigurationError) {
-      return res.status(err.status).json({ code: err.code, error: err.message });
+      return res.status(err.status).json({
+        code: err.code,
+        error: scrubSecretValues(err.message),
+      });
     }
     return res.status(500).json({
       code: 'BILLING_INTERNAL_ERROR',
-      error: err instanceof Error ? err.message : 'Unexpected billing service error.',
+      error: scrubSecretValues(
+        err instanceof Error ? err.message : 'Unexpected billing service error.'
+      ),
     });
   }
 
@@ -6028,6 +6054,97 @@ export async function createSentinelApp(options?: {
     }
   });
 
+  // Server-side PayPal Order / Capture verification for FIXED_PRICE Hosted Buttons (admin only)
+  app.post('/api/v1/billing/paypal/verify-order', async (req, res) => {
+    const authResult = await authorizeDashboardRequest(req);
+    if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+
+    const orgId = typeof req.body?.orgId === 'string' && req.body.orgId.trim() ? req.body.orgId.trim() : DEMO_ORG_ID;
+    await hydrateSharedBillingAndConfig();
+    await ensureOrgHydratedFromStore(orgId);
+    const orgCheck = resolveDashboardOrg(authResult, orgId, 'admin');
+    if (!orgCheck.ok) return res.status(orgCheck.status).json({ error: orgCheck.error });
+
+    const orderOrCaptureId =
+      typeof req.body?.orderId === 'string' && req.body.orderId.trim()
+        ? req.body.orderId.trim()
+        : typeof req.body?.captureId === 'string' && req.body.captureId.trim()
+          ? req.body.captureId.trim()
+          : '';
+    if (!orderOrCaptureId) {
+      return res.status(400).json({
+        code: 'INVALID_PAYMENT_ID',
+        error: 'PayPal Order ID or Capture/Transaction ID is required.',
+      });
+    }
+    const { orgState } = orgCheck;
+
+    try {
+      const result = await billingService.verifyAndSyncPayPalOrder({
+        org: {
+          organization: orgState.organization,
+          agentCount: orgState.agents.length,
+          memberCount: orgState.members.length,
+          billing: orgState.billing,
+        },
+        orderOrCaptureId,
+        actorUid: authResult.uid,
+        actorEmail: authResult.email,
+        audit: makeBillingAuditAppender(orgState),
+        ensurePaymentUnclaimed: async (refs) => {
+          for (const candidate of gatewayOrgs.values()) {
+            if (candidate.organization.id === orgId) continue;
+            const subHit =
+              candidate.billing.subscription.providerSubscriptionId &&
+              refs.includes(candidate.billing.subscription.providerSubscriptionId);
+            const invHit = candidate.billing.invoices.some(
+              (inv) =>
+                refs.includes(inv.providerInvoiceId) ||
+                (inv.subscriptionId && refs.includes(inv.subscriptionId))
+            );
+            if (subHit || invHit) {
+              throw new BillingConfigurationError(
+                'PAYMENT_ALREADY_CLAIMED',
+                'This PayPal order or transaction ID is already bound to another SENTINEL organization.',
+                409
+              );
+            }
+          }
+          if (isNetlifyBlobsAvailable()) {
+            for (const ref of refs) {
+              const storeMatch = await lookupOrgIdByProviderRefsFromStore({
+                providerSubscriptionId: ref,
+              });
+              if (storeMatch?.ambiguous || (storeMatch?.orgId && storeMatch.orgId !== orgId)) {
+                throw new BillingConfigurationError(
+                  'PAYMENT_ALREADY_CLAIMED',
+                  'This PayPal order or transaction ID is already bound to another SENTINEL organization.',
+                  409
+                );
+              }
+            }
+          }
+        },
+      });
+      await persistOrgBillingDurable(orgId);
+      return res.json({
+        ...result,
+        status: billingService.getBillingStatusSnapshot(
+          {
+            organization: orgState.organization,
+            agentCount: orgState.agents.length,
+            memberCount: orgState.members.length,
+            billing: orgState.billing,
+          },
+          authResult.uid,
+          authResult.email
+        ),
+      });
+    } catch (err) {
+      return sendBillingError(res, err);
+    }
+  });
+
   // Upgrade or downgrade an active/trialing PayPal subscription (admin only)
   app.post('/api/v1/billing/change-plan', async (req, res) => {
     const authResult = await authorizeDashboardRequest(req);
@@ -6141,7 +6258,16 @@ export async function createSentinelApp(options?: {
   // PayPal Webhook Ingestion Endpoint (verified via official PayPal verify-webhook-signature API, idempotent, monotonic timestamp ordered)
   app.post('/api/v1/billing/webhooks/paypal', async (req, res) => {
     if (!enforceBillingRateLimit(req, res, billingWebhookRateLimiter, 'billing_webhook')) return;
-    const rawBody = (req as express.Request & { rawBody?: string }).rawBody ?? '';
+    const reqWithRaw = req as express.Request & { rawBody?: string };
+    const rawBody =
+      typeof reqWithRaw.rawBody === 'string'
+        ? reqWithRaw.rawBody
+        : typeof req.body === 'string'
+          ? req.body
+          : Buffer.isBuffer(req.body)
+            ? req.body.toString('utf8')
+            : '';
+
     await hydrateSharedBillingAndConfig();
 
     let hintedOrgId = '';
@@ -6150,19 +6276,38 @@ export async function createSentinelApp(options?: {
     try {
       const parsedBody = JSON.parse(rawBody || '{}') as Record<string, any>;
       const resource = (parsedBody?.resource ?? {}) as Record<string, any>;
-      hintedOrgId = parsePayPalCustomId(resource.custom_id ?? resource.custom).orgId;
+      const firstPurchaseUnit = Array.isArray(resource.purchase_units)
+        ? (resource.purchase_units[0] as Record<string, any> | undefined)
+        : undefined;
+      hintedOrgId = parsePayPalCustomId(
+        resource.custom_id ?? resource.custom ?? firstPurchaseUnit?.custom_id
+      ).orgId;
+      const evtType = String(parsedBody?.event_type || '');
+      const refundUpHref = Array.isArray(resource.links)
+        ? (resource.links as Array<{ rel?: string; href?: string }>)
+            .find((l) => l.rel === 'up' && typeof l.href === 'string')
+            ?.href?.split('/')
+            .pop()
+            ?.trim()
+        : undefined;
       hintedSubId =
-        typeof resource.billing_agreement_id === 'string'
+        typeof resource.billing_agreement_id === 'string' && resource.billing_agreement_id.trim()
           ? resource.billing_agreement_id.trim()
-          : typeof resource.id === 'string' && String(parsedBody?.event_type || '').startsWith('BILLING.SUBSCRIPTION.')
+          : typeof resource.id === 'string' && evtType.startsWith('BILLING.SUBSCRIPTION.')
             ? resource.id.trim()
-            : undefined;
+            : typeof resource.supplementary_data?.related_ids?.order_id === 'string'
+              ? resource.supplementary_data.related_ids.order_id.trim()
+              : typeof resource.supplementary_data?.related_ids?.capture_id === 'string'
+                ? resource.supplementary_data.related_ids.capture_id.trim()
+                : refundUpHref || undefined;
       hintedCustId =
-        typeof resource.subscriber?.payer_id === 'string'
+        typeof resource.subscriber?.payer_id === 'string' && resource.subscriber.payer_id.trim()
           ? resource.subscriber.payer_id.trim()
-          : undefined;
+          : typeof resource.payer?.payer_id === 'string' && resource.payer.payer_id.trim()
+            ? resource.payer.payer_id.trim()
+            : undefined;
     } catch {
-      // Malformed JSON is explicitly handled inside adapter.verifyWebhook()
+      // Malformed JSON is explicitly handled after signature header checks / inside verifyWebhook()
     }
 
     if (hintedOrgId) {
@@ -6203,6 +6348,11 @@ export async function createSentinelApp(options?: {
               (candidate) =>
                 candidate.billing.subscription.provider === provider &&
                 (candidate.billing.subscription.providerSubscriptionId === providerSubscriptionId ||
+                  candidate.billing.invoices.some(
+                    (inv) =>
+                      inv.subscriptionId === providerSubscriptionId ||
+                      inv.providerInvoiceId === providerSubscriptionId
+                  ) ||
                   Array.from(candidate.billing.checkoutSessions.values()).some(
                     (s) => s.paypalSubscriptionId === providerSubscriptionId
                   ))
@@ -6229,7 +6379,27 @@ export async function createSentinelApp(options?: {
         },
       });
       const targetOrgId = result.verified.orgId || result.subscription.orgId;
-      await persistOrgBillingDurable(targetOrgId);
+      if (!result.duplicate) {
+        await persistOrgBillingDurable(targetOrgId);
+      }
+      logStructured(
+        'info',
+        result.duplicate
+          ? 'paypal_webhook_duplicate_ignored'
+          : result.staleIgnored
+            ? 'paypal_webhook_stale_ignored'
+            : 'paypal_webhook_processed',
+        {
+          eventId: result.verified.providerEventId,
+          eventType: result.verified.rawEventType,
+          canonicalType: result.verified.canonicalType,
+          orgId: targetOrgId,
+          subscriptionId: result.verified.providerSubscriptionId ?? null,
+          status: result.subscription.status,
+          planId: result.subscription.planId,
+          cadence: result.subscription.cadence,
+        }
+      );
       return res.status(200).json({
         received: true,
         duplicate: result.duplicate,
@@ -6239,6 +6409,11 @@ export async function createSentinelApp(options?: {
         cadence: result.subscription.cadence,
       });
     } catch (err) {
+      logStructured('warn', 'paypal_webhook_rejected', {
+        code: err instanceof BillingConfigurationError ? err.code : 'BILLING_INTERNAL_ERROR',
+        status: err instanceof BillingConfigurationError ? err.status : 500,
+        error: err instanceof Error ? err.message : 'Unexpected webhook error',
+      });
       return sendBillingError(res, err);
     }
   });
@@ -6715,7 +6890,8 @@ export async function createSentinelApp(options?: {
 
   if (options?.serveFrontend !== false) {
     if (process.env.NODE_ENV !== 'production') {
-      const { createServer: createViteServer } = await import('vite');
+      const vitePkgName = 'vite';
+      const { createServer: createViteServer } = await import(/* @vite-ignore */ vitePkgName);
       const vite = await createViteServer({
         server: { middlewareMode: true },
         appType: 'spa',

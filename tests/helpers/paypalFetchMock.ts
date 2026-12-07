@@ -228,6 +228,61 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promis
     return new Response(null, { status: 204 });
   }
 
+  if (parsed.pathname.match(/^\/v2\/checkout\/orders\/[^/]+$/) && method === 'GET') {
+    const orderId = decodeURIComponent(parsed.pathname.split('/').pop()!);
+    if (orderId === 'ORD_HOSTED_STARTER_1') {
+      return jsonRes(200, {
+        id: orderId,
+        status: 'COMPLETED',
+        payer: { payer_id: 'PAYER_HB_01', email_address: 'buyer@sentinel.demo' },
+        purchase_units: [
+          {
+            custom_id: 'org_demo_sentinel',
+            payments: {
+              captures: [
+                {
+                  id: 'CAP_HOSTED_STARTER_1',
+                  status: 'COMPLETED',
+                  custom_id: 'org_demo_sentinel',
+                  create_time: new Date().toISOString(),
+                  amount: { value: '39.00', currency_code: 'USD' },
+                },
+              ],
+            },
+          },
+        ],
+      });
+    }
+    if (orderId === 'ORD_HOSTED_PENDING_1') {
+      return jsonRes(200, {
+        id: orderId,
+        status: 'APPROVED',
+        purchase_units: [
+          {
+            custom_id: 'org_demo_sentinel',
+            amount: { value: '129.00', currency_code: 'USD' },
+          },
+        ],
+      });
+    }
+    return jsonRes(404, { message: `Order ${orderId} not found` });
+  }
+
+  if (parsed.pathname.match(/^\/v2\/payments\/captures\/[^/]+$/) && method === 'GET') {
+    const capId = decodeURIComponent(parsed.pathname.split('/').pop()!);
+    if (capId === 'CAP_HOSTED_PRO_ANNUAL_1') {
+      return jsonRes(200, {
+        id: capId,
+        status: 'COMPLETED',
+        custom_id: 'org_demo_sentinel',
+        create_time: new Date().toISOString(),
+        amount: { value: '1290.00', currency_code: 'USD' },
+        supplementary_data: { related_ids: { order_id: 'ORD_HOSTED_PRO_ANNUAL_1' } },
+      });
+    }
+    return jsonRes(404, { message: `Capture ${capId} not found` });
+  }
+
   if (parsed.pathname === '/v1/notifications/verify-webhook-signature' && method === 'POST') {
     const sig = String(body.transmission_sig || '');
     const status = sig === 'VALID_PAYPAL_SIG' ? 'SUCCESS' : 'FAILURE';

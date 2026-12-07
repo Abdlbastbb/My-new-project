@@ -280,6 +280,10 @@ export function computePlanPricing(
 }
 
 export const REQUIRED_PAYPAL_WEBHOOK_EVENTS: string[] = [
+  'CHECKOUT.ORDER.COMPLETED',
+  'PAYMENT.CAPTURE.COMPLETED',
+  'PAYMENT.CAPTURE.DENIED',
+  'PAYMENT.CAPTURE.REFUNDED',
   'BILLING.SUBSCRIPTION.CREATED',
   'BILLING.SUBSCRIPTION.ACTIVATED',
   'BILLING.SUBSCRIPTION.UPDATED',
@@ -292,6 +296,27 @@ export const REQUIRED_PAYPAL_WEBHOOK_EVENTS: string[] = [
   'PAYMENT.SALE.DENIED',
   'PAYMENT.SALE.REFUNDED',
 ];
+
+export type PayPalCheckoutArchitecture = 'hosted_buttons' | 'subscriptions_api';
+
+export interface PayPalHostedButtonCapabilityEntry {
+  planId: SaasPlanId;
+  cadence: BillingCadence;
+  hostedButtonId: string;
+  planLabel: string;
+  amountUsd: number;
+  priceLabel: string;
+  configured: boolean;
+}
+
+export interface PayPalHostedButtonsCapability {
+  enabled: boolean;
+  clientIdConfigured: boolean;
+  serverVerificationReady: boolean;
+  environment: 'sandbox' | 'production';
+  blockedReason: string | null;
+  buttons: PayPalHostedButtonCapabilityEntry[];
+}
 
 export type BillingPersistenceMode = 'netlify_blobs' | 'local_disk' | 'ephemeral_tmp';
 
@@ -321,6 +346,7 @@ export interface PayPalWebhookStatusInfo {
 }
 
 export interface PayPalCatalogVerificationReport {
+  checkoutArchitecture?: PayPalCheckoutArchitecture;
   oauthVerified: boolean;
   subscriptionsApiSupported: boolean;
   accountStatusMessage: string;
@@ -333,6 +359,7 @@ export interface PayPalCatalogVerificationReport {
   requiredWebhookEvents: string[];
   persistenceMode: BillingPersistenceMode;
   planMappings: PayPalPlanMappingEntry[];
+  hostedButtonMappings?: PayPalHostedButtonCapabilityEntry[];
 }
 
 export interface PayPalAvailabilityInfo {
@@ -344,6 +371,7 @@ export interface PayPalAvailabilityInfo {
 }
 
 export interface AdminCommercialConfig {
+  checkoutArchitecture?: PayPalCheckoutArchitecture;
   pricesConfirmed: boolean;
   allRequiredPlanIdsConfigured: boolean;
   companyTrialApprovedByAdmin: boolean;
@@ -360,6 +388,7 @@ export interface AdminCommercialConfig {
 export interface ProviderCapabilitySnapshot {
   activeProvider: PaymentProviderId;
   providerDisplayName: string;
+  checkoutArchitecture?: PayPalCheckoutArchitecture;
   configured: boolean;
   clientIdConfigured: boolean;
   paypalClientId: string | null;
@@ -373,6 +402,7 @@ export interface ProviderCapabilitySnapshot {
   webhookRegistration?: PayPalWebhookStatusInfo;
   supportedPaymentMethods: PaymentMethodType[];
   paypal: PayPalAvailabilityInfo;
+  hostedButtons?: PayPalHostedButtonsCapability;
   supportsPayPalSdkCheckout: boolean;
   supportsHostedRedirectFallback: boolean;
   supportsCustomerPortal: boolean;
@@ -568,14 +598,16 @@ export function evaluateSubscriptionEntitlements(
   allowsActiveEnforcement: boolean;
   restrictionReason?: string;
 } {
-  if (!subscription) {
-    const fallbackSpec = getBillingPlanSpec(orgPlanId);
+  if (!subscription || subscription.status === 'none') {
+    const baselineSpec = getBillingPlanSpec(
+      orgPlanId === 'COMPANY' || orgPlanId === 'PROFESSIONAL' ? 'STARTER' : orgPlanId
+    );
     return {
-      effectivePlanId: fallbackSpec.id,
-      agentLimit: fallbackSpec.agentLimit,
-      eventsPerMonthLimit: fallbackSpec.eventsPerMonthLimit,
-      auditRetentionDays: fallbackSpec.auditRetentionDays,
-      seatLimit: fallbackSpec.seatLimit,
+      effectivePlanId: baselineSpec.id,
+      agentLimit: baselineSpec.agentLimit,
+      eventsPerMonthLimit: baselineSpec.eventsPerMonthLimit,
+      auditRetentionDays: baselineSpec.auditRetentionDays,
+      seatLimit: baselineSpec.seatLimit,
       allowsNewAgents: true,
       allowsActiveEnforcement: true,
     };
@@ -603,7 +635,7 @@ export function evaluateSubscriptionEntitlements(
       allowsActiveEnforcement: false,
       restrictionReason:
         effectiveStatus === 'expired'
-          ? 'Your subscription or trial has expired. Complete PayPal subscription checkout on an active plan to register or manage agents.'
+          ? 'Your subscription or trial has expired. Complete PayPal checkout on an active plan to register or manage agents.'
           : effectiveStatus === 'suspended'
             ? 'Your PayPal subscription is suspended. Reactivate or subscribe to an active plan in Billing & Subscription to continue.'
             : 'Your subscription is canceled. Reactivate a plan in Billing & Subscription to continue.',
@@ -622,6 +654,20 @@ export function evaluateSubscriptionEntitlements(
       allowsActiveEnforcement: true,
       restrictionReason:
         'Subscription payment is past due. Resolve the failed PayPal billing charge before provisioning new agents.',
+    };
+  }
+
+  if (subscription.lastPaymentStatus === 'refunded') {
+    return {
+      effectivePlanId: normalizeSaasPlanId(subscription.planId),
+      agentLimit: 0,
+      eventsPerMonthLimit: 0,
+      auditRetentionDays: 30,
+      seatLimit: 5,
+      allowsNewAgents: false,
+      allowsActiveEnforcement: false,
+      restrictionReason:
+        'Latest PayPal payment was refunded or reversed. Complete a new verified PayPal payment to restore active access.',
     };
   }
 
@@ -752,6 +798,12 @@ export function isSafePayPalApproveUrl(
 
 export type ClientCheckoutStrategy =
   | {
+      mode: 'paypal_hosted_buttons';
+      clientId: string;
+      environment: 'sandbox' | 'production';
+      currency: string;
+    }
+  | {
       mode: 'paypal_sdk_buttons';
       clientId: string;
       environment: 'sandbox' | 'production';
@@ -764,24 +816,53 @@ export function resolveClientCheckoutStrategy(input: {
   capabilities?: Pick<
     ProviderCapabilitySnapshot,
     | 'activeProvider'
+    | 'checkoutArchitecture'
     | 'supportsPayPalSdkCheckout'
     | 'paypalClientId'
     | 'environment'
+    | 'hostedButtons'
     | 'commercial'
   > | null;
   session?: Pick<
     BillingCheckoutSessionRecord,
     'provider' | 'checkoutUrl' | 'paypalSubscriptionId' | 'currency'
   > | null;
+  publicClientIdOverride?: string | null;
   currentOrigin?: string;
 }): ClientCheckoutStrategy {
-  const { capabilities, session, currentOrigin } = input;
+  const { capabilities, session, currentOrigin, publicClientIdOverride } = input;
   if (!capabilities) {
     return {
       mode: 'error',
       reason: 'PayPal billing capabilities have not finished loading.',
     };
   }
+
+  const resolvedClientId =
+    (isValidPayPalClientId(publicClientIdOverride) ? publicClientIdOverride!.trim() : '') ||
+    (capabilities.paypalClientId?.trim() ?? '');
+
+  if (capabilities.checkoutArchitecture === 'hosted_buttons') {
+    if (
+      capabilities.hostedButtons?.enabled &&
+      isValidPayPalClientId(resolvedClientId)
+    ) {
+      return {
+        mode: 'paypal_hosted_buttons',
+        clientId: resolvedClientId,
+        environment: capabilities.environment,
+        currency: normalizeCurrencyCode(session?.currency, 'USD'),
+      };
+    }
+    return {
+      mode: 'error',
+      reason:
+        capabilities.hostedButtons?.blockedReason ||
+        capabilities.commercial.purchasingBlockedReason ||
+        'PayPal Hosted Buttons checkout requires a valid PayPal Client ID matching the active environment.',
+    };
+  }
+
   if (!capabilities.commercial.purchasingEnabled) {
     return {
       mode: 'error',
@@ -790,11 +871,10 @@ export function resolveClientCheckoutStrategy(input: {
         'PayPal subscription checkout is not enabled in this environment.',
     };
   }
-  const clientId = capabilities.paypalClientId?.trim() ?? '';
-  if (capabilities.supportsPayPalSdkCheckout && isValidPayPalClientId(clientId)) {
+  if (capabilities.supportsPayPalSdkCheckout && isValidPayPalClientId(resolvedClientId)) {
     return {
       mode: 'paypal_sdk_buttons',
-      clientId,
+      clientId: resolvedClientId,
       environment: capabilities.environment,
       currency: normalizeCurrencyCode(session?.currency, 'USD'),
     };

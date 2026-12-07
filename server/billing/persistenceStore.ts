@@ -281,6 +281,10 @@ export async function saveOrgBundleToStore(
   for (const s of bundle.billing.checkoutSessions ?? []) {
     if (s.paypalSubscriptionId) subIds.add(s.paypalSubscriptionId);
   }
+  for (const inv of bundle.billing.invoices ?? []) {
+    if (inv.subscriptionId) subIds.add(inv.subscriptionId);
+    if (inv.providerInvoiceId) subIds.add(inv.providerInvoiceId);
+  }
   const custId = bundle.billing.subscription.providerCustomerId;
 
   if (subIds.size > 0 || custId) {

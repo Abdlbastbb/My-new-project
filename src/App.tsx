@@ -57,6 +57,7 @@ function SentinelShell() {
     user,
     userRole,
     workspace,
+    billingStatus,
     loadingData,
     errorMessage,
     clearError,
@@ -230,7 +231,14 @@ function SentinelShell() {
           <div className="px-5 py-3 border-b border-[var(--snt-border)] shrink-0">
             <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
               <span className="text-[var(--snt-text-muted)] uppercase tracking-wider">Workspace</span>
-              <span className="text-[var(--snt-text-secondary)]">{workspace.organization.plan}</span>
+              <span className="text-[var(--snt-text-secondary)]">
+                {billingStatus?.subscription.status === 'active' ||
+                billingStatus?.subscription.status === 'trialing'
+                  ? billingStatus.subscription.planId
+                  : mode === 'demo'
+                    ? 'SANDBOX'
+                    : 'UNSUBSCRIBED'}
+              </span>
             </div>
             <p className="text-xs font-medium text-[var(--snt-text-primary)] truncate mt-0.5">
               {workspace.organization.name}

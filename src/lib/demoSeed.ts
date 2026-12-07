@@ -50,7 +50,7 @@ export function createDemoWorkspaceState(now = Date.now()): SentinelWorkspaceSta
     name: 'Northstar Financial AI (Demo)',
     slug: 'northstar-demo',
     ownerId: 'demo_admin_uid',
-    plan: 'COMPANY',
+    plan: 'STARTER',
     monthlyBudgetUsd: 1200,
     rateLimitPerMinute: 60,
     approvalTtlMinutes: 60,

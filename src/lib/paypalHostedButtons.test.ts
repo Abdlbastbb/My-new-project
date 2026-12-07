@@ -5,7 +5,9 @@ import {
   PAYPAL_HOSTED_BUTTON_SPECS,
   getPayPalHostedButtonId,
   getPayPalHostedButtonSpec,
+  isKnownPayPalHostedButtonId,
   resolveHostedButtonForPlanCard,
+  resolveHostedButtonSpecByAmountCents,
   resolvePayPalPublicClientConfig,
 } from './paypalHostedButtons';
 import { computePlanPricing } from './billingDomain';
@@ -41,6 +43,11 @@ test('PayPal Hosted Button mapping preserves exact 4 Hosted Button IDs, prices, 
   assert.equal(company.amountUsd, 3600);
   assert.equal(company.priceLabel, '$3,600/year');
   assert.equal(computePlanPricing('COMPANY', 'annual').billedAmountCents, 360000);
+
+  assert.equal(isKnownPayPalHostedButtonId('G87NB5GYJ3CAL'), true);
+  assert.equal(isKnownPayPalHostedButtonId('P-PLAN123456'), false);
+  assert.equal(resolveHostedButtonSpecByAmountCents(3900)?.hostedButtonId, 'G87NB5GYJ3CAL');
+  assert.equal(resolveHostedButtonSpecByAmountCents(360000)?.hostedButtonId, 'K256JTJ4V9H8Y');
 });
 
 test('Unsupported plan+cadence pairs return null and card resolution locks allowed intervals', () => {
@@ -53,7 +60,7 @@ test('Unsupported plan+cadence pairs return null and card resolution locks allow
   assert.equal(resolveHostedButtonForPlanCard('PROFESSIONAL', 'annual').hostedButtonId, '9QXYNW5PKHJ5J');
 });
 
-test('Public PayPal client ID resolution rejects placeholders and resolves valid client config', () => {
+test('Public PayPal client ID resolution rejects placeholders, aligns matching IDs, and flags mismatches', () => {
   const validVite = 'BAAqGK0wAmgsTwTXgnX_piBISptBcHzFCn7A2jmZRgnIN-1NCiKE0zIPyW3phNzk0IWoDD5Tu0DdN6wNP8';
   const validCatalog = 'ASandboxClientId0123456789ABCDEF';
 
@@ -63,17 +70,25 @@ test('Public PayPal client ID resolution rejects placeholders and resolves valid
       catalogClientId: validCatalog,
       environment: 'sandbox',
     }),
-    { clientId: validCatalog, environment: 'sandbox' }
+    { clientId: validCatalog, environment: 'sandbox', mismatchError: null }
   );
 
   assert.deepEqual(
     resolvePayPalPublicClientConfig({
       viteClientId: validVite,
-      catalogClientId: validCatalog,
+      catalogClientId: validVite,
       environment: 'production',
     }),
-    { clientId: validVite, environment: 'production' }
+    { clientId: validVite, environment: 'production', mismatchError: null }
   );
+
+  const mismatched = resolvePayPalPublicClientConfig({
+    viteClientId: validVite,
+    catalogClientId: validCatalog,
+    environment: 'production',
+  });
+  assert.equal(mismatched.clientId, null);
+  assert.match(mismatched.mismatchError ?? '', /does not match/i);
 
   assert.deepEqual(
     resolvePayPalPublicClientConfig({
@@ -81,7 +96,7 @@ test('Public PayPal client ID resolution rejects placeholders and resolves valid
       catalogClientId: null,
       environment: undefined,
     }),
-    { clientId: null, environment: 'production' }
+    { clientId: null, environment: 'production', mismatchError: null }
   );
 });
 

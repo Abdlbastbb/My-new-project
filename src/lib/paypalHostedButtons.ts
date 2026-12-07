@@ -65,6 +65,32 @@ export const PAYPAL_HOSTED_BUTTON_SPECS: Record<PayPalHostedButtonKey, PayPalHos
   },
 };
 
+export const ALL_PAYPAL_HOSTED_BUTTON_LIST: ReadonlyArray<PayPalHostedButtonSpec> = [
+  PAYPAL_HOSTED_BUTTON_SPECS['STARTER:monthly'],
+  PAYPAL_HOSTED_BUTTON_SPECS['PROFESSIONAL:monthly'],
+  PAYPAL_HOSTED_BUTTON_SPECS['PROFESSIONAL:annual'],
+  PAYPAL_HOSTED_BUTTON_SPECS['COMPANY:annual'],
+];
+
+export const KNOWN_PAYPAL_HOSTED_BUTTON_IDS: ReadonlySet<string> = new Set(
+  ALL_PAYPAL_HOSTED_BUTTON_LIST.map((b) => b.hostedButtonId.toUpperCase())
+);
+
+export function isKnownPayPalHostedButtonId(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false;
+  return KNOWN_PAYPAL_HOSTED_BUTTON_IDS.has(raw.trim().toUpperCase());
+}
+
+export function resolveHostedButtonSpecByAmountCents(
+  amountCents: number | undefined
+): PayPalHostedButtonSpec | null {
+  if (typeof amountCents !== 'number' || !Number.isFinite(amountCents)) return null;
+  const match = ALL_PAYPAL_HOSTED_BUTTON_LIST.find(
+    (item) => Math.round(item.amountUsd * 100) === Math.round(amountCents)
+  );
+  return match ?? null;
+}
+
 export const HOSTED_BUTTON_SERVER_VERIFICATION_NOTICE =
   'Payment through PayPal Hosted Buttons does not automatically activate workspace subscriptions or entitlements until verified by the server.';
 
@@ -104,19 +130,29 @@ export function resolvePayPalPublicClientConfig(input: {
 }): {
   clientId: string | null;
   environment: 'sandbox' | 'production';
+  mismatchError?: string | null;
 } {
   const viteCandidate = typeof input.viteClientId === 'string' ? input.viteClientId.trim() : '';
   const catalogCandidate =
     typeof input.catalogClientId === 'string' ? input.catalogClientId.trim() : '';
 
-  const clientId = isValidPayPalClientId(viteCandidate)
-    ? viteCandidate
-    : isValidPayPalClientId(catalogCandidate)
-      ? catalogCandidate
-      : null;
+  const viteValid = isValidPayPalClientId(viteCandidate);
+  const catalogValid = isValidPayPalClientId(catalogCandidate);
+
+  if (viteValid && catalogValid && viteCandidate !== catalogCandidate) {
+    return {
+      clientId: null,
+      environment: input.environment === 'sandbox' ? 'sandbox' : 'production',
+      mismatchError:
+        'Frontend VITE_PAYPAL_CLIENT_ID does not match server PAYPAL_CLIENT_ID. Align both Client IDs to the same PayPal app and environment.',
+    };
+  }
+
+  const clientId = viteValid ? viteCandidate : catalogValid ? catalogCandidate : null;
 
   return {
     clientId,
     environment: input.environment === 'sandbox' ? 'sandbox' : 'production',
+    mismatchError: null,
   };
 }

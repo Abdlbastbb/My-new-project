@@ -675,6 +675,133 @@ async function run() {
     fs.rmSync(nfTmpDir, { recursive: true, force: true });
   }
 
+  // 4. Live Hosted Buttons verification (/verify-order), unknown webhook rejection, Hosted cancel, & reversal E2E
+  console.log('[Billing E2E] 4. Testing PayPal Live Hosted Buttons (/verify-order, unknown event, reversal, Hosted cancel)...');
+  const hostedLiveSrv = await startIsolatedServer(
+    {
+      NODE_ENV: 'production',
+      APP_URL: 'https://sentinelsoftware.netlify.app',
+      PAYPAL_ENVIRONMENT: 'production',
+      PAYPAL_CHECKOUT_ENABLED: 'true',
+      PAYPAL_CLIENT_ID: 'BAAqGK0wAmgsTwTXgnX_piBISptBcHzFCn7A2jmZRgnIN-1NCiKE0zIPyW3phNzk0IWoDD5Tu0DdN6wNP8',
+      PAYPAL_CLIENT_SECRET: 'ELiveHostedE2ESecretMustNeverLeak_1234',
+      PAYPAL_WEBHOOK_ID: '3YV738650S732724E',
+      PAYPAL_PLAN_STARTER_MONTHLY: undefined,
+      PAYPAL_PLAN_PRO_MONTHLY: undefined,
+      PAYPAL_PLAN_PRO_ANNUAL: undefined,
+      PAYPAL_PLAN_COMPANY_ANNUAL: undefined,
+    },
+    true
+  );
+
+  try {
+    await syncSeedOrg(hostedLiveSrv.baseUrl);
+
+    // Pending order returns activated=false and leaves subscription unactivated
+    const pendingOrdRes = await fetch(`${hostedLiveSrv.baseUrl}/api/v1/billing/paypal/verify-order`, {
+      method: 'POST',
+      headers: ADMIN_HEADERS,
+      body: JSON.stringify({ orgId: DEMO_ORG_ID, orderId: 'ORD_HOSTED_PENDING_1' }),
+    });
+    assert.equal(pendingOrdRes.status, 200);
+    const pendingOrdJson = (await pendingOrdRes.json()) as { activated: boolean; remoteStatus: string };
+    assert.equal(pendingOrdJson.activated, false);
+    assert.equal(pendingOrdJson.remoteStatus, 'APPROVED');
+
+    // Completed Hosted Button order ($39 Starter) activates STARTER
+    const starterOrdRes = await fetch(`${hostedLiveSrv.baseUrl}/api/v1/billing/paypal/verify-order`, {
+      method: 'POST',
+      headers: ADMIN_HEADERS,
+      body: JSON.stringify({ orgId: DEMO_ORG_ID, orderId: 'ORD_HOSTED_STARTER_1' }),
+    });
+    assert.equal(starterOrdRes.status, 200);
+    const starterOrdJson = (await starterOrdRes.json()) as {
+      activated: boolean;
+      captureId: string;
+      status: { subscription: { status: string; planId: string; providerSubscriptionId: string } };
+    };
+    assert.equal(starterOrdJson.activated, true);
+    assert.equal(starterOrdJson.captureId, 'CAP_HOSTED_STARTER_1');
+    assert.equal(starterOrdJson.status.subscription.planId, 'STARTER');
+    assert.equal(starterOrdJson.status.subscription.providerSubscriptionId, 'ORD_HOSTED_STARTER_1');
+
+    // Hosted Button cancel does NOT return 404/502 when providerSubscriptionId is an Order ID
+    const hostedCancelRes = await fetch(`${hostedLiveSrv.baseUrl}/api/v1/billing/cancel`, {
+      method: 'POST',
+      headers: ADMIN_HEADERS,
+      body: JSON.stringify({ orgId: DEMO_ORG_ID, immediate: true }),
+    });
+    assert.equal(hostedCancelRes.status, 200);
+    assert.equal(((await hostedCancelRes.json()) as { subscription: { status: string } }).subscription.status, 'canceled');
+
+    // Verify Completed Pro Annual capture ($1,290) -> activates PROFESSIONAL annual (25 agents)
+    const proCapRes = await fetch(`${hostedLiveSrv.baseUrl}/api/v1/billing/paypal/verify-order`, {
+      method: 'POST',
+      headers: ADMIN_HEADERS,
+      body: JSON.stringify({ orgId: DEMO_ORG_ID, orderId: 'CAP_HOSTED_PRO_ANNUAL_1' }),
+    });
+    assert.equal(proCapRes.status, 200);
+    const proCapJson = (await proCapRes.json()) as {
+      activated: boolean;
+      status: { subscription: { status: string; planId: string; cadence: string }; entitlements: { agentLimit: number } };
+    };
+    assert.equal(proCapJson.activated, true);
+    assert.equal(proCapJson.status.subscription.planId, 'PROFESSIONAL');
+    assert.equal(proCapJson.status.subscription.cadence, 'annual');
+    assert.equal(proCapJson.status.entitlements.agentLimit, 25);
+
+    const liveTs = Date.now();
+    // Unknown event type rejects cleanly with 400
+    const unknownWhRes = await fetch(`${hostedLiveSrv.baseUrl}/api/v1/billing/webhooks/paypal`, {
+      method: 'POST',
+      headers: makePayPalWebhookHeaders(
+        'VALID_PAYPAL_SIG',
+        liveTs,
+        'https://api.paypal.com/v1/notifications/certs/CERT-LIVE-1'
+      ),
+      body: JSON.stringify({
+        id: 'WH_LIVE_UNKNOWN_1',
+        event_type: 'UNKNOWN.PAYPAL.EVENT',
+        create_time: new Date(liveTs).toISOString(),
+        resource: { id: 'X_UNKNOWN_1' },
+      }),
+    });
+    assert.equal(unknownWhRes.status, 400);
+    assert.equal(((await unknownWhRes.json()) as { code: string }).code, 'UNSUPPORTED_WEBHOOK_EVENT');
+
+    // PAYMENT.CAPTURE.REVERSED (referenced only by capture_id in supplementary_data) cancels and blocks key gen (402)
+    const reversalRes = await fetch(`${hostedLiveSrv.baseUrl}/api/v1/billing/webhooks/paypal`, {
+      method: 'POST',
+      headers: makePayPalWebhookHeaders(
+        'VALID_PAYPAL_SIG',
+        liveTs + 1000,
+        'https://api.paypal.com/v1/notifications/certs/CERT-LIVE-1'
+      ),
+      body: JSON.stringify({
+        id: 'WH_LIVE_REVERSAL_1',
+        event_type: 'PAYMENT.CAPTURE.REVERSED',
+        create_time: new Date(liveTs + 1000).toISOString(),
+        resource: {
+          id: 'REV_HOSTED_PRO_1',
+          amount: { value: '1290.00', currency_code: 'USD' },
+          supplementary_data: { related_ids: { capture_id: 'CAP_HOSTED_PRO_ANNUAL_1' } },
+        },
+      }),
+    });
+    assert.equal(reversalRes.status, 200);
+    assert.equal(((await reversalRes.json()) as { status: string }).status, 'canceled');
+
+    const keyAfterRevRes = await fetch(`${hostedLiveSrv.baseUrl}/api/v1/keys/generate`, {
+      method: 'POST',
+      headers: ADMIN_HEADERS,
+      body: JSON.stringify({ orgId: DEMO_ORG_ID }),
+    });
+    assert.equal(keyAfterRevRes.status, 402);
+    console.log('  [PASS] 4. Hosted Button order verify, Hosted cancel, unknown webhook event, & capture reversal verified');
+  } finally {
+    await hostedLiveSrv.stop();
+  }
+
   console.log('\nALL PAYPAL BUSINESS BILLING & SECURITY E2E SCENARIOS PASSED.');
 }
 
