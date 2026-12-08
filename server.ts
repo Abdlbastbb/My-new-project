@@ -140,7 +140,13 @@ import {
   type ServiceIdentityRecord,
 } from './server/identity/serviceIdentityService.ts';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// `import.meta.url` is undefined when this module is bundled to CommonJS (e.g. the
+// Netlify Functions esbuild bundle), so fall back to the function root / cwd there.
+const MODULE_URL: string | undefined = (import.meta as { url?: string } | undefined)?.url;
+const __dirname =
+  typeof MODULE_URL === 'string' && MODULE_URL
+    ? path.dirname(fileURLToPath(MODULE_URL))
+    : process.env.LAMBDA_TASK_ROOT || process.cwd();
 function resolvePackageVersion(): string {
   try {
     const raw = fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8');
@@ -6936,7 +6942,9 @@ export async function startServer(): Promise<void> {
 const isDirectEntry =
   !isServerlessRuntime() &&
   Boolean(process.argv[1]) &&
-  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  typeof MODULE_URL === 'string' &&
+  Boolean(MODULE_URL) &&
+  path.resolve(process.argv[1]) === fileURLToPath(MODULE_URL as string);
 
 if (isDirectEntry) {
   startServer().catch((err) => {
