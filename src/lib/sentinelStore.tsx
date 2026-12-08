@@ -41,6 +41,7 @@ import {
   googleAuthProvider,
   handleFirestoreError,
   reload,
+  runFirestoreWithOfflineRetry,
   sendEmailVerification,
   signInWithEmailAndPassword,
   signInWithPopup,
@@ -1952,7 +1953,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
       const userRef = doc(db, 'users', firebaseUser.uid);
       let userSnap;
       try {
-        userSnap = await getDoc(userRef);
+        userSnap = await runFirestoreWithOfflineRetry(() => getDoc(userRef));
       } catch (error) {
         handleFirestoreError(error, OperationType.GET, `users/${firebaseUser.uid}`);
       }
@@ -1969,23 +1970,27 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
 
       if (!userSnap.exists()) {
         try {
-          await setDoc(userRef, {
-            uid: firebaseUser.uid,
-            email,
-            displayName,
-            defaultOrgId: orgId,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+          await runFirestoreWithOfflineRetry(() =>
+            setDoc(userRef, {
+              uid: firebaseUser.uid,
+              email,
+              displayName,
+              defaultOrgId: orgId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
         } catch (error) {
           handleFirestoreError(error, OperationType.CREATE, `users/${firebaseUser.uid}`);
         }
       } else if (!userSnap.data().defaultOrgId) {
         try {
-          await updateDoc(userRef, {
-            defaultOrgId: orgId,
-            updatedAt: serverTimestamp(),
-          });
+          await runFirestoreWithOfflineRetry(() =>
+            updateDoc(userRef, {
+              defaultOrgId: orgId,
+              updatedAt: serverTimestamp(),
+            })
+          );
         } catch (error) {
           handleFirestoreError(error, OperationType.UPDATE, `users/${firebaseUser.uid}`);
         }
@@ -1994,7 +1999,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
       const orgRef = doc(db, 'organizations', orgId);
       let orgExists = false;
       try {
-        const orgSnap = await getDoc(orgRef);
+        const orgSnap = await runFirestoreWithOfflineRetry(() => getDoc(orgRef));
         orgExists = orgSnap.exists();
       } catch (error) {
         handleFirestoreError(error, OperationType.GET, `organizations/${orgId}`);
@@ -2182,14 +2187,13 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
 
     (async () => {
       await ensureAuthPersistence();
-      try {
-        await getRedirectResult(auth);
-      } catch (err) {
+      if (!active) return;
+
+      void getRedirectResult(auth).catch((err) => {
         if (active) {
           setErrorMessage(mapFirebaseAuthError(err, window.location.hostname));
         }
-      }
-      if (!active) return;
+      });
 
       unsub = onAuthStateChanged(auth, async (fbUser) => {
         if (!active) return;

@@ -16,13 +16,13 @@ import {
   signOut,
   updateProfile,
 } from 'firebase/auth';
-import { doc, getDocFromServer, initializeFirestore } from 'firebase/firestore';
+import { doc, enableNetwork, getDocFromServer, initializeFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 export const db = initializeFirestore(
   app,
-  { experimentalForceLongPolling: true },
+  { experimentalAutoDetectLongPolling: true },
   firebaseConfig.firestoreDatabaseId
 );
 export const auth = getAuth(app);
@@ -122,6 +122,42 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export function isTransientFirestoreOfflineError(error: unknown): boolean {
+  if (!error) return false;
+  const code =
+    typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string }).code.toLowerCase()
+      : '';
+  if (code === 'unavailable' || code === 'firestore/unavailable') return true;
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  return (
+    msg.includes('client is offline') ||
+    msg.includes('could not reach cloud firestore backend') ||
+    msg.includes('backend didn\'t respond') ||
+    msg.includes('network error')
+  );
+}
+
+export async function runFirestoreWithOfflineRetry<T>(
+  operation: () => Promise<T>,
+  maxAttempts = 3
+): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      lastError = error;
+      if (!isTransientFirestoreOfflineError(error) || attempt >= maxAttempts - 1) {
+        throw error;
+      }
+      await enableNetwork(db).catch(() => {});
+      await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
+    }
+  }
+  throw lastError;
+}
+
 let inFlightConnectionTest: Promise<boolean> | null = null;
 let lastConnectionOk: boolean | null = null;
 
@@ -130,24 +166,26 @@ export async function testFirestoreConnection(forceRetry = false): Promise<boole
   if (inFlightConnectionTest) return inFlightConnectionTest;
 
   inFlightConnectionTest = (async () => {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (forceRetry) {
+      await enableNetwork(db).catch(() => {});
+    }
+    for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         await getDocFromServer(doc(db, 'test', 'connection'));
         lastConnectionOk = true;
         return true;
       } catch (error) {
-        const isOffline =
-          error instanceof Error && error.message.includes('the client is offline');
-        if (!isOffline) {
+        if (!isTransientFirestoreOfflineError(error)) {
           // Permission-denied or not-found still proves live reachability to Firestore backend.
           lastConnectionOk = true;
           return true;
         }
-        if (attempt === 0) {
-          await new Promise((resolve) => setTimeout(resolve, 1200));
+        if (attempt < 2) {
+          await enableNetwork(db).catch(() => {});
+          await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)));
           continue;
         }
-        console.error('Firestore connectivity issue: the client is offline.');
+        console.warn('Firestore connectivity issue: the client is currently offline.');
         lastConnectionOk = false;
         return false;
       }
