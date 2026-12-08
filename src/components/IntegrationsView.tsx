@@ -28,6 +28,7 @@ import { AgentStatusLabel, formatRelativeTime } from './StatusText';
 
 type CatalogFilter = 'all' | 'framework' | 'model_provider' | 'alerting';
 type CredentialsTab = 'credentials' | 'webhooks' | 'catalog';
+type SdkExampleTab = 'sdk' | 'http' | 'langchain' | 'langgraph' | 'n8n';
 
 function resolveCredentialsTab(hint?: string): CredentialsTab {
   if (hint === 'webhooks' || hint === 'catalog') return hint;
@@ -129,6 +130,7 @@ export function IntegrationsView({
   );
   const [catalogFilter, setCatalogFilter] = useState<CatalogFilter>('all');
   const [activeGuideStep, setActiveGuideStep] = useState<number>(1);
+  const [sdkExampleTab, setSdkExampleTab] = useState<SdkExampleTab>('sdk');
 
   useEffect(() => {
     setActiveTab(resolveCredentialsTab(initialTab));
@@ -211,11 +213,20 @@ export function IntegrationsView({
   }'`;
 
   if (section === 'developer-docs') {
-    const sdkSnippet = `import { SentinelAgentClient } from './src/sdk/sentinelClient';
+    const activeAgentId = primaryAgent?.id || 'agt_fin_reconciler';
+    const activeOrgId = workspace.organization.id;
+
+    const frameworkSnippets: Record<SdkExampleTab, { label: string; subtitle: string; code: string }> = {
+      sdk: {
+        label: 'TypeScript SDK',
+        subtitle: 'Fail-closed execution wrapper with automatic approval polling',
+        code: `import { SentinelAgentClient } from './src/sdk/sentinelClient';
 
 const client = new SentinelAgentClient({
   baseUrl: '${origin}',
   apiKey: process.env.SENTINEL_AGENT_KEY!,
+  agentId: '${activeAgentId}',
+  organizationId: '${activeOrgId}',
   signingSecret: process.env.SENTINEL_SIGNING_SECRET, // optional HMAC-SHA256 signing
 });
 
@@ -230,11 +241,140 @@ const result = await client.executeProtectedAction(
     payloadSummary: 'Refund 3 duplicate charges',
   },
   async ({ executionReceipt, capabilityToken }) => {
-    // Forward capabilityToken to downstream PEP resource
+    // Forward x-sentinel-capability to downstream PEP resource
     return { refundedCount: 3, receipt: executionReceipt, hasCap: Boolean(capabilityToken) };
   },
   { pollIntervalMs: 1000, timeoutMs: 60_000 }
-);`;
+);`,
+      },
+      http: {
+        label: 'HTTP Gateway API',
+        subtitle: 'Language-agnostic gateway workflow (executions -> start lock -> verify -> complete)',
+        code: `// 1. Request pre-execution policy evaluation
+const execRes = await fetch('${origin}/api/v1/gateway/executions', {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+    'x-sentinel-api-key': process.env.SENTINEL_AGENT_KEY!,
+  },
+  body: JSON.stringify({
+    agent_id: '${activeAgentId}',
+    organization_id: '${activeOrgId}',
+    actionCategory: 'data_read',
+    toolName: 'zendesk.fetch_ticket',
+    targetResource: 'tickets/ZD-90124',
+    idempotencyKey: 'ticket-read-90124',
+  }),
+});
+const { execution } = await execRes.json();
+
+// 2. Claim single-use /start lock and mint short-lived Ed25519 capability token
+const startRes = await fetch(\`${origin}/api/v1/gateway/executions/\${execution.id}/start\`, {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+    'x-sentinel-api-key': process.env.SENTINEL_AGENT_KEY!,
+  },
+  body: JSON.stringify({ requestDigest: execution.requestDigest }),
+});
+const { executionReceipt, capabilityToken } = await startRes.json();
+
+// 3. Forward capabilityToken + executionReceipt to downstream PEP, then call /complete`,
+      },
+      langchain: {
+        label: 'LangChain Guard',
+        subtitle: 'Wrap sensitive LangChain tools so unapproved tool calls never execute',
+        code: `import { SentinelAgentClient, guardLangChainTool } from './src/sdk/sentinelClient';
+
+const client = new SentinelAgentClient({
+  baseUrl: '${origin}',
+  apiKey: process.env.SENTINEL_AGENT_KEY!,
+  agentId: '${activeAgentId}',
+  organizationId: '${activeOrgId}',
+});
+
+const kbSearchTool = guardLangChainTool<{ query: string }, { hits: string[]; capabilityIssued: boolean }>({
+  client,
+  name: 'kb.semantic_lookup',
+  description: 'Search internal enterprise runbooks',
+  actionCategory: 'data_read',
+  resolveTargetResource: (input) => \`docs/search?q=\${encodeURIComponent(input.query)}\`,
+  func: async (input, receipt, capabilityToken) => {
+    // Only reached after SENTINEL policy approval & single-use /start lock
+    return {
+      hits: [\`Runbook for \${input.query}\`],
+      capabilityIssued: Boolean(capabilityToken),
+    };
+  },
+});
+
+const result = await kbSearchTool.invoke({ query: 'sso-saml-rotation' });`,
+      },
+      langgraph: {
+        label: 'LangGraph Node',
+        subtitle: 'Interrupt graph transitions cleanly on APPROVAL_REQUIRED without looping',
+        code: `import { SentinelAgentClient, createSentinelLangGraphNode } from './src/sdk/sentinelClient';
+
+const client = new SentinelAgentClient({
+  baseUrl: '${origin}',
+  apiKey: process.env.SENTINEL_AGENT_KEY!,
+  agentId: '${activeAgentId}',
+  organizationId: '${activeOrgId}',
+});
+
+const guardedPayoutNode = createSentinelLangGraphNode({
+  client,
+  nodeName: 'stripe.bulk_refund',
+  actionCategory: 'financial_tx',
+  resolveResource: (state: { batchId: string }) => \`prod/payouts/\${state.batchId}\`,
+  nodeFn: async (state, receipt, capabilityToken) => {
+    // Verify x-sentinel-capability on downstream service via /verify-capability
+    return { status: \`settled:\${receipt}\`, hasCap: Boolean(capabilityToken) };
+  },
+});
+
+const transition = await guardedPayoutNode({ batchId: 'batch_2026_12' });`,
+      },
+      n8n: {
+        label: 'n8n Workflow JSON',
+        subtitle: 'HTTP Request + IF gate workflow template bound to this workspace',
+        code: JSON.stringify(
+          {
+            name: 'SENTINEL Protected Agent Execution Workflow',
+            nodes: [
+              {
+                name: 'Request Execution Gate',
+                method: 'POST',
+                url: `${origin}/api/v1/gateway/executions`,
+                headers: { 'x-sentinel-api-key': '={{$env.SENTINEL_AGENT_KEY}}' },
+                body: {
+                  agent_id: activeAgentId,
+                  organization_id: activeOrgId,
+                  actionCategory: 'financial_tx',
+                  toolName: 'stripe.bulk_refund',
+                  targetResource: 'prod/payouts/{{$json.batchId}}',
+                },
+              },
+              {
+                name: 'Check Decision (IF state === APPROVED)',
+                next: `POST ${origin}/api/v1/gateway/executions/{{$json.execution.id}}/start`,
+              },
+              {
+                name: 'Forward Downstream PEP Headers',
+                headers: {
+                  'x-sentinel-capability': '={{$json.capabilityToken}}',
+                  'x-sentinel-receipt': '={{$json.executionReceipt}}',
+                },
+              },
+            ],
+          },
+          null,
+          2
+        ),
+      },
+    };
+
+    const activeFrameworkSnippet = frameworkSnippets[sdkExampleTab];
 
     const onboardingSteps = [
       {
@@ -372,29 +512,41 @@ const result = await client.executeProtectedAction(
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <SurfacePanel
-            title="TypeScript SDK (src/sdk/sentinelClient.ts)"
+            title="SDK & Framework Integration Snippets"
             headerRight={
               <button
                 type="button"
-                onClick={() => handleCopy('sdk-doc', sdkSnippet)}
+                onClick={() => handleCopy(`sdk-doc-${sdkExampleTab}`, activeFrameworkSnippet.code)}
                 className={SNT_BTN_GHOST}
               >
-                {copiedId === 'sdk-doc' ? (
+                {copiedId === `sdk-doc-${sdkExampleTab}` ? (
                   <Check className="w-3.5 h-3.5 text-[var(--snt-ok-text)]" />
                 ) : (
                   <Copy className="w-3.5 h-3.5" />
                 )}
-                <span>{copiedId === 'sdk-doc' ? 'Copied' : 'Copy'}</span>
+                <span>{copiedId === `sdk-doc-${sdkExampleTab}` ? 'Copied' : 'Copy'}</span>
               </button>
             }
           >
             <div className="space-y-3">
+              <FilterButtonGroup
+                options={[
+                  { id: 'sdk', label: 'TypeScript SDK' },
+                  { id: 'http', label: 'HTTP Gateway' },
+                  { id: 'langchain', label: 'LangChain' },
+                  { id: 'langgraph', label: 'LangGraph' },
+                  { id: 'n8n', label: 'n8n Workflow' },
+                ]}
+                value={sdkExampleTab}
+                onChange={setSdkExampleTab}
+                ariaLabel="Select framework integration snippet"
+              />
               <div className="flex items-center gap-2 text-xs text-[var(--snt-text-secondary)]">
                 <Terminal className="w-3.5 h-3.5 text-[var(--snt-text-muted)] shrink-0" />
-                <span>Fail-closed execution wrapper with automatic approval polling</span>
+                <span>{activeFrameworkSnippet.subtitle}</span>
               </div>
               <pre className="bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-md p-4 text-[11px] font-mono text-[var(--snt-text-primary)] overflow-x-auto leading-relaxed">
-                {sdkSnippet}
+                {activeFrameworkSnippet.code}
               </pre>
               <div className="text-[11px] text-[var(--snt-text-secondary)] space-y-1">
                 <p className="font-semibold text-[var(--snt-text-primary)]">

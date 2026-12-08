@@ -153,10 +153,16 @@ export function resolvePayPalPublicClientConfig(input: {
   }
 
   const clientId = viteValid ? viteCandidate : catalogValid ? catalogCandidate : null;
+  const resolvedEnvironment: 'sandbox' | 'production' =
+    clientId && /^BAA[A-Za-z0-9_-]{20,}$/.test(clientId)
+      ? 'production'
+      : input.environment === 'sandbox'
+        ? 'sandbox'
+        : 'production';
 
   return {
     clientId,
-    environment: input.environment === 'sandbox' ? 'sandbox' : 'production',
+    environment: resolvedEnvironment,
     mismatchError: null,
   };
 }

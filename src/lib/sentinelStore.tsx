@@ -688,6 +688,23 @@ interface SentinelContextValue {
     allowedIpPrefixes?: string[];
     requiredPermissions?: string[];
   }) => Promise<void>;
+  updatePolicy: (
+    policyId: string,
+    input: {
+      name: string;
+      targetAgentId: string;
+      actionCategory: ActionCategory;
+      effect: PolicyEffect;
+      maxCostPerCallUsd: number;
+      description: string;
+      resourcePattern?: string;
+      toolPattern?: string;
+      allowedHoursUtc?: string;
+      allowedEnvironments?: AgentEnvironment[];
+      allowedIpPrefixes?: string[];
+      requiredPermissions?: string[];
+    }
+  ) => Promise<void>;
   togglePolicy: (policyId: string, enabled: boolean) => Promise<void>;
   simulatePolicy: (input: {
     agentId: string;
@@ -3524,6 +3541,102 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     [workspace, appendAudit]
   );
 
+  const updatePolicy = useCallback(
+    async (
+      policyId: string,
+      input: {
+        name: string;
+        targetAgentId: string;
+        actionCategory: ActionCategory;
+        effect: PolicyEffect;
+        maxCostPerCallUsd: number;
+        description: string;
+        resourcePattern?: string;
+        toolPattern?: string;
+        allowedHoursUtc?: string;
+        allowedEnvironments?: AgentEnvironment[];
+        allowedIpPrefixes?: string[];
+        requiredPermissions?: string[];
+      }
+    ) => {
+      if (!workspace) return;
+      const orgId = workspace.organization.id;
+      const ownerUid = workspace.organization.ownerId;
+      const target = workspace.policies.find((p) => p.id === policyId);
+      if (!target) return;
+
+      const nextVersion = (target.version ?? 1) + 1;
+      const now = Date.now();
+      const allowedEnvironments =
+        input.allowedEnvironments && input.allowedEnvironments.length > 0
+          ? input.allowedEnvironments
+          : [];
+      const allowedIpPrefixes =
+        input.allowedIpPrefixes && input.allowedIpPrefixes.length > 0
+          ? input.allowedIpPrefixes.slice(0, 50)
+          : [];
+      const requiredPermissions =
+        input.requiredPermissions && input.requiredPermissions.length > 0
+          ? input.requiredPermissions.slice(0, 50)
+          : [];
+
+      const updatedFields = {
+        name: input.name.trim(),
+        targetAgentId: input.targetAgentId,
+        actionCategory: input.actionCategory,
+        effect: input.effect,
+        maxCostPerCallUsd: Math.max(0, input.maxCostPerCallUsd),
+        description: input.description.trim(),
+        resourcePattern: (input.resourcePattern || '*').trim().slice(0, 200),
+        toolPattern: (input.toolPattern || '*').trim().slice(0, 120),
+        allowedHoursUtc: (input.allowedHoursUtc || '24/7').trim().slice(0, 20),
+        allowedEnvironments,
+        allowedIpPrefixes,
+        requiredPermissions,
+        version: nextVersion,
+      };
+
+      if (modeRef.current === 'demo') {
+        setWorkspace((prev) =>
+          prev
+            ? {
+                ...prev,
+                policies: prev.policies.map((p) =>
+                  p.id === policyId
+                    ? {
+                        ...p,
+                        ...updatedFields,
+                        updatedAtMs: now,
+                      }
+                    : p
+                ),
+              }
+            : prev
+        );
+      } else {
+        try {
+          await updateDoc(doc(db, 'organizations', orgId, 'policies', policyId), {
+            ...updatedFields,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, `organizations/${orgId}/policies/${policyId}`);
+        }
+      }
+
+      await appendAudit(
+        orgId,
+        ownerUid,
+        'POLICY_UPDATED',
+        'policy',
+        policyId,
+        `Updated policy "${updatedFields.name}" to v${nextVersion} (${updatedFields.actionCategory} -> ${updatedFields.effect}, resource=${updatedFields.resourcePattern}, tool=${updatedFields.toolPattern}).`,
+        'MEDIUM'
+      );
+    },
+    [workspace, appendAudit]
+  );
+
   const togglePolicy = useCallback(
     async (policyId: string, enabled: boolean) => {
       if (!workspace) return;
@@ -4982,6 +5095,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
     rotateAgentKey,
     updateAgentCapabilities,
     createPolicy,
+    updatePolicy,
     togglePolicy,
     simulatePolicy,
     verifyAuditIntegrity,

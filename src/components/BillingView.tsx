@@ -216,7 +216,8 @@ export function BillingView({
     const checkoutParam = params.get('checkout');
     const sessionParam = params.get('session') || undefined;
     const subscriptionIdParam = params.get('subscription_id') || undefined;
-    const orderIdParam = params.get('order_id') || params.get('token') || undefined;
+    const orderIdParam =
+      params.get('order_id') || params.get('token') || params.get('tx') || undefined;
 
     let mutatedUrl = false;
     if (checkoutParam === 'success') {
@@ -278,6 +279,11 @@ export function BillingView({
       params.delete('order_id');
       params.delete('ba_token');
       params.delete('token');
+      params.delete('tx');
+      params.delete('st');
+      params.delete('amt');
+      params.delete('cc');
+      params.delete('PayerID');
       mutatedUrl = true;
     } else if (checkoutParam === 'cancel') {
       if (sessionParam) {
@@ -723,6 +729,36 @@ export function BillingView({
     } finally {
       setBusyAction(null);
     }
+  };
+
+  const usesHostedButtonsTransition =
+    checkoutArchitecture === 'hosted_buttons' ||
+    !sub?.providerSubscriptionId ||
+    !/^I-/i.test(sub.providerSubscriptionId);
+
+  const handlePlanTransition = (targetPlanId: SaasPlanId, targetCadence: BillingCadence) => {
+    if (usesHostedButtonsTransition) {
+      const targetSpec = getBillingPlanSpec(targetPlanId);
+      if (
+        sub &&
+        isPlanDowngrade(sub.planId, targetPlanId) &&
+        usage.agentsUsed > targetSpec.agentLimit
+      ) {
+        setFeedback({
+          tone: 'error',
+          message: `Cannot switch to ${targetSpec.name} while ${usage.agentsUsed} agents are registered (plan limit: ${targetSpec.agentLimit}). Suspend or remove extra agents first.`,
+        });
+        return;
+      }
+      setFeedback(null);
+      setCheckoutDraft({
+        planId: targetPlanId,
+        cadence: targetCadence,
+        startWithTrial: false,
+      });
+      return;
+    }
+    void handlePlanChange(targetPlanId, targetCadence, 'immediate');
   };
 
   const handleCancelSubscription = async () => {
@@ -1312,7 +1348,7 @@ export function BillingView({
                           <button
                             type="button"
                             disabled={!isAdmin || busyAction !== null}
-                            onClick={() => handlePlanChange(plan.id, planCadence, 'immediate')}
+                            onClick={() => handlePlanTransition(plan.id, planCadence)}
                             className={`${BTN_SECONDARY} w-full`}
                           >
                             Switch to {plan.name}
@@ -1327,7 +1363,7 @@ export function BillingView({
                       <button
                         type="button"
                         disabled={!isAdmin || busyAction !== null}
-                        onClick={() => handlePlanChange(plan.id, planCadence, 'immediate')}
+                        onClick={() => handlePlanTransition(plan.id, planCadence)}
                         className={`${BTN_PRIMARY} w-full`}
                       >
                         Upgrade to {plan.name}
@@ -1336,7 +1372,7 @@ export function BillingView({
                       <button
                         type="button"
                         disabled={!isAdmin || busyAction !== null}
-                        onClick={() => handlePlanChange(plan.id, planCadence, 'immediate')}
+                        onClick={() => handlePlanTransition(plan.id, planCadence)}
                         className={`${BTN_SECONDARY} w-full`}
                       >
                         Downgrade to {plan.name}
@@ -1345,7 +1381,7 @@ export function BillingView({
                       <button
                         type="button"
                         disabled={!isAdmin || busyAction !== null}
-                        onClick={() => handlePlanChange(plan.id, planCadence, 'immediate')}
+                        onClick={() => handlePlanTransition(plan.id, planCadence)}
                         className={`${BTN_PRIMARY} w-full`}
                       >
                         Switch to {planCadence === 'annual' ? 'Annual' : 'Monthly'} Billing

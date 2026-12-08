@@ -140,10 +140,24 @@ import {
   type ServiceIdentityRecord,
 } from './server/identity/serviceIdentityService.ts';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+function resolveServerBaseDir(): string {
+  try {
+    if (typeof import.meta !== 'undefined' && typeof import.meta.url === 'string' && import.meta.url) {
+      return path.dirname(fileURLToPath(import.meta.url));
+    }
+  } catch {
+    // Fallback for CommonJS serverless bundles where import.meta.url is undefined
+  }
+  if (typeof __dirname === 'string' && __dirname) {
+    return __dirname;
+  }
+  return process.cwd();
+}
+
+const SERVER_BASE_DIR = resolveServerBaseDir();
 function resolvePackageVersion(): string {
   try {
-    const raw = fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8');
+    const raw = fs.readFileSync(path.join(SERVER_BASE_DIR, 'package.json'), 'utf8');
     const parsed = JSON.parse(raw) as { version?: unknown };
     if (typeof parsed.version === 'string' && parsed.version.trim()) {
       return parsed.version.trim();
@@ -210,7 +224,7 @@ const effectiveStatePath =
     : isServerlessRuntime()
       ? path.join(os.tmpdir(), 'sentinel-runtime', 'gateway-state.json')
       : '.sentinel-runtime/gateway-state.json';
-const RUNTIME_STATE_PATH = path.resolve(__dirname, effectiveStatePath);
+const RUNTIME_STATE_PATH = path.resolve(SERVER_BASE_DIR, effectiveStatePath);
 setLocalPayPalConfigPath(`${RUNTIME_STATE_PATH}.paypal-config.json`);
 
 if (!getApps().length && firebaseConfig.projectId) {
@@ -6898,7 +6912,7 @@ export async function createSentinelApp(options?: {
       });
       app.use(vite.middlewares);
     } else {
-      const distDir = path.resolve(__dirname, 'dist');
+      const distDir = path.resolve(SERVER_BASE_DIR, 'dist');
       app.use(express.static(distDir));
       app.get('*', (_req, res) => {
         res.sendFile(path.join(distDir, 'index.html'));
@@ -6933,10 +6947,17 @@ export async function startServer(): Promise<void> {
   process.once('SIGINT', gracefulShutdown);
 }
 
-const isDirectEntry =
-  !isServerlessRuntime() &&
-  Boolean(process.argv[1]) &&
-  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const isDirectEntry = (() => {
+  if (isServerlessRuntime() || !process.argv[1]) return false;
+  try {
+    if (typeof import.meta !== 'undefined' && typeof import.meta.url === 'string' && import.meta.url) {
+      return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+    }
+  } catch {
+    return false;
+  }
+  return false;
+})();
 
 if (isDirectEntry) {
   startServer().catch((err) => {

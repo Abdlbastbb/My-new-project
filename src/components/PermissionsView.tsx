@@ -47,6 +47,7 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
     workspace,
     gatewayExecutions,
     createPolicy,
+    updatePolicy,
     togglePolicy,
     simulatePolicy,
     updateOrganizationSettings,
@@ -56,6 +57,7 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
     initialTab === 'simulator' || initialTab === 'guardrails' ? initialTab : 'policies'
   );
   const [showCreate, setShowCreate] = useState(false);
+  const [editingPolicy, setEditingPolicy] = useState<PolicyRecord | null>(null);
   const [name, setName] = useState('');
   const [targetAgentId, setTargetAgentId] = useState('all');
   const [actionCategory, setActionCategory] = useState<ActionCategory>('data_export');
@@ -143,6 +145,42 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
     (p) => p.enabled && p.effect === 'require_approval'
   ).length;
 
+  const openCreatePolicyModal = () => {
+    setEditingPolicy(null);
+    setPolicyFormError(null);
+    setName('');
+    setTargetAgentId('all');
+    setActionCategory('data_export');
+    setEffect('require_approval');
+    setMaxCostPerCallUsd('1.50');
+    setResourcePattern('*');
+    setToolPattern('*');
+    setAllowedHoursUtc('24/7');
+    setAllowedEnvironments([]);
+    setAllowedIpPrefixes('');
+    setRequiredPermissions('');
+    setDescription('');
+    setShowCreate(true);
+  };
+
+  const openEditPolicyModal = (pol: PolicyRecord) => {
+    setEditingPolicy(pol);
+    setPolicyFormError(null);
+    setName(pol.name);
+    setTargetAgentId(pol.targetAgentId);
+    setActionCategory(pol.actionCategory);
+    setEffect(pol.effect);
+    setMaxCostPerCallUsd(String(pol.maxCostPerCallUsd ?? 0));
+    setResourcePattern(pol.resourcePattern || '*');
+    setToolPattern(pol.toolPattern || '*');
+    setAllowedHoursUtc(pol.allowedHoursUtc || '24/7');
+    setAllowedEnvironments(pol.allowedEnvironments ?? []);
+    setAllowedIpPrefixes((pol.allowedIpPrefixes ?? []).join(', '));
+    setRequiredPermissions((pol.requiredPermissions ?? []).join(', '));
+    setDescription(pol.description || '');
+    setShowCreate(true);
+  };
+
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
     setPolicyFormError(null);
@@ -160,22 +198,36 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
+    const payload = {
+      name,
+      targetAgentId,
+      actionCategory,
+      effect,
+      maxCostPerCallUsd: Number(maxCostPerCallUsd) || 0,
+      resourcePattern: resourcePattern.trim() || '*',
+      toolPattern: toolPattern.trim() || '*',
+      allowedHoursUtc: allowedHoursUtc.trim() || '24/7',
+      allowedEnvironments: allowedEnvironments.length > 0 ? allowedEnvironments : undefined,
+      allowedIpPrefixes: parseCommaList(allowedIpPrefixes),
+      requiredPermissions: parseCommaList(requiredPermissions),
+      description,
+    };
     setSaving(true);
     try {
-      await createPolicy({
-        name,
-        targetAgentId,
-        actionCategory,
-        effect,
-        maxCostPerCallUsd: Number(maxCostPerCallUsd) || 0,
-        resourcePattern: resourcePattern.trim() || '*',
-        toolPattern: toolPattern.trim() || '*',
-        allowedHoursUtc: allowedHoursUtc.trim() || '24/7',
-        allowedEnvironments: allowedEnvironments.length > 0 ? allowedEnvironments : undefined,
-        allowedIpPrefixes: parseCommaList(allowedIpPrefixes),
-        requiredPermissions: parseCommaList(requiredPermissions),
-        description,
-      });
+      if (editingPolicy) {
+        const impact = summarizePolicyToggleImpact({
+          policy: editingPolicy,
+          inFlightExecutions: gatewayExecutions,
+        });
+        await updatePolicy(editingPolicy.id, payload);
+        setDriftBanner(
+          impact.driftWarning ??
+            `Policy "${payload.name}" updated to v${(editingPolicy.version ?? 1) + 1}; in-flight executions created under older policy versions will require re-authorization at /start.`
+        );
+      } else {
+        await createPolicy(payload);
+      }
+      setEditingPolicy(null);
       setName('');
       setDescription('');
       setResourcePattern('*');
@@ -185,6 +237,8 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
       setAllowedIpPrefixes('');
       setRequiredPermissions('');
       setShowCreate(false);
+    } catch (err) {
+      setPolicyFormError(err instanceof Error ? err.message : 'Unable to save policy rule.');
     } finally {
       setSaving(false);
     }
@@ -263,10 +317,7 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
         actions={
           <button
             type="button"
-            onClick={() => {
-              setPolicyFormError(null);
-              setShowCreate(true);
-            }}
+            onClick={openCreatePolicyModal}
             className={SNT_BTN_PRIMARY}
           >
             <Plus className="w-4 h-4" />
@@ -366,18 +417,27 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
                             .join(' · ')}
                         </p>
                       ) : null}
-                      <div className="flex items-center justify-between pt-1">
+                      <div className="flex items-center justify-between pt-1 gap-2">
                         <span className="font-mono text-[11px] text-[var(--snt-text-muted)]">
                           {pol.allowedHoursUtc || '24/7'} ·{' '}
                           {pol.maxCostPerCallUsd > 0 ? `$${pol.maxCostPerCallUsd.toFixed(2)}` : 'No cap'}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => handleTogglePolicyClick(pol)}
-                          className={`${SNT_BTN_SECONDARY} !px-2.5 !py-1`}
-                        >
-                          {pol.enabled ? 'Disable' : 'Enable'}
-                        </button>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => openEditPolicyModal(pol)}
+                            className={`${SNT_BTN_SECONDARY} !px-2.5 !py-1`}
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleTogglePolicyClick(pol)}
+                            className={`${SNT_BTN_SECONDARY} !px-2.5 !py-1`}
+                          >
+                            {pol.enabled ? 'Disable' : 'Enable'}
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );
@@ -477,14 +537,23 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
                               {pol.enabled ? 'Active' : 'Disabled'}
                             </span>
                           </td>
-                          <td className="py-3 px-4 text-right">
-                            <button
-                              type="button"
-                              onClick={() => handleTogglePolicyClick(pol)}
-                              className={`${SNT_BTN_SECONDARY} !px-2.5 !py-1.5`}
-                            >
-                              {pol.enabled ? 'Disable' : 'Enable'}
-                            </button>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => openEditPolicyModal(pol)}
+                                className={`${SNT_BTN_SECONDARY} !px-2.5 !py-1.5`}
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleTogglePolicyClick(pol)}
+                                className={`${SNT_BTN_SECONDARY} !px-2.5 !py-1.5`}
+                              >
+                                {pol.enabled ? 'Disable' : 'Enable'}
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -762,22 +831,35 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
           className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
-          aria-label="Create Permission Policy"
+          aria-label={editingPolicy ? 'Edit Permission Policy' : 'Create Permission Policy'}
           onClick={(e) => {
-            if (e.target === e.currentTarget) setShowCreate(false);
+            if (e.target === e.currentTarget) {
+              setEditingPolicy(null);
+              setShowCreate(false);
+            }
           }}
         >
           <div className="bg-[var(--snt-bg-surface)] border border-[var(--snt-border-strong)] rounded-md max-w-lg w-full max-h-[90vh] overflow-y-auto p-6">
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-2">
                 <Lock className="w-4 h-4 text-[var(--snt-text-primary)]" />
-                <h3 className="font-display text-base font-semibold text-[var(--snt-text-primary)]">
-                  Create Permission Policy
-                </h3>
+                <div>
+                  <h3 className="font-display text-base font-semibold text-[var(--snt-text-primary)]">
+                    {editingPolicy ? 'Edit Permission Policy' : 'Create Permission Policy'}
+                  </h3>
+                  {editingPolicy && (
+                    <p className="font-mono text-[10px] text-[var(--snt-text-muted)]">
+                      Current v{editingPolicy.version ?? 1} → saves as v{(editingPolicy.version ?? 1) + 1}
+                    </p>
+                  )}
+                </div>
               </div>
               <button
                 type="button"
-                onClick={() => setShowCreate(false)}
+                onClick={() => {
+                  setEditingPolicy(null);
+                  setShowCreate(false);
+                }}
                 aria-label="Close modal"
                 className="p-1 text-[var(--snt-text-muted)] hover:text-[var(--snt-text-primary)] cursor-pointer"
               >
@@ -993,13 +1075,22 @@ export function PermissionsView({ initialTab }: { initialTab?: string }) {
               <div className="flex justify-end gap-3 pt-2 border-t border-[var(--snt-border)]">
                 <button
                   type="button"
-                  onClick={() => setShowCreate(false)}
+                  onClick={() => {
+                    setEditingPolicy(null);
+                    setShowCreate(false);
+                  }}
                   className={SNT_BTN_SECONDARY}
                 >
                   Cancel
                 </button>
                 <button type="submit" disabled={saving} className={SNT_BTN_PRIMARY}>
-                  {saving ? 'Saving Policy...' : 'Save Policy'}
+                  {saving
+                    ? editingPolicy
+                      ? 'Saving New Version...'
+                      : 'Saving Policy...'
+                    : editingPolicy
+                      ? `Save Policy v${(editingPolicy.version ?? 1) + 1}`
+                      : 'Save Policy'}
                 </button>
               </div>
             </form>

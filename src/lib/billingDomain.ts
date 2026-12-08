@@ -867,10 +867,14 @@ export function resolveClientCheckoutStrategy(input: {
       capabilities.hostedButtons?.enabled &&
       isValidPayPalClientId(resolvedClientId)
     ) {
+      const hostedEnv: 'sandbox' | 'production' =
+        /^BAA[A-Za-z0-9_-]{20,}$/.test(resolvedClientId)
+          ? 'production'
+          : publicEnvironmentOverride ?? capabilities.environment;
       return {
         mode: 'paypal_hosted_buttons',
         clientId: resolvedClientId,
-        environment: capabilities.environment,
+        environment: hostedEnv,
         currency: normalizeCurrencyCode(session?.currency, 'USD'),
       };
     }

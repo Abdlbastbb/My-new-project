@@ -5,6 +5,7 @@ import { useSentinel } from '../lib/sentinelStore';
 import {
   CopyableCode,
   EmptyState,
+  FilterButtonGroup,
   InlineNotice,
   MetricTile,
   PageHeader,
@@ -19,6 +20,7 @@ import {
 import { ApprovalStateLabel, RiskLevelLabel, formatRelativeTime } from './StatusText';
 
 type ApprovalTab = 'queue' | 'ready' | 'history';
+type HistoryFilter = 'all' | 'approved' | 'rejected' | 'expired';
 
 export function ApprovalsView({
   initialTab,
@@ -38,6 +40,7 @@ export function ApprovalsView({
   const [tab, setTab] = useState<ApprovalTab>(
     initialTab === 'ready' || initialTab === 'history' ? initialTab : 'queue'
   );
+  const [historyFilter, setHistoryFilter] = useState<HistoryFilter>('all');
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [execFeedback, setExecFeedback] = useState<
@@ -60,6 +63,10 @@ export function ApprovalsView({
     (a) => a.status === 'approved' && a.executionOutcome === 'held'
   );
   const executedCount = workspace.approvals.filter((a) => a.executionOutcome === 'executed').length;
+  const filteredHistory = workspace.approvals.filter((a) => {
+    if (historyFilter === 'all') return true;
+    return a.status === historyFilter;
+  });
 
   const handleDecision = async (
     id: string,
@@ -315,17 +322,43 @@ export function ApprovalsView({
       )}
 
       {tab === 'history' && (
-        <SurfacePanel padded={false}>
-          {workspace.approvals.length === 0 ? (
-            <EmptyState
-              title="No approval history yet"
-              description="Decisions, expiration events, and server execution receipts will be logged here."
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-[var(--snt-text-secondary)]">
+              Filter governance decisions, rejected requests, expired holds, and execution receipts.
+            </p>
+            <FilterButtonGroup<HistoryFilter>
+              options={[
+                { id: 'all', label: `All (${workspace.approvals.length})` },
+                {
+                  id: 'approved',
+                  label: `Approved (${workspace.approvals.filter((a) => a.status === 'approved').length})`,
+                },
+                {
+                  id: 'rejected',
+                  label: `Rejected (${workspace.approvals.filter((a) => a.status === 'rejected').length})`,
+                },
+                {
+                  id: 'expired',
+                  label: `Expired (${workspace.approvals.filter((a) => a.status === 'expired').length})`,
+                },
+              ]}
+              value={historyFilter}
+              onChange={setHistoryFilter}
+              ariaLabel="Filter approval history"
             />
-          ) : (
-            <>
-              {/* Mobile cards */}
-              <div className="md:hidden divide-y divide-[var(--snt-border)]">
-                {workspace.approvals.map((item) => (
+          </div>
+          <SurfacePanel padded={false}>
+            {filteredHistory.length === 0 ? (
+              <EmptyState
+                title="No matching approval history"
+                description="Decisions, rejections, expiration events, and server execution receipts will appear here."
+              />
+            ) : (
+              <>
+                {/* Mobile cards */}
+                <div className="md:hidden divide-y divide-[var(--snt-border)]">
+                  {filteredHistory.map((item) => (
                   <div key={item.id} className="p-4 space-y-1.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-medium text-[var(--snt-text-primary)]">{item.agentName}</span>
@@ -365,7 +398,7 @@ export function ApprovalsView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--snt-border)]">
-                    {workspace.approvals.map((item) => {
+                    {filteredHistory.map((item) => {
                       const lifecycleStage =
                         item.status === 'expired'
                           ? 'EXPIRED'
@@ -428,7 +461,8 @@ export function ApprovalsView({
               </div>
             </>
           )}
-        </SurfacePanel>
+          </SurfacePanel>
+        </div>
       )}
     </div>
   );
