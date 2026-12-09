@@ -114,6 +114,7 @@ import type {
 export type BillingCatalogPlan = BillingPlanSpec & {
   monthlyPricing: ReturnType<typeof computePlanPricing>;
   annualPricing: ReturnType<typeof computePlanPricing>;
+  purchasable?: boolean;
 };
 
 export interface BillingCatalogSnapshot {
@@ -1023,7 +1024,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
 
       if (!contentType.includes('application/json')) {
         throw new Error(
-          `API endpoint ${url.split('?')[0]} returned HTTP ${res.status} (${contentType || 'non-JSON'}). Check deployment API routing (/api/* -> Express/Netlify Function).`
+          `Billing service returned an unexpected response (HTTP ${res.status}). Please try again later.`
         );
       }
 
@@ -1059,16 +1060,11 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
           setBillingCatalogError(null);
         } else {
           setBillingCatalogError(
-            `Billing API /api/v1/billing/catalog returned HTTP ${catRes.status} (${catContentType || 'non-JSON'}). Verify Netlify Functions (netlify/functions/api) and /api/* redirects are deployed.`
+            `Billing service is temporarily unavailable (HTTP ${catRes.status}). Please try again later.`
           );
         }
       } else {
-        const reason = catSettled.reason;
-        setBillingCatalogError(
-          reason instanceof Error && reason.message
-            ? reason.message
-            : 'Unable to reach /api/v1/billing/catalog.'
-        );
+        setBillingCatalogError('Unable to reach the billing service. Please try again later.');
       }
 
       if (subSettled.status === 'fulfilled' && subSettled.value && subSettled.value.ok) {
@@ -1103,10 +1099,8 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
           );
         }
       }
-    } catch (err) {
-      setBillingCatalogError(
-        err instanceof Error && err.message ? err.message : 'Unable to reach /api/v1/billing/catalog.'
-      );
+    } catch {
+      setBillingCatalogError('Unable to reach the billing service. Please try again later.');
     } finally {
       setBillingLoading(false);
     }
@@ -1403,9 +1397,7 @@ export function SentinelProvider({ children }: { children: React.ReactNode }) {
       });
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       if (!contentType.includes('application/json')) {
-        throw new Error(
-          `API endpoint /api/v1/billing/preview returned HTTP ${res.status} (non-JSON). Check deployment API routing.`
-        );
+        throw new Error(`Pricing preview is temporarily unavailable (HTTP ${res.status}).`);
       }
       const data = (await res.json().catch(() => ({}))) as {
         error?: string;

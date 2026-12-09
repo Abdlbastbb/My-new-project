@@ -188,20 +188,33 @@ async function run() {
       capabilities: {
         activeProvider: string;
         clientIdConfigured: boolean;
-        clientSecretConfigured: boolean;
-        webhookIdConfigured: boolean;
+        clientSecretConfigured?: boolean;
+        webhookIdConfigured?: boolean;
+        persistenceMode?: string;
         readinessState: string;
-        commercial: { purchasingEnabled: boolean; purchasingBlockedReason: string | null };
+        commercial: {
+          purchasingEnabled: boolean;
+          purchasingBlockedReason: string | null;
+          planMappings: unknown[];
+        };
       };
-      plans: Array<{ id: string; monthlyPriceUsd: number | null; annualPriceUsd: number | null }>;
+      plans: Array<{
+        id: string;
+        monthlyPriceUsd: number | null;
+        annualPriceUsd: number | null;
+        purchasable?: boolean;
+      }>;
     };
     assert.equal(catJson.capabilities.activeProvider, 'paypal');
     assert.equal(catJson.capabilities.clientIdConfigured, true);
-    assert.equal(catJson.capabilities.clientSecretConfigured, false);
-    assert.equal(catJson.capabilities.webhookIdConfigured, false);
+    assert.equal(catJson.capabilities.clientSecretConfigured, undefined);
+    assert.equal(catJson.capabilities.webhookIdConfigured, undefined);
+    assert.equal(catJson.capabilities.persistenceMode, undefined);
     assert.equal(catJson.capabilities.commercial.purchasingEnabled, false);
-    assert.ok(catJson.capabilities.commercial.purchasingBlockedReason?.includes('PAYPAL_CLIENT_SECRET'));
+    assert.equal(catJson.capabilities.commercial.planMappings.length, 0);
+    assert.equal(/PAYPAL_CLIENT_SECRET|PAYPAL_WEBHOOK_ID/.test(catJson.capabilities.commercial.purchasingBlockedReason || ''), false);
     assert.equal(catJson.plans.length, 3);
+    assert.ok(catJson.plans.every((p) => p.purchasable === false));
 
     const blockedCheckout = await fetch(`${unconfiguredSrv.baseUrl}/api/v1/billing/checkout`, {
       method: 'POST',

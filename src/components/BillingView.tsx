@@ -35,7 +35,6 @@ import {
 import type { NavSectionId } from '../lib/navigation';
 import { renderPayPalSubscriptionButtons } from '../lib/paypalClient';
 import {
-  ALL_PAYPAL_HOSTED_BUTTON_LIST,
   resolveHostedButtonForPlanCard,
   resolvePayPalPublicClientConfig,
 } from '../lib/paypalHostedButtons';
@@ -130,6 +129,14 @@ function ReadinessToneClass(state: PayPalReadinessState | undefined): string {
     default:
       return 'text-[var(--snt-warn-text)] border-[var(--snt-warn-border)] bg-[var(--snt-warn-bg)]';
   }
+}
+
+function sanitizeUiBillingText(text: string | null | undefined, fallback: string): string {
+  if (!text) return fallback;
+  if (/PAYPAL_[A-Z0-9_]+|VITE_PAYPAL_|BILLING_PAYPAL_|Hosted Buttons/i.test(text)) {
+    return fallback;
+  }
+  return text;
 }
 
 export function BillingView({
@@ -557,18 +564,9 @@ export function BillingView({
   const trialInfo = billingStatus?.trial;
   const trialEligibility = billingStatus?.trialEligibility;
   const planMappings = verifiedMappings ?? capabilities?.commercial.planMappings ?? [];
-  const hostedButtonMappings =
-    catalogReport?.hostedButtonMappings ??
-    capabilities?.hostedButtons?.buttons ??
-    ALL_PAYPAL_HOSTED_BUTTON_LIST.map((spec) => ({
-      planId: spec.planId,
-      cadence: spec.cadence,
-      hostedButtonId: spec.hostedButtonId,
-      planLabel: spec.planLabel,
-      amountUsd: spec.amountUsd,
-      priceLabel: spec.priceLabel,
-      configured: true,
-    }));
+  const hostedButtonMappings = isAdmin
+    ? (catalogReport?.hostedButtonMappings ?? capabilities?.hostedButtons?.buttons ?? [])
+    : [];
 
   const handleVerifyPayPalCatalog = async () => {
     setBusyAction('verify_catalog');
@@ -579,16 +577,14 @@ export function BillingView({
       setVerifiedMappings(res.planMappings);
       const arch = res.checkoutArchitecture ?? checkoutArchitecture;
       if (arch === 'hosted_buttons') {
-        const mappedButtons =
-          res.hostedButtonMappings?.filter((b) => b.configured).length ??
-          ALL_PAYPAL_HOSTED_BUTTON_LIST.length;
+        const mappedButtons = res.hostedButtonMappings?.filter((b) => b.configured).length ?? 0;
         setFeedback({
           tone: res.oauthVerified
             ? 'success'
             : payPalPublicConfig.clientId
               ? 'info'
               : 'error',
-          message: `${res.accountStatusMessage} ${mappedButtons}/${ALL_PAYPAL_HOSTED_BUTTON_LIST.length} PayPal Hosted Buttons mapped; webhook status: ${res.webhookStatus}.`,
+          message: `${res.accountStatusMessage} ${mappedButtons} checkout tier(s) ready; webhook status: ${res.webhookStatus}.`,
         });
       } else {
         const verifiedCount = res.planMappings.filter((m) => m.verifiedWithPayPal).length;
@@ -838,28 +834,29 @@ export function BillingView({
       <header className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-[var(--snt-border)] pb-6">
         <div className="space-y-1.5">
           <p className="text-[11px] font-mono uppercase tracking-[0.12em] text-[var(--snt-text-muted)]">
-            Commercial Governance &amp;{' '}
-            {checkoutArchitecture === 'hosted_buttons'
-              ? 'PayPal Hosted Buttons Checkout'
-              : 'PayPal Business Subscriptions'}
+            Commercial Governance &amp; PayPal Billing
           </p>
           <h1 className="font-display text-2xl font-semibold tracking-tight text-[var(--snt-text-primary)]">
             Billing &amp; Subscription Management
           </h1>
           <p className="text-xs sm:text-sm text-[var(--snt-text-secondary)] max-w-2xl">
-            {checkoutArchitecture === 'hosted_buttons'
-              ? 'PayPal Hosted Buttons checkout with server-verified webhook settlement, enforced fleet quotas, and auditable payment history for '
-              : 'Server-verified PayPal Subscriptions REST lifecycle, webhook-backed entitlements, server-enforced fleet quotas, and auditable payment history for '}
+            Server-verified PayPal checkout, webhook-backed entitlements, server-enforced fleet quotas, and auditable payment history for{' '}
             <span className="font-medium text-[var(--snt-text-primary)]">{workspace.organization.name}</span>.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {capabilities && (
+          {isAdmin && capabilities && (
             <span
               className={`inline-flex items-center px-2.5 py-1.5 rounded-md border font-mono text-[11px] font-medium whitespace-nowrap ${ReadinessToneClass(capabilities.readinessState)}`}
             >
-              {capabilities.readinessLabel} ({capabilities.environment})
+              {sanitizeUiBillingText(
+                capabilities.readinessLabel,
+                capabilities.commercial.purchasingEnabled
+                  ? 'PayPal Checkout Ready'
+                  : 'PayPal Checkout Unavailable'
+              )}{' '}
+              ({capabilities.environment})
             </span>
           )}
           <button
@@ -922,22 +919,29 @@ export function BillingView({
         </div>
       )}
 
-      {/* Honest Readiness / Configuration / API Routing Notices */}
+      {/* Honest Readiness / Configuration Notices */}
       {billingCatalogError && !capabilities && (
         <div
           role="alert"
           className="rounded-md border border-[var(--snt-warn-border)] bg-[var(--snt-warn-bg)] px-4 py-3 text-xs text-[var(--snt-warn-text)] space-y-1"
         >
-          <p className="font-medium">Billing API Routing Unavailable</p>
+          <p className="font-medium">Billing Service Unavailable</p>
           <p className="opacity-90">{billingCatalogError}</p>
         </div>
       )}
       {capabilities && !capabilities.commercial.purchasingEnabled && capabilities.commercial.purchasingBlockedReason && (
         <div className="rounded-md border border-[var(--snt-warn-border)] bg-[var(--snt-warn-bg)] px-4 py-3 text-xs text-[var(--snt-warn-text)] space-y-1">
           <p className="font-medium">
-            PayPal Checkout Activation Status: {capabilities.readinessLabel}
+            {isAdmin
+              ? `PayPal Checkout Activation Status: ${sanitizeUiBillingText(capabilities.readinessLabel, 'Server Verification Incomplete')}`
+              : 'PayPal Checkout Temporarily Unavailable'}
           </p>
-          <p className="opacity-90">{capabilities.commercial.purchasingBlockedReason}</p>
+          <p className="opacity-90">
+            {sanitizeUiBillingText(
+              capabilities.commercial.purchasingBlockedReason,
+              'PayPal server credentials or webhook verification setup are incomplete. Checkout remains disabled until server verification is configured.'
+            )}
+          </p>
         </div>
       )}
 
@@ -1047,7 +1051,7 @@ export function BillingView({
           <p className="text-xs text-[var(--snt-text-secondary)] font-mono truncate">
             {sub?.lastPaymentMethodSummary
               ? `Method: ${sub.lastPaymentMethodSummary}`
-              : `Provider: ${capabilities?.providerDisplayName ?? 'PayPal Hosted Buttons'}`}
+              : 'Provider: PayPal'}
           </p>
         </div>
 
@@ -1132,11 +1136,7 @@ export function BillingView({
                 Commercial Subscription Plans
               </h2>
               <p className="text-xs text-[var(--snt-text-secondary)]">
-                Base rates in USD processed via{' '}
-                {checkoutArchitecture === 'hosted_buttons'
-                  ? 'PayPal Hosted Buttons'
-                  : 'PayPal Business Subscriptions'}
-                . Applicable taxes are calculated in PayPal Checkout based on your billing region.
+                Base rates in USD processed via PayPal Business Checkout. Applicable taxes are calculated in PayPal Checkout based on your billing region.
               </p>
             </div>
 
@@ -1208,6 +1208,10 @@ export function BillingView({
                   capabilities?.companyTrialEnabled &&
                   trialEligibility?.eligible
               );
+              const planPurchasable =
+                ((plan as { purchasable?: boolean }).purchasable ?? true) &&
+                Boolean(capabilities?.commercial?.purchasingEnabled) &&
+                !payPalPublicConfig.mismatchError;
 
               return (
                 <div
@@ -1296,7 +1300,7 @@ export function BillingView({
                         {companyTrialEligible && (
                           <button
                             type="button"
-                            disabled={!isAdmin || busyAction !== null}
+                            disabled={!isAdmin || !planPurchasable || busyAction !== null}
                             onClick={() =>
                               setCheckoutDraft({
                                 planId: 'COMPANY',
@@ -1306,12 +1310,14 @@ export function BillingView({
                             }
                             className={`${BTN_PRIMARY} w-full`}
                           >
-                            Start {companyTrialDays}-Day Company Trial
+                            {planPurchasable
+                              ? `Start ${companyTrialDays}-Day Company Trial`
+                              : 'Checkout Unavailable'}
                           </button>
                         )}
                         <button
                           type="button"
-                          disabled={!isAdmin || busyAction !== null}
+                          disabled={!isAdmin || !planPurchasable || busyAction !== null}
                           onClick={() =>
                             setCheckoutDraft({
                               planId: plan.id,
@@ -1323,7 +1329,9 @@ export function BillingView({
                             companyTrialEligible ? BTN_SECONDARY : BTN_PRIMARY
                           } w-full`}
                         >
-                          Subscribe to {plan.name} ({planCadence})
+                          {planPurchasable
+                            ? `Subscribe to ${plan.name} (${planCadence})`
+                            : 'Checkout Unavailable'}
                         </button>
                       </>
                     ) : status === 'trialing' ? (
@@ -1331,7 +1339,7 @@ export function BillingView({
                         {isCurrentTier && (
                           <button
                             type="button"
-                            disabled={!isAdmin || busyAction !== null}
+                            disabled={!isAdmin || !planPurchasable || busyAction !== null}
                             onClick={() =>
                               setCheckoutDraft({
                                 planId: plan.id,
@@ -1341,17 +1349,19 @@ export function BillingView({
                             }
                             className={`${BTN_PRIMARY} w-full`}
                           >
-                            Subscribe to {plan.name} ({planCadence})
+                            {planPurchasable
+                              ? `Subscribe to ${plan.name} (${planCadence})`
+                              : 'Checkout Unavailable'}
                           </button>
                         )}
                         {!isCurrentTier && (
                           <button
                             type="button"
-                            disabled={!isAdmin || busyAction !== null}
+                            disabled={!isAdmin || !planPurchasable || busyAction !== null}
                             onClick={() => handlePlanTransition(plan.id, planCadence)}
                             className={`${BTN_SECONDARY} w-full`}
                           >
-                            Switch to {plan.name}
+                            {planPurchasable ? `Switch to ${plan.name}` : 'Checkout Unavailable'}
                           </button>
                         )}
                       </>
@@ -1362,29 +1372,31 @@ export function BillingView({
                     ) : isUpgrade ? (
                       <button
                         type="button"
-                        disabled={!isAdmin || busyAction !== null}
+                        disabled={!isAdmin || !planPurchasable || busyAction !== null}
                         onClick={() => handlePlanTransition(plan.id, planCadence)}
                         className={`${BTN_PRIMARY} w-full`}
                       >
-                        Upgrade to {plan.name}
+                        {planPurchasable ? `Upgrade to ${plan.name}` : 'Checkout Unavailable'}
                       </button>
                     ) : isDowngrade ? (
                       <button
                         type="button"
-                        disabled={!isAdmin || busyAction !== null}
+                        disabled={!isAdmin || !planPurchasable || busyAction !== null}
                         onClick={() => handlePlanTransition(plan.id, planCadence)}
                         className={`${BTN_SECONDARY} w-full`}
                       >
-                        Downgrade to {plan.name}
+                        {planPurchasable ? `Downgrade to ${plan.name}` : 'Checkout Unavailable'}
                       </button>
                     ) : (
                       <button
                         type="button"
-                        disabled={!isAdmin || busyAction !== null}
+                        disabled={!isAdmin || !planPurchasable || busyAction !== null}
                         onClick={() => handlePlanTransition(plan.id, planCadence)}
                         className={`${BTN_PRIMARY} w-full`}
                       >
-                        Switch to {planCadence === 'annual' ? 'Annual' : 'Monthly'} Billing
+                        {planPurchasable
+                          ? `Switch to ${planCadence === 'annual' ? 'Annual' : 'Monthly'} Billing`
+                          : 'Checkout Unavailable'}
                       </button>
                     )}
                   </div>
@@ -1427,7 +1439,7 @@ export function BillingView({
                 </div>
                 <p className="text-[var(--snt-text-secondary)] leading-relaxed pt-1">
                   {trialEligibility?.reason ||
-                    'Company 7-day trials require explicit administrator approval (PAYPAL_COMPANY_TRIAL_APPROVED=true) and a configured PayPal Plan trial cycle.'}
+                    'Company 7-day trials require an approved workspace trial policy and configured trial cycle.'}
                 </p>
               </div>
             </div>
@@ -1440,14 +1452,7 @@ export function BillingView({
                 <Calendar className="w-4 h-4 text-[var(--snt-text-secondary)]" aria-hidden="true" />
               </div>
               <p className="text-xs text-[var(--snt-text-secondary)] leading-relaxed">
-                {sub?.providerSubscriptionId && !/^I-/i.test(sub.providerSubscriptionId)
-                  ? 'Canceling immediately revokes active paid entitlements and locks new agent registration for this workspace.'
-                  : (
-                    <>
-                      Canceling calls PayPal Subscriptions{' '}
-                      <code className="font-mono text-[var(--snt-text-primary)]">/cancel</code> to stop future recurring billing immediately and lock new agent registration.
-                    </>
-                  )}
+                Canceling stops future recurring PayPal billing immediately, revokes active paid entitlements, and locks new agent registration for this workspace.
               </p>
               <div className="flex flex-wrap items-center gap-2.5">
                 <button
@@ -1477,91 +1482,70 @@ export function BillingView({
       {/* TAB 2: INVOICES, GATEWAY STATUS & PAYPAL PLAN MAPPING */}
       {tab === 'invoices' && (
         <div className="space-y-6">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-5 bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-lg p-5 space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="font-display text-sm font-semibold text-[var(--snt-text-primary)]">
-                  Payment Gateway &amp; Enabled Methods
-                </h2>
-                <CreditCard className="w-4 h-4 text-[var(--snt-text-secondary)]" aria-hidden="true" />
-              </div>
+          {isAdmin && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              <div className="lg:col-span-5 bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-lg p-5 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="font-display text-sm font-semibold text-[var(--snt-text-primary)]">
+                    Payment Gateway &amp; Enabled Methods
+                  </h2>
+                  <CreditCard className="w-4 h-4 text-[var(--snt-text-secondary)]" aria-hidden="true" />
+                </div>
 
-              <div className="space-y-2.5 text-xs">
-                <div className="flex justify-between border-b border-[var(--snt-border)] pb-2">
-                  <span className="text-[var(--snt-text-muted)]">Billing Provider</span>
-                  <span className="font-mono font-semibold text-[var(--snt-text-primary)]">
-                    {capabilities?.providerDisplayName ?? 'PayPal Hosted Buttons'}
-                  </span>
-                </div>
-                <div className="flex justify-between border-b border-[var(--snt-border)] pb-2">
-                  <span className="text-[var(--snt-text-muted)]">Checkout Architecture</span>
-                  <span className="font-mono text-[var(--snt-text-primary)]">
-                    {checkoutArchitecture === 'hosted_buttons'
-                      ? 'PayPal Hosted Buttons'
-                      : 'PayPal Subscriptions REST'}
-                  </span>
-                </div>
-                <div className="flex justify-between border-b border-[var(--snt-border)] pb-2">
-                  <span className="text-[var(--snt-text-muted)]">Environment</span>
-                  <span className="font-mono uppercase text-[var(--snt-text-primary)]">
-                    {capabilities?.environment ?? payPalPublicConfig.environment}
-                  </span>
-                </div>
-                <div className="flex justify-between border-b border-[var(--snt-border)] pb-2">
-                  <span className="text-[var(--snt-text-muted)]">Readiness State</span>
-                  <span className="font-mono text-[var(--snt-text-primary)]">
-                    {capabilities?.readinessLabel ?? 'Not configured'}
-                  </span>
-                </div>
-                <div className="flex justify-between border-b border-[var(--snt-border)] pb-2">
-                  <span className="text-[var(--snt-text-muted)]">PayPal Client ID</span>
-                  <span className="font-mono text-[var(--snt-text-primary)]">
-                    {payPalPublicConfig.mismatchError
-                      ? 'Mismatch (VITE vs Server)'
-                      : payPalPublicConfig.clientId || capabilities?.clientIdConfigured
-                        ? 'Configured'
-                        : 'Missing'}
-                  </span>
-                </div>
-                <div className="flex justify-between border-b border-[var(--snt-border)] pb-2">
-                  <span className="text-[var(--snt-text-muted)]">PayPal REST Secret</span>
-                  <span className="font-mono text-[var(--snt-text-primary)]">
-                    {capabilities?.clientSecretConfigured ? 'Configured' : 'Missing'}
-                  </span>
-                </div>
-                <div className="flex justify-between border-b border-[var(--snt-border)] pb-2">
-                  <span className="text-[var(--snt-text-muted)]">PayPal Webhook ID</span>
-                  <span className="font-mono text-[var(--snt-text-primary)]">
-                    {capabilities?.webhookIdConfigured
-                      ? `Configured (${capabilities.webhookRegistration?.source ?? 'env'})`
-                      : 'Missing'}
-                  </span>
-                </div>
-                <div className="flex justify-between border-b border-[var(--snt-border)] pb-2">
-                  <span className="text-[var(--snt-text-muted)]">Persistence Store</span>
-                  <span className="font-mono text-[var(--snt-text-primary)]">
-                    {capabilities?.persistenceMode === 'netlify_blobs'
-                      ? 'Netlify Blobs (Durable)'
-                      : capabilities?.persistenceMode === 'ephemeral_tmp'
-                        ? 'Serverless /tmp (Configure Blobs)'
-                        : 'Local Disk Snapshot'}
-                  </span>
-                </div>
-                {catalogReport && (
+                <div className="space-y-2.5 text-xs">
                   <div className="flex justify-between border-b border-[var(--snt-border)] pb-2">
-                    <span className="text-[var(--snt-text-muted)]">OAuth &amp; Verification</span>
-                    <span className="font-mono text-[var(--snt-text-primary)]">
-                      {catalogReport.oauthVerified
-                        ? checkoutArchitecture === 'hosted_buttons'
-                          ? `OAuth Verified (${catalogReport.webhookStatus})`
-                          : `Supported (${catalogReport.discoveredPlanCount} plans)`
-                        : 'Unverified'}
+                    <span className="text-[var(--snt-text-muted)]">Billing Provider</span>
+                    <span className="font-mono font-semibold text-[var(--snt-text-primary)]">
+                      PayPal
                     </span>
                   </div>
-                )}
-              </div>
+                  <div className="flex justify-between border-b border-[var(--snt-border)] pb-2">
+                    <span className="text-[var(--snt-text-muted)]">Environment</span>
+                    <span className="font-mono uppercase text-[var(--snt-text-primary)]">
+                      {capabilities?.environment ?? payPalPublicConfig.environment}
+                    </span>
+                  </div>
+                  <div className="flex justify-between border-b border-[var(--snt-border)] pb-2">
+                    <span className="text-[var(--snt-text-muted)]">Readiness State</span>
+                    <span className="font-mono text-[var(--snt-text-primary)]">
+                      {sanitizeUiBillingText(
+                        capabilities?.readinessLabel,
+                        capabilities?.commercial.purchasingEnabled ? 'Checkout Ready' : 'Verification Incomplete'
+                      )}
+                    </span>
+                  </div>
+                  <div className="flex justify-between border-b border-[var(--snt-border)] pb-2">
+                    <span className="text-[var(--snt-text-muted)]">PayPal Client Config</span>
+                    <span className="font-mono text-[var(--snt-text-primary)]">
+                      {payPalPublicConfig.mismatchError
+                        ? 'Configuration Mismatch'
+                        : payPalPublicConfig.clientId || capabilities?.clientIdConfigured
+                          ? 'Configured'
+                          : 'Missing'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between border-b border-[var(--snt-border)] pb-2">
+                    <span className="text-[var(--snt-text-muted)]">Server Verification</span>
+                    <span className="font-mono text-[var(--snt-text-primary)]">
+                      {capabilities?.clientSecretConfigured && capabilities?.webhookIdConfigured
+                        ? 'Configured'
+                        : 'Incomplete'}
+                    </span>
+                  </div>
+                  {catalogReport && (
+                    <div className="flex justify-between border-b border-[var(--snt-border)] pb-2">
+                      <span className="text-[var(--snt-text-muted)]">OAuth &amp; Verification</span>
+                      <span className="font-mono text-[var(--snt-text-primary)]">
+                        {catalogReport.oauthVerified
+                          ? checkoutArchitecture === 'hosted_buttons'
+                            ? `OAuth Verified (${catalogReport.webhookStatus})`
+                            : `Supported (${catalogReport.discoveredPlanCount} plans)`
+                          : 'Unverified'}
+                      </span>
+                    </div>
+                  )}
+                </div>
 
-              {isAdmin && (
                 <div className="flex flex-wrap gap-2 pt-1">
                   {checkoutArchitecture === 'subscriptions_api' && (
                     <button
@@ -1586,42 +1570,36 @@ export function BillingView({
                       : 'Register Webhook'}
                   </button>
                 </div>
-              )}
 
-              <div className="space-y-2">
-                <p className="text-xs text-[var(--snt-text-muted)]">Enabled Payment Methods</p>
-                <div className="flex flex-wrap gap-2">
-                  {(capabilities?.supportedPaymentMethods ?? []).length === 0 ? (
-                    <span className="text-xs text-[var(--snt-text-muted)]">No methods configured.</span>
-                  ) : (
-                    capabilities!.supportedPaymentMethods.map((method) => (
-                      <span
-                        key={method}
-                        className="px-2.5 py-1 text-xs font-mono bg-[var(--snt-bg-surface)] border border-[var(--snt-border-strong)] rounded text-[var(--snt-text-primary)]"
-                      >
-                        {normalizePaymentMethodLabel(method)}
-                      </span>
-                    ))
-                  )}
+                <div className="space-y-2">
+                  <p className="text-xs text-[var(--snt-text-muted)]">Enabled Payment Methods</p>
+                  <div className="flex flex-wrap gap-2">
+                    {(capabilities?.supportedPaymentMethods ?? []).length === 0 ? (
+                      <span className="text-xs text-[var(--snt-text-muted)]">No methods configured.</span>
+                    ) : (
+                      capabilities!.supportedPaymentMethods.map((method) => (
+                        <span
+                          key={method}
+                          className="px-2.5 py-1 text-xs font-mono bg-[var(--snt-bg-surface)] border border-[var(--snt-border-strong)] rounded text-[var(--snt-text-primary)]"
+                        >
+                          {normalizePaymentMethodLabel(method)}
+                        </span>
+                      ))
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <div className="lg:col-span-7 bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-lg overflow-hidden">
-              <div className="px-5 py-4 border-b border-[var(--snt-border)] flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="font-display text-sm font-semibold text-[var(--snt-text-primary)]">
-                    {checkoutArchitecture === 'hosted_buttons'
-                      ? 'PayPal Hosted Button Mapping'
-                      : 'PayPal Plan ID Mapping'}
-                  </h2>
-                  <p className="text-xs text-[var(--snt-text-secondary)]">
-                    {checkoutArchitecture === 'hosted_buttons'
-                      ? 'Configured PayPal Hosted Button IDs for Starter, Professional, and Company tiers (separate from Subscriptions REST P-... IDs).'
-                      : 'Environment variable or PayPal catalog mapping for Starter, Professional, and Company PayPal Subscription Plans.'}
-                  </p>
-                </div>
-                {isAdmin && (
+              <div className="lg:col-span-7 bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-lg overflow-hidden">
+                <div className="px-5 py-4 border-b border-[var(--snt-border)] flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-sm font-semibold text-[var(--snt-text-primary)]">
+                      PayPal Catalog Mapping
+                    </h2>
+                    <p className="text-xs text-[var(--snt-text-secondary)]">
+                      Server-verified billing catalog readiness for Starter, Professional, and Company tiers.
+                    </p>
+                  </div>
                   <button
                     type="button"
                     disabled={busyAction !== null}
@@ -1634,109 +1612,102 @@ export function BillingView({
                         ? 'Verify PayPal Configuration'
                         : 'Verify PayPal Plans'}
                   </button>
-                )}
-              </div>
-              <div className="overflow-x-auto">
-                {checkoutArchitecture === 'hosted_buttons' ? (
-                  <table className="w-full text-left text-xs border-collapse">
-                    <thead>
-                      <tr className="border-b border-[var(--snt-border)] bg-[var(--snt-bg-table-head)] text-[11px] text-[var(--snt-text-muted)]">
-                        <th className="py-2.5 px-3 font-medium">Plan</th>
-                        <th className="py-2.5 px-3 font-medium">Rate</th>
-                        <th className="py-2.5 px-3 font-medium">Button ID</th>
-                        <th className="py-2.5 px-3 font-medium">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--snt-border)]">
-                      {hostedButtonMappings.map((btn) => (
-                        <tr key={`${btn.planId}_${btn.cadence}`} className="hover:bg-[var(--snt-bg-hover)]">
-                          <td className="py-2.5 px-3 font-mono text-[var(--snt-text-primary)] whitespace-nowrap">
-                            {btn.planLabel} ({btn.cadence})
-                          </td>
-                          <td className="py-2.5 px-3 font-mono text-[var(--snt-text-secondary)] whitespace-nowrap">
-                            {btn.priceLabel}
-                          </td>
-                          <td className="py-2.5 px-3 font-mono text-[var(--snt-text-primary)] whitespace-nowrap">
-                            {btn.hostedButtonId}
-                          </td>
-                          <td className="py-2.5 px-3 font-mono whitespace-nowrap">
-                            {payPalPublicConfig.mismatchError ? (
-                              <span
-                                className="text-[var(--snt-crit-text)]"
-                                title={payPalPublicConfig.mismatchError}
-                              >
-                                Client ID Mismatch
-                              </span>
-                            ) : payPalPublicConfig.clientId && capabilities?.hostedButtons?.enabled ? (
-                              <span className="text-[var(--snt-ok-text)]">
-                                Ready ({capabilities.environment})
-                              </span>
-                            ) : (
-                              <span
-                                className="text-[var(--snt-warn-text)]"
-                                title="Configure PAYPAL_CLIENT_ID or VITE_PAYPAL_CLIENT_ID"
-                              >
-                                Needs Client ID
-                              </span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                ) : (
-                  <table className="w-full text-left text-xs border-collapse">
-                    <thead>
-                      <tr className="border-b border-[var(--snt-border)] bg-[var(--snt-bg-table-head)] text-[11px] text-[var(--snt-text-muted)]">
-                        <th className="py-2.5 px-4 font-medium">Plan</th>
-                        <th className="py-2.5 px-4 font-medium">Env Var</th>
-                        <th className="py-2.5 px-4 font-medium">PayPal Plan ID</th>
-                        <th className="py-2.5 px-4 font-medium">Catalog Check</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--snt-border)]">
-                      {planMappings.map((entry) => (
-                        <tr key={`${entry.planId}_${entry.cadence}`} className="hover:bg-[var(--snt-bg-hover)]">
-                          <td className="py-2.5 px-4 font-mono text-[var(--snt-text-primary)] whitespace-nowrap">
-                            {entry.planId} ({entry.cadence})
-                          </td>
-                          <td className="py-2.5 px-4 font-mono text-[var(--snt-text-secondary)] whitespace-nowrap">
-                            {entry.envVar}
-                          </td>
-                          <td className="py-2.5 px-4 font-mono text-[var(--snt-text-primary)] whitespace-nowrap">
-                            {entry.planIdMasked ?? 'Unset'}
-                          </td>
-                          <td className="py-2.5 px-4 font-mono whitespace-nowrap">
-                            {entry.verifiedWithPayPal ? (
-                              <span className="text-[var(--snt-ok-text)]">
-                                Verified {entry.paypalAmountCents !== null ? formatUsdCents(entry.paypalAmountCents, entry.paypalCurrency || 'USD') : ''}
-                              </span>
-                            ) : entry.verificationError ? (
-                              <span className="text-[var(--snt-crit-text)]" title={entry.verificationError}>
-                                {entry.verificationError}
-                              </span>
-                            ) : entry.configured ? (
-                              <span className="text-[var(--snt-text-secondary)]">Configured (unverified)</span>
-                            ) : (
-                              <span className="text-[var(--snt-warn-text)]">Missing</span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-              {planMappings.some((m) => Boolean(m.verificationError)) && (
-                <div className="px-5 py-3 border-t border-[var(--snt-border)] bg-[var(--snt-crit-bg)] text-[11px] text-[var(--snt-crit-text)]">
-                  {planMappings
-                    .filter((m) => m.verificationError)
-                    .map((m) => `${m.envVar}: ${m.verificationError}`)
-                    .join(' · ')}
                 </div>
-              )}
+                <div className="overflow-x-auto">
+                  {checkoutArchitecture === 'hosted_buttons' ? (
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className="border-b border-[var(--snt-border)] bg-[var(--snt-bg-table-head)] text-[11px] text-[var(--snt-text-muted)]">
+                          <th className="py-2.5 px-3 font-medium">Plan</th>
+                          <th className="py-2.5 px-3 font-medium">Rate</th>
+                          <th className="py-2.5 px-3 font-medium">Mapping</th>
+                          <th className="py-2.5 px-3 font-medium">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--snt-border)]">
+                        {hostedButtonMappings.map((btn) => (
+                          <tr key={`${btn.planId}_${btn.cadence}`} className="hover:bg-[var(--snt-bg-hover)]">
+                            <td className="py-2.5 px-3 font-mono text-[var(--snt-text-primary)] whitespace-nowrap">
+                              {btn.planLabel} ({btn.cadence})
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-[var(--snt-text-secondary)] whitespace-nowrap">
+                              {btn.priceLabel}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-[var(--snt-text-secondary)] whitespace-nowrap">
+                              {btn.configured ? 'Configured' : 'Missing'}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono whitespace-nowrap">
+                              {payPalPublicConfig.mismatchError ? (
+                                <span
+                                  className="text-[var(--snt-crit-text)]"
+                                  title={payPalPublicConfig.mismatchError}
+                                >
+                                  Client ID Mismatch
+                                </span>
+                              ) : payPalPublicConfig.clientId && capabilities?.commercial?.purchasingEnabled ? (
+                                <span className="text-[var(--snt-ok-text)]">
+                                  Ready ({capabilities.environment})
+                                </span>
+                              ) : (
+                                <span className="text-[var(--snt-warn-text)]">
+                                  Needs Verification
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  ) : (
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className="border-b border-[var(--snt-border)] bg-[var(--snt-bg-table-head)] text-[11px] text-[var(--snt-text-muted)]">
+                          <th className="py-2.5 px-4 font-medium">Plan</th>
+                          <th className="py-2.5 px-4 font-medium">PayPal Plan ID</th>
+                          <th className="py-2.5 px-4 font-medium">Catalog Check</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--snt-border)]">
+                        {planMappings.map((entry) => (
+                          <tr key={`${entry.planId}_${entry.cadence}`} className="hover:bg-[var(--snt-bg-hover)]">
+                            <td className="py-2.5 px-4 font-mono text-[var(--snt-text-primary)] whitespace-nowrap">
+                              {entry.planId} ({entry.cadence})
+                            </td>
+                            <td className="py-2.5 px-4 font-mono text-[var(--snt-text-primary)] whitespace-nowrap">
+                              {entry.planIdMasked ?? 'Unset'}
+                            </td>
+                            <td className="py-2.5 px-4 font-mono whitespace-nowrap">
+                              {entry.verifiedWithPayPal ? (
+                                <span className="text-[var(--snt-ok-text)]">
+                                  Verified {entry.paypalAmountCents !== null ? formatUsdCents(entry.paypalAmountCents, entry.paypalCurrency || 'USD') : ''}
+                                </span>
+                              ) : entry.verificationError ? (
+                                <span className="text-[var(--snt-crit-text)]" title={entry.verificationError}>
+                                  {entry.verificationError}
+                                </span>
+                              ) : entry.configured ? (
+                                <span className="text-[var(--snt-text-secondary)]">Configured (unverified)</span>
+                              ) : (
+                                <span className="text-[var(--snt-warn-text)]">Missing</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+                {planMappings.some((m) => Boolean(m.verificationError)) && (
+                  <div className="px-5 py-3 border-t border-[var(--snt-border)] bg-[var(--snt-crit-bg)] text-[11px] text-[var(--snt-crit-text)]">
+                    {planMappings
+                      .filter((m) => m.verificationError)
+                      .map((m) => `${m.planId} (${m.cadence}): ${m.verificationError}`)
+                      .join(' · ')}
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Manual PayPal Payment / Order / Subscription Verification (Server-Verified Only) */}
           {isAdmin && (
@@ -1747,7 +1718,7 @@ export function BillingView({
                     Server-Side PayPal Payment Verification
                   </h2>
                   <p className="text-xs text-[var(--snt-text-secondary)]">
-                    Verify a completed PayPal Hosted Button Order/Capture ID or Subscriptions ID (<span className="font-mono">I-...</span>) directly against PayPal REST API before unlocking workspace entitlements.
+                    Verify a completed PayPal Order/Capture ID or Subscriptions ID (<span className="font-mono">I-...</span>) directly against PayPal REST API before unlocking workspace entitlements.
                   </p>
                 </div>
               </div>
@@ -1940,14 +1911,6 @@ export function BillingView({
                   {checkoutDraft.cadence}
                 </span>
               </div>
-              {checkoutArchitecture === 'hosted_buttons' && (
-                <div className="flex justify-between">
-                  <span className="text-[var(--snt-text-secondary)]">PayPal Hosted Button ID</span>
-                  <span className="font-mono text-[var(--snt-text-primary)]">
-                    {resolveHostedButtonForPlanCard(checkoutDraft.planId, checkoutDraft.cadence).hostedButtonId}
-                  </span>
-                </div>
-              )}
               <div className="flex justify-between">
                 <span className="text-[var(--snt-text-secondary)]">Subtotal</span>
                 <span className="font-mono text-[var(--snt-text-primary)] tabular-nums">
@@ -2020,8 +1983,10 @@ export function BillingView({
               </div>
             ) : capabilities && !capabilities.commercial.purchasingEnabled ? (
               <div className="rounded-md border border-[var(--snt-warn-border)] bg-[var(--snt-warn-bg)] px-3.5 py-2.5 text-xs text-[var(--snt-warn-text)]">
-                {capabilities.commercial.purchasingBlockedReason ||
-                  'PayPal Checkout requires PAYPAL_CLIENT_ID matching the active PayPal environment.'}
+                {sanitizeUiBillingText(
+                  capabilities.commercial.purchasingBlockedReason,
+                  'PayPal Checkout is temporarily unavailable. Please try again later.'
+                )}
               </div>
             ) : !capabilities && billingCatalogError ? (
               <div
@@ -2032,7 +1997,7 @@ export function BillingView({
               </div>
             ) : null}
 
-            {/* Unified PayPal Hosted Buttons Checkout inside Review Modal */}
+            {/* PayPal Checkout Panel inside Review Modal */}
             {!payPalPublicConfig.mismatchError &&
               isAdmin &&
               checkoutStrategy.mode === 'paypal_hosted_buttons' && (
@@ -2044,13 +2009,6 @@ export function BillingView({
                     environment={checkoutStrategy.environment}
                     variant="theme"
                   />
-                  {capabilities?.hostedButtons && !capabilities.hostedButtons.serverVerificationReady && (
-                    <div className="rounded-md border border-[var(--snt-warn-border)] bg-[var(--snt-warn-bg)] px-3.5 py-2.5 text-[11px] text-[var(--snt-warn-text)]">
-                      Server-side PayPal REST verification is incomplete: configure{' '}
-                      <span className="font-mono">PAYPAL_CLIENT_SECRET</span> and{' '}
-                      <span className="font-mono">PAYPAL_WEBHOOK_ID</span> so confirmed PayPal order/capture webhooks can activate workspace entitlements automatically.
-                    </div>
-                  )}
                 </div>
               )}
 
@@ -2162,9 +2120,7 @@ export function BillingView({
             </div>
 
             <p className="text-xs text-[var(--snt-text-secondary)] leading-relaxed">
-              {sub?.providerSubscriptionId && !/^I-/i.test(sub.providerSubscriptionId)
-                ? 'Canceling immediately revokes active Hosted Button workspace entitlements and locks new agent registration.'
-                : 'Canceling calls PayPal Subscriptions API to terminate recurring billing immediately and locks new agent registration for this workspace.'}
+              Canceling immediately stops recurring billing, revokes active paid entitlements, and locks new agent registration for this workspace.
             </p>
 
             <div>

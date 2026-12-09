@@ -30,13 +30,18 @@ function makeEvent(params: {
   headers?: Record<string, string>;
   body?: unknown;
   rawBodyString?: string;
+  isBase64Encoded?: boolean;
 }): HandlerEvent {
-  const body =
+  const rawBody =
     params.rawBodyString !== undefined
       ? params.rawBodyString
       : params.body !== undefined
         ? JSON.stringify(params.body)
         : null;
+  const body =
+    rawBody !== null && params.isBase64Encoded
+      ? Buffer.from(rawBody, 'utf8').toString('base64')
+      : rawBody;
   const queryStringParameters: Record<string, string> = {};
   if (params.rawQuery) {
     const sp = new URLSearchParams(params.rawQuery);
@@ -57,7 +62,7 @@ function makeEvent(params: {
     queryStringParameters,
     multiValueQueryStringParameters: {},
     body,
-    isBase64Encoded: false,
+    isBase64Encoded: Boolean(params.isBase64Encoded),
   };
 }
 
@@ -161,12 +166,12 @@ async function run() {
   const catJson = JSON.parse(catRes.body || '{}') as {
     capabilities: {
       environment: string;
-      persistenceMode: string;
+      persistenceMode?: string;
       commercial: { allRequiredPlanIdsConfigured: boolean; purchasingEnabled: boolean };
     };
   };
   assert.equal(catJson.capabilities.environment, 'production');
-  assert.equal(catJson.capabilities.persistenceMode, 'netlify_blobs');
+  assert.equal(catJson.capabilities.persistenceMode, undefined);
   assert.equal(catJson.capabilities.commercial.allRequiredPlanIdsConfigured, true);
   assert.equal(catJson.capabilities.commercial.purchasingEnabled, true);
 
@@ -209,6 +214,7 @@ async function run() {
   const whReactRes = await invoke({
     httpMethod: 'POST',
     path: '/.netlify/functions/api/v1/billing/webhooks/paypal',
+    isBase64Encoded: true,
     headers: {
       'paypal-transmission-id': `tx_nf_react_${now}`,
       'paypal-transmission-time': new Date(now + 1000).toISOString(),

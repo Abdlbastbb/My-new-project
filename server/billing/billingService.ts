@@ -27,6 +27,7 @@ import {
   BillingConfigurationError,
   PayPalProviderAdapter,
   getBillingConfigFromEnv,
+  sanitizeCapabilitiesForPublic,
   type VerifiedBillingWebhookEvent,
 } from './providers.ts';
 
@@ -92,13 +93,33 @@ export class BillingService {
 
   getCatalog() {
     const cfg = this.getConfig();
-    const capabilities = this.getCapabilities();
-    const plans = BILLING_PLANS.map((plan) => ({
-      ...plan,
-      trialAllowed: plan.id === 'COMPANY' && capabilities.companyTrialEnabled,
-      monthlyPricing: computePlanPricing(plan.id, 'monthly'),
-      annualPricing: computePlanPricing(plan.id, 'annual'),
-    }));
+    const rawCapabilities = this.getCapabilities();
+    const capabilities = sanitizeCapabilitiesForPublic(rawCapabilities);
+    const plans = BILLING_PLANS.map((plan) => {
+      let purchasable = rawCapabilities.commercial.purchasingEnabled;
+      if (rawCapabilities.checkoutArchitecture === 'subscriptions_api') {
+        const planMappings = rawCapabilities.commercial.planMappings.filter(
+          (m) => m.planId === plan.id
+        );
+        purchasable =
+          rawCapabilities.commercial.purchasingEnabled &&
+          planMappings.length > 0 &&
+          planMappings.every(
+            (m) =>
+              m.configured &&
+              !m.verificationError &&
+              m.matchesProposedPrice !== false &&
+              (m.paypalPlanStatus == null || m.paypalPlanStatus === 'ACTIVE')
+          );
+      }
+      return {
+        ...plan,
+        purchasable,
+        trialAllowed: plan.id === 'COMPANY' && capabilities.companyTrialEnabled,
+        monthlyPricing: computePlanPricing(plan.id, 'monthly'),
+        annualPricing: computePlanPricing(plan.id, 'annual'),
+      };
+    });
     return {
       currency: cfg.currency,
       trialDays: capabilities.companyTrialEnabled ? capabilities.companyTrialDays : 0,
@@ -376,14 +397,18 @@ export class BillingService {
     org: BillingHostOrgContext,
     actorUid: string,
     actorEmail: string,
-    nowMs = Date.now()
+    nowMs = Date.now(),
+    opts?: { includeAdminDiagnostics?: boolean }
   ) {
     this.refreshSubscriptionLifecycle(org, nowMs);
     const sub = org.billing.subscription;
     const entitlements = evaluateSubscriptionEntitlements(sub, org.organization.plan, nowMs);
     const trialCountdown = computeRemainingTrialMs(sub, nowMs);
     const eligibility = this.checkTrialEligibility(org, actorUid, actorEmail);
-    const capabilities = this.getCapabilities();
+    const rawCapabilities = this.getCapabilities();
+    const capabilities = opts?.includeAdminDiagnostics
+      ? rawCapabilities
+      : sanitizeCapabilitiesForPublic(rawCapabilities);
     const pendingCheckout =
       Array.from(org.billing.checkoutSessions.values())
         .filter((s) => s.status === 'pending' && s.expiresAtMs > nowMs)
@@ -786,6 +811,21 @@ export class BillingService {
       await params.ensurePaymentUnclaimed(candidateRefs);
     }
 
+    const refundedPriorMatch = params.org.billing.invoices.some(
+      (inv) =>
+        inv.status === 'refunded' &&
+        (inv.providerInvoiceId === details.orderId ||
+          (details.captureId && inv.providerInvoiceId === details.captureId) ||
+          inv.subscriptionId === details.orderId)
+    );
+    if (refundedPriorMatch) {
+      throw new BillingConfigurationError(
+        'PAYMENT_REFUNDED',
+        'This PayPal payment has been refunded or reversed and cannot activate a subscription.',
+        409
+      );
+    }
+
     const sub = params.org.billing.subscription;
     if (!details.isCompleted) {
       return {
@@ -801,7 +841,7 @@ export class BillingService {
     if (details.currency !== 'USD' || !details.planId || !details.cadence) {
       throw new BillingConfigurationError(
         'UNMAPPED_PAYPAL_PAYMENT',
-        `Completed PayPal payment (${details.amountCents !== null ? (details.amountCents / 100).toFixed(2) : 'unknown'} ${details.currency}) does not match any active SENTINEL Hosted Button price ($39, $129, $1,290, or $3,600 USD).`,
+        `Completed PayPal payment (${details.amountCents !== null ? (details.amountCents / 100).toFixed(2) : 'unknown'} ${details.currency}) does not match any active SENTINEL tier ($39, $129, $1,290, or $3,600 USD).`,
         400
       );
     }
@@ -1406,9 +1446,25 @@ export class BillingService {
           summary = `Recorded non-completed PayPal payment event (${verified.rawEventType}); paid access remains inactive until completion.`;
           break;
         }
+        const isOneTimeCaptureOrOrder =
+          verified.rawEventType === 'PAYMENT.CAPTURE.COMPLETED' ||
+          verified.rawEventType === 'CHECKOUT.ORDER.COMPLETED';
+        if (isOneTimeCaptureOrOrder && (!verified.planId || !verified.cadence || verified.currency !== 'USD')) {
+          summary = `Ignored unmapped PayPal payment (${verified.rawEventType}, ${verified.amountCents ?? 'unknown'} ${verified.currency || 'USD'}); exact plan amount did not match.`;
+          break;
+        }
         const effectivePlan = sub.pendingPlanId ?? targetPlan;
         const spec = getBillingPlanSpec(effectivePlan);
         const pricing = computePlanPricing(effectivePlan, targetCadence);
+        if (
+          verified.currency !== 'USD' ||
+          (typeof verified.amountCents === 'number' &&
+            pricing.billedAmountCents != null &&
+            verified.amountCents < pricing.billedAmountCents)
+        ) {
+          summary = `Ignored underpaid or non-USD PayPal payment (${verified.rawEventType}, ${verified.amountCents ?? 'unknown'} ${verified.currency || 'USD'}).`;
+          break;
+        }
         sub.planId = effectivePlan;
         sub.pendingPlanId = null;
         sub.cadence = targetCadence;

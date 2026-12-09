@@ -31,6 +31,7 @@ import {
   resolvePayPalEnvironment,
   resolvePayPalReadiness,
   readEnvTrimmed,
+  sanitizeCapabilitiesForPublic,
 } from '../../server/billing/providers';
 import { normalizeNetlifyPath } from '../../netlify/functions/api';
 import {
@@ -1336,7 +1337,7 @@ test('Hosted Buttons mode enables checkout cleanly without P-* plan IDs and reje
       assert.equal(caps.checkoutArchitecture, 'hosted_buttons');
       assert.equal(caps.commercial.purchasingEnabled, true);
       assert.equal(caps.hostedButtons?.enabled, true);
-      assert.equal(caps.hostedButtons?.buttons.length, 4);
+      assert.equal(caps.hostedButtons?.buttons?.length, 4);
       const starterMap = caps.commercial.planMappings.find(
         (m) => m.envVar === 'PAYPAL_PLAN_STARTER_MONTHLY'
       );
@@ -2081,5 +2082,179 @@ test('Quoted Netlify PayPal env vars normalize cleanly and Netlify Function path
   assert.equal(
     normalizeNetlifyPath('/.netlify/functions/api/sentinel-enforcement-protocol.json'),
     '/.well-known/sentinel-enforcement-protocol.json'
+  );
+});
+
+test('Security hardening: Hosted Buttons fails closed without server verification secrets, public capabilities omit internal metadata, unmapped/non-settled webhooks fail safely, and refunded orders cannot re-verify', async () => {
+  // 1. Hosted Buttons MUST disable purchasing if PAYPAL_CLIENT_SECRET or PAYPAL_WEBHOOK_ID is missing
+  await withSavedEnv(
+    {
+      ...VALID_PAYPAL_ENV,
+      PAYPAL_ENVIRONMENT: 'production',
+      PAYPAL_CLIENT_SECRET: undefined,
+      PAYPAL_WEBHOOK_ID: '3YV738650S732724E',
+      PAYPAL_PLAN_STARTER_MONTHLY: undefined,
+      PAYPAL_PLAN_PRO_MONTHLY: undefined,
+      PAYPAL_PLAN_PRO_ANNUAL: undefined,
+      PAYPAL_PLAN_COMPANY_ANNUAL: undefined,
+    },
+    () => {
+      const adapter = new PayPalProviderAdapter();
+      const caps = adapter.getCapabilities({
+        trialDays: 7,
+        annualDiscountPct: 17,
+        defaultTrialMode: 'payment_method_required',
+        isServerless: true,
+      });
+      assert.equal(caps.commercial.purchasingEnabled, false);
+      assert.equal(caps.hostedButtons?.serverVerificationReady, false);
+
+      // Public sanitization omits persistenceMode, secret/webhook flags, buttons, plan mappings, env var names, and paypalClientId when blocked
+      const pub = sanitizeCapabilitiesForPublic(caps);
+      assert.equal(pub.persistenceMode, undefined);
+      assert.equal(pub.clientSecretConfigured, undefined);
+      assert.equal(pub.webhookIdConfigured, undefined);
+      assert.equal(pub.webhookRegistration, undefined);
+      assert.equal(pub.hostedButtons?.buttons, undefined);
+      assert.equal(pub.commercial.planMappings.length, 0);
+      assert.equal(pub.paypalClientId, null);
+      assert.equal(/PAYPAL_CLIENT_SECRET|PAYPAL_WEBHOOK_ID/.test(pub.commercial.purchasingBlockedReason || ''), false);
+    }
+  );
+
+  // 2. Webhook unmapped capture amount ($1.00), non-settled CHECKOUT.ORDER.COMPLETED (APPROVED), and refunded order re-verification block
+  await withSavedEnv(
+    {
+      ...VALID_PAYPAL_ENV,
+      PAYPAL_ENVIRONMENT: 'production',
+      PAYPAL_WEBHOOK_ID: '3YV738650S732724E',
+      PAYPAL_PLAN_STARTER_MONTHLY: undefined,
+      PAYPAL_PLAN_PRO_MONTHLY: undefined,
+      PAYPAL_PLAN_PRO_ANNUAL: undefined,
+      PAYPAL_PLAN_COMPANY_ANNUAL: undefined,
+    },
+    async () => {
+      const fakeFetch: typeof fetch = async (input) => {
+        const parsed = new URL(typeof input === 'string' ? input : input.toString());
+        if (parsed.pathname === '/v1/oauth2/token') {
+          return makeJsonResponse(200, { access_token: 'pp_tok_sec', expires_in: 3600 });
+        }
+        if (parsed.pathname === '/v1/notifications/verify-webhook-signature') {
+          return makeJsonResponse(200, { verification_status: 'SUCCESS' });
+        }
+        if (parsed.pathname === '/v1/notifications/webhooks') {
+          return makeJsonResponse(403, { message: 'Forbidden' });
+        }
+        if (parsed.pathname === '/v2/checkout/orders/ORD_REFUNDED_ALREADY') {
+          return makeJsonResponse(200, {
+            id: 'ORD_REFUNDED_ALREADY',
+            status: 'COMPLETED',
+            purchase_units: [
+              {
+                custom_id: 'org_sec_1',
+                payments: {
+                  captures: [
+                    {
+                      id: 'CAP_REFUNDED_ALREADY',
+                      status: 'COMPLETED',
+                      amount: { value: '39.00', currency_code: 'USD' },
+                    },
+                  ],
+                },
+              },
+            ],
+          });
+        }
+        return makeJsonResponse(404, { message: 'Not Found' });
+      };
+
+      const adapter = new PayPalProviderAdapter({ fetchImpl: fakeFetch });
+      const report = await adapter.verifyCatalogPlans({ originUrl: 'https://sentinelsoftware.netlify.app' });
+      assert.equal(report.webhookStatus, 'unverified');
+
+      const svc = new BillingService(() => adapter);
+      const org = makeOrg('org_sec_1', 'STARTER');
+      const ctx = {
+        organization: org,
+        agentCount: 1,
+        memberCount: 1,
+        billing: svc.createOrgBillingState(org, undefined, 'none'),
+      };
+
+      const ts = 1_770_000_000_000;
+      const sendWh = (evt: Record<string, any>) =>
+        svc.processWebhookRequest({
+          rawBody: JSON.stringify({ create_time: new Date(ts).toISOString(), ...evt }),
+          headers: {
+            'paypal-transmission-id': `tx_${evt.id}`,
+            'paypal-transmission-time': new Date(ts).toISOString(),
+            'paypal-transmission-sig': 'SIG',
+            'paypal-cert-url': 'https://api.paypal.com/v1/notifications/certs/CERT-LIVE-1',
+            'paypal-auth-algo': 'SHA256withRSA',
+          },
+          resolveOrg: (id) => (id === org.id ? ctx : undefined),
+          resolveOrgByProviderRefs: () => undefined,
+          appendOrgAudit: async () => {},
+          nowMs: ts,
+        });
+
+      // Non-settled CHECKOUT.ORDER.COMPLETED with status='APPROVED' must NOT activate
+      await sendWh({
+        id: 'EVT_SEC_APPROVED_ORDER',
+        event_type: 'CHECKOUT.ORDER.COMPLETED',
+        resource: {
+          id: 'ORD_UNSETTLED_APPROVED',
+          status: 'APPROVED',
+          custom_id: org.id,
+          purchase_units: [{ amount: { value: '39.00', currency_code: 'USD' } }],
+        },
+      });
+      assert.equal(ctx.billing.subscription.status, 'none');
+
+      // Unmapped $1.00 capture must NOT fall back to activating STARTER
+      await sendWh({
+        id: 'EVT_SEC_PENNY_CAPTURE',
+        event_type: 'PAYMENT.CAPTURE.COMPLETED',
+        resource: {
+          id: 'CAP_PENNY_1',
+          status: 'COMPLETED',
+          custom_id: org.id,
+          amount: { value: '1.00', currency_code: 'USD' },
+        },
+      });
+      assert.equal(ctx.billing.subscription.status, 'none');
+
+      // Refunded capture recorded on org cannot be re-verified to reactivate entitlements
+      ctx.billing.invoices.push({
+        id: 'inv_ref_1',
+        orgId: org.id,
+        provider: 'paypal',
+        providerInvoiceId: 'CAP_REFUNDED_ALREADY',
+        subscriptionId: 'ORD_REFUNDED_ALREADY',
+        planId: 'STARTER',
+        cadence: 'monthly',
+        amountCents: 3900,
+        currency: 'USD',
+        status: 'refunded',
+        description: 'Refunded order',
+        periodStartMs: ts - 1000,
+        periodEndMs: ts + 1000,
+        createdAtMs: ts,
+        refundedAmountCents: 3900,
+        paymentMethodSummary: 'PayPal',
+      });
+
+      await assert.rejects(
+        () =>
+          svc.verifyAndSyncPayPalOrder({
+            org: ctx,
+            orderOrCaptureId: 'ORD_REFUNDED_ALREADY',
+            actorUid: 'uid_a',
+            actorEmail: 'a@example.com',
+            audit: async () => {},
+          }),
+        (e: unknown) => e instanceof BillingConfigurationError && e.status === 409 && e.code === 'PAYMENT_REFUNDED'
+      );
+    }
   );
 });

@@ -92,7 +92,7 @@ export function resolveHostedButtonSpecByAmountCents(
 }
 
 export const HOSTED_BUTTON_SERVER_VERIFICATION_NOTICE =
-  'Payment through PayPal Hosted Buttons does not automatically activate workspace subscriptions or entitlements until verified by the server.';
+  'Payment does not automatically activate workspace subscriptions or entitlements until verified by the server.';
 
 export function getPayPalHostedButtonSpec(
   planId: SaasPlanId,
@@ -148,7 +148,7 @@ export function resolvePayPalPublicClientConfig(input: {
       clientId: null,
       environment: input.environment === 'sandbox' ? 'sandbox' : 'production',
       mismatchError:
-        'Frontend VITE_PAYPAL_CLIENT_ID does not match server PAYPAL_CLIENT_ID. Align both Client IDs to the same PayPal app and environment.',
+        'PayPal checkout configuration mismatch detected. Please contact an administrator.',
     };
   }
 

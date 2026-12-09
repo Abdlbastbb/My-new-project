@@ -59,14 +59,10 @@ export function PayPalHostedButtonPanel({
         handle = rendered;
         setStatus('ready');
       })
-      .catch((err) => {
+      .catch(() => {
         if (cancelled) return;
         setStatus('error');
-        setErrorMessage(
-          err instanceof Error
-            ? err.message
-            : 'Unable to load PayPal Hosted Button in this browser.'
-        );
+        setErrorMessage('Unable to load PayPal checkout in this browser. Please refresh and try again.');
       });
 
     return () => {
@@ -81,7 +77,6 @@ export function PayPalHostedButtonPanel({
   return (
     <div
       data-testid="paypal-hosted-button-panel"
-      data-hosted-button-id={spec.hostedButtonId}
       data-plan-id={spec.planId}
       data-cadence={spec.cadence}
       className={
@@ -97,7 +92,7 @@ export function PayPalHostedButtonPanel({
               isLight ? 'text-neutral-500' : 'text-[var(--snt-text-muted)]'
             }`}
           >
-            Selected Plan · PayPal Hosted Button
+            Selected Plan · PayPal Checkout
           </p>
           <p
             className={`text-xs font-semibold ${
@@ -105,13 +100,6 @@ export function PayPalHostedButtonPanel({
             }`}
           >
             {spec.planLabel} — {spec.priceLabel}
-          </p>
-          <p
-            className={`text-[11px] font-mono ${
-              isLight ? 'text-neutral-600' : 'text-[var(--snt-text-secondary)]'
-            }`}
-          >
-            Button ID: {spec.hostedButtonId}
           </p>
         </div>
 
@@ -149,10 +137,8 @@ export function PayPalHostedButtonPanel({
               : 'border-[var(--snt-border)] bg-[var(--snt-bg-inset)] text-[var(--snt-text-secondary)]'
           }`}
         >
-          PayPal Hosted Button <span className="font-mono font-medium">{spec.hostedButtonId}</span>{' '}
-          is selected for {spec.planLabel} ({spec.priceLabel}). Configure{' '}
-          <span className="font-mono">VITE_PAYPAL_CLIENT_ID</span> or server{' '}
-          <span className="font-mono">PAYPAL_CLIENT_ID</span> to render live PayPal checkout buttons.
+          Online PayPal checkout is temporarily unavailable for {spec.planLabel} ({spec.priceLabel}).
+          Please try again later or contact support.
         </div>
       ) : (
         <div className="space-y-2">
@@ -164,14 +150,14 @@ export function PayPalHostedButtonPanel({
                   : 'border-[var(--snt-border)] bg-[var(--snt-bg-inset)] text-[var(--snt-text-secondary)]'
               }`}
             >
-              Loading PayPal Hosted Button ({spec.hostedButtonId})...
+              Loading PayPal checkout...
             </div>
           )}
 
           <div
             ref={containerRef}
-            id={`paypal-container-${spec.hostedButtonId}`}
-            data-testid={`paypal-hosted-container-${spec.hostedButtonId}`}
+            id={`paypal-button-container-${spec.planId}-${spec.cadence}`}
+            data-testid={`paypal-hosted-container-${spec.planId}-${spec.cadence}`}
             className={status === 'error' ? 'hidden' : 'min-h-[42px]'}
           />
 

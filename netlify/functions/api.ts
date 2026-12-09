@@ -60,11 +60,19 @@ export const handler: Handler = async (event, context) => {
     connectLambda(event as unknown as Parameters<typeof connectLambda>[0]);
   }
 
-  // Normalize event.path before passing to serverless-http so rawQuery/path match Express routes
+  // Normalize event.path and decode base64 body if delivered by Netlify/AWS Lambda
   const incomingPath = event.path || '/';
   const normalizedPath = normalizeNetlifyPath(incomingPath);
-  const normalizedEvent =
-    normalizedPath === incomingPath ? event : { ...event, path: normalizedPath };
+  const decodedBody =
+    event.isBase64Encoded && typeof event.body === 'string'
+      ? Buffer.from(event.body, 'base64').toString('utf8')
+      : event.body;
+  const normalizedEvent = {
+    ...event,
+    path: normalizedPath,
+    body: decodedBody,
+    isBase64Encoded: false,
+  };
 
   await hydrateSharedBillingAndConfig().catch(() => {});
   const expressHandler = await getServerlessHandler();

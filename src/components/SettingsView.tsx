@@ -95,6 +95,7 @@ export function SettingsView({
     user,
     userRole,
     workspace,
+    billingStatus,
     updateOrganizationSettings,
     addOrgMember,
     updateOrgMemberRole,
@@ -593,7 +594,13 @@ export function SettingsView({
                   <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs font-mono bg-[var(--snt-bg-inset)] border border-[var(--snt-border)] rounded-md text-[var(--snt-text-primary)]">
                     <span className="inline-flex items-center gap-2">
                       <CreditCard className="w-3.5 h-3.5 text-[var(--snt-text-muted)]" />
-                      <span>{workspace.organization.plan}</span>
+                      <span>
+                        {billingStatus?.subscription &&
+                        (billingStatus.subscription.status === 'active' ||
+                          billingStatus.subscription.status === 'trialing')
+                          ? billingStatus.subscription.planId
+                          : 'No Active Paid Plan'}
+                      </span>
                     </span>
                     {onNavigate && (
                       <button

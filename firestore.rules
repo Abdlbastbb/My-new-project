@@ -28,10 +28,6 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    function isBootstrappedAdmin() {
-      return isVerifiedUser() && request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com'];
-    }
-
     function isOwner(userId) {
       return isVerifiedUser() && request.auth.uid == userId;
     }
@@ -45,7 +41,7 @@ service cloud.firestore {
     }
 
     function isOrgAdmin(orgId) {
-      return isBootstrappedAdmin() || (isOrgMember(orgId) && orgMemberRole(orgId) == 'admin');
+      return isOrgMember(orgId) && orgMemberRole(orgId) == 'admin';
     }
 
     function isOrgOperator(orgId) {
@@ -267,7 +263,7 @@ service cloud.firestore {
 
     // Users Collection (PII Isolated)
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isBootstrappedAdmin());
+      allow get: if isValidId(userId) && isOwner(userId);
       allow list: if false;
       allow create: if isValidId(userId) && isOwner(userId) && isValidUserProfile(incoming())
         && incoming().createdAt == request.time && incoming().updatedAt == request.time;
@@ -281,8 +277,8 @@ service cloud.firestore {
 
     // Organizations Collection
     match /organizations/{orgId} {
-      allow get: if isValidId(orgId) && (isOrgMember(orgId) || (resource != null && existing().ownerId == request.auth.uid) || (resource == null && isVerifiedUser()) || isBootstrappedAdmin());
-      allow list: if isVerifiedUser() && (resource.data.ownerId == request.auth.uid || request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com']);
+      allow get: if isValidId(orgId) && (isOrgMember(orgId) || (resource != null && existing().ownerId == request.auth.uid) || (resource == null && isVerifiedUser()));
+      allow list: if isVerifiedUser() && resource.data.ownerId == request.auth.uid;
       allow create: if isValidId(orgId) && isVerifiedUser() && isValidOrganization(incoming())
         && incoming().id == orgId
         && incoming().ownerId == request.auth.uid
@@ -301,7 +297,7 @@ service cloud.firestore {
       // Organization Members
       match /members/{memberId} {
         allow get: if isValidId(orgId) && isValidId(memberId) && (isOwner(memberId) || isOrgAdmin(orgId));
-        allow list: if isVerifiedUser() && (resource.data.uid == request.auth.uid || resource.data.ownerUid == request.auth.uid || request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com']);
+        allow list: if isVerifiedUser() && (resource.data.uid == request.auth.uid || resource.data.ownerUid == request.auth.uid);
         allow create: if isValidId(orgId) && isValidId(memberId) && isVerifiedUser() && isValidOrgMember(incoming())
           && incoming().uid == memberId
           && incoming().createdAt == request.time
@@ -322,7 +318,7 @@ service cloud.firestore {
       // AI Agents
       match /agents/{agentId} {
         allow get: if isValidId(orgId) && isValidId(agentId) && isOrgMember(orgId);
-        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com']);
+        allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
         allow create: if isValidId(orgId) && isValidId(agentId) && isOrgOperator(orgId) && isValidAgent(incoming())
           && incoming().id == agentId && incoming().orgId == orgId
           && incoming().createdAt == request.time && incoming().updatedAt == request.time;
@@ -339,7 +335,7 @@ service cloud.firestore {
       // Permission Policies
       match /policies/{policyId} {
         allow get: if isValidId(orgId) && isValidId(policyId) && isOrgMember(orgId);
-        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com']);
+        allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
         allow create: if isValidId(orgId) && isValidId(policyId) && isOrgAdmin(orgId) && isValidPolicy(incoming())
           && incoming().id == policyId && incoming().orgId == orgId
           && incoming().createdAt == request.time && incoming().updatedAt == request.time;
@@ -353,7 +349,7 @@ service cloud.firestore {
       // Activity Events
       match /events/{eventId} {
         allow get: if isValidId(orgId) && isValidId(eventId) && isOrgMember(orgId);
-        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com']);
+        allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
         allow create: if isValidId(orgId) && isValidId(eventId) && isOrgOperator(orgId) && isValidEvent(incoming())
           && incoming().id == eventId && incoming().orgId == orgId
           && incoming().createdAt == request.time;
@@ -369,7 +365,7 @@ service cloud.firestore {
       // Approval Queue (Terminal State Locked)
       match /approvals/{approvalId} {
         allow get: if isValidId(orgId) && isValidId(approvalId) && isOrgMember(orgId);
-        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com']);
+        allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
         allow create: if isValidId(orgId) && isValidId(approvalId) && isOrgOperator(orgId) && isValidApproval(incoming())
           && incoming().id == approvalId && incoming().orgId == orgId
           && incoming().status == 'pending'
@@ -410,7 +406,7 @@ service cloud.firestore {
       // Security Alerts
       match /alerts/{alertId} {
         allow get: if isValidId(orgId) && isValidId(alertId) && isOrgMember(orgId);
-        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com']);
+        allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
         allow create: if isValidId(orgId) && isValidId(alertId) && isOrgOperator(orgId) && isValidAlert(incoming())
           && incoming().id == alertId && incoming().orgId == orgId
           && incoming().createdAt == request.time && incoming().updatedAt == request.time;
@@ -426,7 +422,7 @@ service cloud.firestore {
       // Immutable Audit Logs
       match /auditLogs/{logId} {
         allow get: if isValidId(orgId) && isValidId(logId) && isOrgMember(orgId);
-        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com']);
+        allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
         allow create: if isValidId(orgId) && isValidId(logId) && isOrgOperator(orgId) && isValidAuditLog(incoming())
           && incoming().id == logId && incoming().orgId == orgId
           && (!('canonicalVersion' in incoming()) || incoming().canonicalVersion == 1)
@@ -443,7 +439,7 @@ service cloud.firestore {
       // Integrations
       match /integrations/{integrationId} {
         allow get: if isValidId(orgId) && isValidId(integrationId) && isOrgMember(orgId);
-        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com']);
+        allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
         allow create: if isValidId(orgId) && isValidId(integrationId) && isOrgAdmin(orgId) && isValidIntegration(incoming())
           && incoming().id == integrationId && incoming().orgId == orgId
           && incoming().createdAt == request.time && incoming().updatedAt == request.time;
@@ -457,14 +453,14 @@ service cloud.firestore {
       // Server-Controlled Billing Subscriptions (Client Writes Strictly Forbidden)
       match /subscriptions/{subId} {
         allow get: if isValidId(orgId) && isValidId(subId) && isOrgMember(orgId);
-        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com']);
+        allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
         allow create, update, delete: if false;
       }
 
       // Verified Billing Invoices (Client Writes Strictly Forbidden)
       match /invoices/{invoiceId} {
         allow get: if isValidId(orgId) && isValidId(invoiceId) && isOrgMember(orgId);
-        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || request.auth.token.email in ['abdlbastbouargoub63@gmail.com', 'bwrgwbbdalbast@gmail.com']);
+        allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
         allow create, update, delete: if false;
       }
     }

@@ -88,7 +88,8 @@ test('Public PayPal client ID resolution rejects placeholders, aligns matching I
     environment: 'production',
   });
   assert.equal(mismatched.clientId, null);
-  assert.match(mismatched.mismatchError ?? '', /does not match/i);
+  assert.match(mismatched.mismatchError ?? '', /mismatch/i);
+  assert.equal(/PAYPAL_CLIENT_ID/i.test(mismatched.mismatchError ?? ''), false);
 
   assert.deepEqual(
     resolvePayPalPublicClientConfig({
@@ -166,7 +167,7 @@ test('Hosted Button notice does not claim automatic subscription activation with
   assert.ok(HOSTED_BUTTON_SERVER_VERIFICATION_NOTICE.toLowerCase().includes('verified by the server'));
 });
 
-test('resolvePayPalPublicClientConfig trims accidental surrounding quotes and resolves Hosted Buttons when catalog is unavailable', () => {
+test('resolvePayPalPublicClientConfig trims accidental quotes and fails closed until server readiness confirms checkout', () => {
   const validClientId =
     'BAAqGK0wAmgsTwTXgnX_piBISptBcHzFCn7A2jmZRgnIN-1NCiKE0zIPyW3phNzk0IWoDD5Tu0DdN6wNP8';
 
@@ -179,26 +180,89 @@ test('resolvePayPalPublicClientConfig trims accidental surrounding quotes and re
   assert.equal(quoted.environment, 'production');
   assert.equal(quoted.mismatchError, null);
 
-  // Even if /api/v1/billing/catalog hasn't loaded or returned 404, valid VITE_PAYPAL_CLIENT_ID enables Hosted Buttons
+  // Fail closed when server capabilities haven't loaded (never bypass readiness checks from VITE env alone)
   const strategyNoCaps = resolveClientCheckoutStrategy({
     capabilities: null,
     publicClientIdOverride: quoted.clientId,
     publicEnvironmentOverride: 'production',
   });
-  assert.equal(strategyNoCaps.mode, 'paypal_hosted_buttons');
-  if (strategyNoCaps.mode === 'paypal_hosted_buttons') {
-    assert.equal(strategyNoCaps.clientId, validClientId);
-    assert.equal(strategyNoCaps.environment, 'production');
+  assert.equal(strategyNoCaps.mode, 'error');
+
+  // Fail closed when capabilities indicate serverVerificationReady: false
+  const strategyUnverifiedServer = resolveClientCheckoutStrategy({
+    capabilities: {
+      activeProvider: 'paypal',
+      checkoutArchitecture: 'hosted_buttons',
+      supportsPayPalSdkCheckout: true,
+      paypalClientId: validClientId,
+      environment: 'production',
+      hostedButtons: {
+        enabled: true,
+        clientIdConfigured: true,
+        serverVerificationReady: false,
+        environment: 'production',
+        blockedReason: 'Server verification incomplete',
+      },
+      commercial: {
+        checkoutArchitecture: 'hosted_buttons',
+        pricesConfirmed: true,
+        allRequiredPlanIdsConfigured: true,
+        companyTrialApprovedByAdmin: false,
+        companyTrialDays: 0,
+        checkoutEnabled: true,
+        sandboxTested: false,
+        readinessState: 'live_checkout_enabled',
+        readinessLabel: 'Unavailable',
+        planMappings: [],
+        purchasingEnabled: true,
+        purchasingBlockedReason: null,
+      },
+    },
+    publicClientIdOverride: quoted.clientId,
+    publicEnvironmentOverride: 'production',
+  });
+  assert.equal(strategyUnverifiedServer.mode, 'error');
+
+  // Enabled only when backend confirms purchasingEnabled: true and serverVerificationReady: true
+  const strategyVerifiedServer = resolveClientCheckoutStrategy({
+    capabilities: {
+      activeProvider: 'paypal',
+      checkoutArchitecture: 'hosted_buttons',
+      supportsPayPalSdkCheckout: true,
+      paypalClientId: validClientId,
+      environment: 'production',
+      hostedButtons: {
+        enabled: true,
+        clientIdConfigured: true,
+        serverVerificationReady: true,
+        environment: 'production',
+        blockedReason: null,
+      },
+      commercial: {
+        checkoutArchitecture: 'hosted_buttons',
+        pricesConfirmed: true,
+        allRequiredPlanIdsConfigured: true,
+        companyTrialApprovedByAdmin: false,
+        companyTrialDays: 0,
+        checkoutEnabled: true,
+        sandboxTested: false,
+        readinessState: 'live_checkout_enabled',
+        readinessLabel: 'PayPal Live Checkout Active',
+        planMappings: [],
+        purchasingEnabled: true,
+        purchasingBlockedReason: null,
+      },
+    },
+    publicClientIdOverride: quoted.clientId,
+    publicEnvironmentOverride: 'production',
+  });
+  assert.equal(strategyVerifiedServer.mode, 'paypal_hosted_buttons');
+  if (strategyVerifiedServer.mode === 'paypal_hosted_buttons') {
+    assert.equal(strategyVerifiedServer.clientId, validClientId);
+    assert.equal(strategyVerifiedServer.environment, 'production');
   }
 
-  // Without capabilities OR override, strategy stays fail-closed
-  const strategyMissingAll = resolveClientCheckoutStrategy({
-    capabilities: null,
-    publicClientIdOverride: null,
-  });
-  assert.equal(strategyMissingAll.mode, 'error');
-
-  // If server capabilities explicitly disable Hosted Buttons (e.g. PAYPAL_CHECKOUT_ENABLED=false), remain fail-closed
+  // If server capabilities explicitly disable checkout, remain fail-closed
   const strategyDisabledByServer = resolveClientCheckoutStrategy({
     capabilities: {
       activeProvider: 'paypal',
@@ -211,8 +275,7 @@ test('resolvePayPalPublicClientConfig trims accidental surrounding quotes and re
         clientIdConfigured: true,
         serverVerificationReady: true,
         environment: 'production',
-        blockedReason: 'PayPal Checkout is currently disabled (PAYPAL_CHECKOUT_ENABLED=false).',
-        buttons: [],
+        blockedReason: 'PayPal Checkout is temporarily disabled.',
       },
       commercial: {
         checkoutArchitecture: 'hosted_buttons',
@@ -226,7 +289,7 @@ test('resolvePayPalPublicClientConfig trims accidental surrounding quotes and re
         readinessLabel: 'Live checkout disabled',
         planMappings: [],
         purchasingEnabled: false,
-        purchasingBlockedReason: 'PayPal Checkout is currently disabled (PAYPAL_CHECKOUT_ENABLED=false).',
+        purchasingBlockedReason: 'PayPal Checkout is temporarily disabled.',
       },
     },
     publicClientIdOverride: validClientId,

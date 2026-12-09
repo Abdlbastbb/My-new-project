@@ -757,14 +757,27 @@ export function AuthGate({ initialAuthMode = 'signin' }: { initialAuthMode?: Aut
                 const companyTrialEnabled = Boolean(
                   plan.id === 'COMPANY' && billingCatalog?.capabilities?.companyTrialEnabled
                 );
+                const planCatalogEntry = billingCatalog?.plans?.find((p) => p.id === plan.id);
+                const planPurchasable =
+                  planCatalogEntry?.purchasable ??
+                  Boolean(
+                    billingCatalog?.capabilities?.commercial?.purchasingEnabled &&
+                      (billingCatalog?.capabilities?.checkoutArchitecture !== 'hosted_buttons' ||
+                        billingCatalog?.capabilities?.hostedButtons?.serverVerificationReady !== false)
+                  );
+                const checkoutReady =
+                  Boolean(billingCatalog?.capabilities?.commercial?.purchasingEnabled) &&
+                  Boolean(planPurchasable) &&
+                  Boolean(payPalPublicConfig.clientId) &&
+                  !payPalPublicConfig.mismatchError;
 
                 return (
                   <div
                     key={plan.id}
                     data-testid={`pricing-card-${plan.id}`}
-                    data-selected={isSelected ? 'true' : 'false'}
+                    data-selected={isSelected && checkoutReady ? 'true' : 'false'}
                     className={`rounded-lg p-6 flex flex-col justify-between space-y-6 bg-white transition-shadow ${
-                      isSelected
+                      isSelected && checkoutReady
                         ? 'border-2 border-neutral-950 ring-2 ring-neutral-950/15'
                         : plan.id === 'PROFESSIONAL'
                           ? 'border-2 border-neutral-950'
@@ -776,7 +789,7 @@ export function AuthGate({ initialAuthMode = 'signin' }: { initialAuthMode?: Aut
                         <span className="font-mono text-[11px] uppercase tracking-wider text-neutral-500">
                           {plan.id}
                         </span>
-                        {isSelected ? (
+                        {isSelected && checkoutReady ? (
                           <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-neutral-950">
                             Selected
                           </span>
@@ -785,7 +798,7 @@ export function AuthGate({ initialAuthMode = 'signin' }: { initialAuthMode?: Aut
                             Most Popular
                           </span>
                         ) : null}
-                        {!isSelected && plan.id === 'COMPANY' && companyTrialEnabled && (
+                        {!(isSelected && checkoutReady) && plan.id === 'COMPANY' && companyTrialEnabled && (
                           <span className="font-mono text-[11px] font-medium text-neutral-700">
                             7-day trial available
                           </span>
@@ -839,23 +852,29 @@ export function AuthGate({ initialAuthMode = 'signin' }: { initialAuthMode?: Aut
                     <div className="space-y-2.5 pt-2">
                       <button
                         type="button"
-                        aria-pressed={isSelected}
+                        disabled={!checkoutReady}
+                        aria-pressed={isSelected && checkoutReady}
                         data-testid={`select-plan-${plan.id}`}
-                        onClick={() =>
-                          setSelectedPricingPlanId((prev) => (prev === plan.id ? null : plan.id))
-                        }
-                        className={`w-full py-2.5 px-4 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer ${
-                          isSelected || plan.id === 'PROFESSIONAL'
-                            ? 'bg-neutral-950 text-white hover:bg-neutral-800 border border-neutral-950'
-                            : 'bg-white text-neutral-950 border border-neutral-300 hover:bg-neutral-50'
+                        onClick={() => {
+                          if (!checkoutReady) return;
+                          setSelectedPricingPlanId((prev) => (prev === plan.id ? null : plan.id));
+                        }}
+                        className={`w-full py-2.5 px-4 rounded-md text-xs font-medium whitespace-nowrap ${
+                          !checkoutReady
+                            ? 'bg-neutral-100 text-neutral-500 border border-neutral-200 cursor-not-allowed'
+                            : isSelected || plan.id === 'PROFESSIONAL'
+                              ? 'bg-neutral-950 text-white hover:bg-neutral-800 border border-neutral-950 cursor-pointer'
+                              : 'bg-white text-neutral-950 border border-neutral-300 hover:bg-neutral-50 cursor-pointer'
                         }`}
                       >
-                        {isSelected
-                          ? `${plan.name} Selected`
-                          : `Select ${plan.name} (${hostedButtonSpec.priceLabel})`}
+                        {!checkoutReady
+                          ? 'Checkout Temporarily Unavailable'
+                          : isSelected
+                            ? `${plan.name} Selected`
+                            : `Select ${plan.name} (${hostedButtonSpec.priceLabel})`}
                       </button>
 
-                      {isSelected && (
+                      {isSelected && checkoutReady && (
                         <PayPalHostedButtonPanel
                           spec={hostedButtonSpec}
                           clientId={payPalPublicConfig.clientId}
@@ -888,7 +907,7 @@ export function AuthGate({ initialAuthMode = 'signin' }: { initialAuthMode?: Aut
 
             <div className="border-t border-neutral-200 pt-5 text-xs text-neutral-600 flex flex-wrap items-center justify-between gap-3">
               <span>
-                Subscription checkout, recurring billing management, and invoice records are processed via PayPal Business Subscriptions after workspace authentication.
+                All prices are in USD. Subscriptions renew automatically on their billing interval unless canceled anytime from Workspace Billing &amp; Subscription, and workspace entitlements activate only after server verification.
               </span>
               <span className="font-mono text-[11px] text-neutral-500">
                 Security contact policy: /.well-known/security.txt
@@ -1008,7 +1027,7 @@ Body:
                   <code className="font-mono text-[var(--snt-text-primary)]">docs/deployment-guide.md</code> prior to launch.
                 </p>
                 <p className="text-[var(--snt-text-muted)] leading-relaxed">
-                  Operator commercial/security email: <span className="font-mono text-[var(--snt-text-primary)]">[OWNER TO COMPLETE via SENTINEL_SECURITY_CONTACT]</span>.
+                  Operator commercial/security email: <span className="font-mono text-[var(--snt-text-primary)]">[OWNER TO COMPLETE]</span>.
                 </p>
               </div>
             </div>

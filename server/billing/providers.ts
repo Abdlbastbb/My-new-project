@@ -657,12 +657,12 @@ export class PayPalProviderAdapter {
       configured,
       allRequiredPlanIdsConfigured,
     });
-    const hostedButtonsCheckoutEnabled =
-      clientIdConfigured &&
-      !clientAlignment.mismatch &&
-      checkoutFlagRaw !== 'false';
     const hostedServerVerificationReady =
       clientIdConfigured && clientSecretConfigured && webhookIdConfigured;
+    const hostedButtonsCheckoutEnabled =
+      hostedServerVerificationReady &&
+      !clientAlignment.mismatch &&
+      checkoutFlagRaw !== 'false';
 
     const hostedButtonsList: PayPalHostedButtonCapabilityEntry[] = ALL_PAYPAL_HOSTED_BUTTON_LIST.map(
       (spec) => ({
@@ -692,12 +692,12 @@ export class PayPalProviderAdapter {
 
     const hostedBlockedReason = clientAlignment.mismatch
       ? 'PAYPAL_CLIENT_ID and VITE_PAYPAL_CLIENT_ID do not match. Align both credentials in the same PayPal environment.'
-      : !clientIdConfigured
-        ? 'PayPal Hosted Buttons Checkout requires PAYPAL_CLIENT_ID (or VITE_PAYPAL_CLIENT_ID) matching the active PayPal environment.'
-        : checkoutFlagRaw === 'false'
-          ? `PayPal Checkout is currently disabled (PAYPAL_CHECKOUT_ENABLED=false).${
-              missingParts.length > 0 ? ` Missing: ${missingParts.join(', ')}.` : ''
-            }`
+      : checkoutFlagRaw === 'false'
+        ? `PayPal Checkout is currently disabled (PAYPAL_CHECKOUT_ENABLED=false).${
+            missingParts.length > 0 ? ` Missing: ${missingParts.join(', ')}.` : ''
+          }`
+        : !hostedServerVerificationReady
+          ? `PayPal Checkout server verification is incomplete. Missing: ${missingParts.join(', ')}.`
           : null;
 
     const readiness = resolvePayPalReadiness({
@@ -757,20 +757,26 @@ export class PayPalProviderAdapter {
         checkoutArchitecture === 'hosted_buttons' ? hostedButtonsCheckoutEnabled : checkoutEnabled,
       environment: env,
       readinessState:
-        checkoutArchitecture === 'hosted_buttons' && hostedButtonsCheckoutEnabled
-          ? env === 'production'
-            ? 'live_checkout_enabled'
-            : sandboxTested
-              ? 'sandbox_tested'
-              : 'sandbox_configured'
+        checkoutArchitecture === 'hosted_buttons'
+          ? hostedButtonsCheckoutEnabled
+            ? env === 'production'
+              ? 'live_checkout_enabled'
+              : sandboxTested
+                ? 'sandbox_tested'
+                : 'sandbox_configured'
+            : checkoutFlagRaw === 'false'
+              ? env === 'production'
+                ? 'live_checkout_disabled'
+                : 'sandbox_configured'
+              : 'not_configured'
           : readiness.readinessState,
       readinessLabel:
-        checkoutArchitecture === 'hosted_buttons' && hostedButtonsCheckoutEnabled
-          ? env === 'production'
-            ? hostedServerVerificationReady
+        checkoutArchitecture === 'hosted_buttons'
+          ? hostedButtonsCheckoutEnabled
+            ? env === 'production'
               ? 'Hosted Buttons live (webhook verification ready)'
-              : 'Hosted Buttons live (server verification unconfigured)'
-            : 'Hosted Buttons sandbox ready'
+              : 'Hosted Buttons sandbox ready'
+            : 'Hosted Buttons server verification incomplete'
           : readiness.readinessLabel,
       persistenceMode: getPersistenceMode(isServerless),
       webhookRegistration: {
@@ -824,16 +830,20 @@ export class PayPalProviderAdapter {
             : checkoutEnabled,
         sandboxTested,
         readinessState:
-          checkoutArchitecture === 'hosted_buttons' && hostedButtonsCheckoutEnabled
-            ? env === 'production'
-              ? 'live_checkout_enabled'
-              : 'sandbox_configured'
+          checkoutArchitecture === 'hosted_buttons'
+            ? hostedButtonsCheckoutEnabled
+              ? env === 'production'
+                ? 'live_checkout_enabled'
+                : 'sandbox_configured'
+              : 'not_configured'
             : readiness.readinessState,
         readinessLabel:
-          checkoutArchitecture === 'hosted_buttons' && hostedButtonsCheckoutEnabled
-            ? env === 'production'
-              ? 'Hosted Buttons live'
-              : 'Hosted Buttons sandbox'
+          checkoutArchitecture === 'hosted_buttons'
+            ? hostedButtonsCheckoutEnabled
+              ? env === 'production'
+                ? 'Hosted Buttons live'
+                : 'Hosted Buttons sandbox'
+              : 'Hosted Buttons server verification incomplete'
             : readiness.readinessLabel,
         planMappings,
         purchasingEnabled,
@@ -1052,7 +1062,7 @@ export class PayPalProviderAdapter {
         discoveredProductCount: 0,
         discoveredPlanCount: 0,
         autoMatchedEnvVars: [],
-        webhookStatus: webhookCfg.webhookId ? 'verified' : 'missing',
+        webhookStatus: webhookCfg.webhookId ? 'unverified' : 'missing',
         webhookUrl: webhookCfg.registeredWebhookUrl,
         webhookSource: webhookCfg.source,
         requiredWebhookEvents: REQUIRED_PAYPAL_WEBHOOK_EVENTS,
@@ -1074,7 +1084,7 @@ export class PayPalProviderAdapter {
         discoveredProductCount: 0,
         discoveredPlanCount: 0,
         autoMatchedEnvVars: [],
-        webhookStatus: webhookCfg.webhookId ? 'verified' : 'missing',
+        webhookStatus: webhookCfg.webhookId ? 'unverified' : 'missing',
         webhookUrl: webhookCfg.registeredWebhookUrl,
         webhookSource: webhookCfg.source,
         requiredWebhookEvents: REQUIRED_PAYPAL_WEBHOOK_EVENTS,
@@ -1106,8 +1116,8 @@ export class PayPalProviderAdapter {
     if (checkoutArchitecture === 'hosted_buttons') {
       const webhooksRes = await webhooksResPromise;
 
-      let webhookStatus: 'verified' | 'missing' | 'mismatch' = webhookCfg.webhookId
-        ? 'verified'
+      let webhookStatus: 'verified' | 'missing' | 'mismatch' | 'unverified' = webhookCfg.webhookId
+        ? 'unverified'
         : 'missing';
       let webhookUrl = webhookCfg.registeredWebhookUrl;
       let webhookSource = webhookCfg.source;
@@ -1179,7 +1189,7 @@ export class PayPalProviderAdapter {
         checkoutArchitecture: 'hosted_buttons',
         oauthVerified: true,
         subscriptionsApiSupported: false,
-        accountStatusMessage: `PayPal ${env.toUpperCase()} OAuth verified for PayPal Hosted Buttons (${hostedButtonMappings.length} configured buttons: ${hostedButtonMappings.map((b) => b.hostedButtonId).join(', ')}). Hosted Button IDs are never passed to /v1/billing/plans.`,
+        accountStatusMessage: `PayPal ${env.toUpperCase()} OAuth verified (${hostedButtonMappings.length} configured checkout tiers; webhook ${webhookStatus}).`,
         discoveredProductCount: 0,
         discoveredPlanCount: 0,
         autoMatchedEnvVars: [],
@@ -1366,8 +1376,8 @@ export class PayPalProviderAdapter {
     );
 
     // Check / auto-discover registered webhook on PayPal
-    let webhookStatus: 'verified' | 'missing' | 'mismatch' = webhookCfg.webhookId
-      ? 'verified'
+    let webhookStatus: 'verified' | 'missing' | 'mismatch' | 'unverified' = webhookCfg.webhookId
+      ? 'unverified'
       : 'missing';
     let webhookUrl = webhookCfg.registeredWebhookUrl;
     let webhookSource = webhookCfg.source;
@@ -1975,8 +1985,9 @@ export class PayPalProviderAdapter {
         completedCapture?.status ?? order.status ?? 'UNKNOWN'
       ).toUpperCase();
       const isCompleted =
-        String(order.status || '').toUpperCase() === 'COMPLETED' ||
-        String(completedCapture?.status || '').toUpperCase() === 'COMPLETED';
+        captures.length > 0
+          ? String(completedCapture?.status || '').toUpperCase() === 'COMPLETED'
+          : String(order.status || '').toUpperCase() === 'COMPLETED';
       const customParsed = parsePayPalCustomId(
         firstUnit.custom_id ?? completedCapture?.custom_id ?? order.custom_id
       );
@@ -2421,7 +2432,7 @@ export class PayPalProviderAdapter {
         .trim()
         .toUpperCase();
       if (paymentStateRaw) {
-        paymentCompleted = paymentStateRaw === 'COMPLETED' || paymentStateRaw === 'APPROVED';
+        paymentCompleted = paymentStateRaw === 'COMPLETED';
       } else {
         paymentCompleted = true;
       }
@@ -2481,6 +2492,69 @@ export class PayPalProviderAdapter {
       hostedInvoiceUrl: null,
     };
   }
+}
+
+export function sanitizeCapabilitiesForPublic(
+  caps: ProviderCapabilitySnapshot
+): ProviderCapabilitySnapshot {
+  const publicAvailable = Boolean(caps.commercial.purchasingEnabled);
+  const publicReason = publicAvailable
+    ? 'PayPal checkout is available.'
+    : 'Checkout is temporarily unavailable. Please try again later or contact support.';
+
+  return {
+    activeProvider: caps.activeProvider,
+    providerDisplayName: 'PayPal',
+    checkoutArchitecture: caps.checkoutArchitecture,
+    configured: publicAvailable,
+    clientIdConfigured: caps.clientIdConfigured,
+    paypalClientId: publicAvailable ? caps.paypalClientId : null,
+    checkoutEnabled: publicAvailable,
+    environment: caps.environment,
+    readinessState: caps.readinessState,
+    readinessLabel: publicAvailable ? 'Checkout available' : 'Checkout unavailable',
+    supportedPaymentMethods: publicAvailable ? caps.supportedPaymentMethods : [],
+    paypal: {
+      enabledInGateway: publicAvailable,
+      supportedForCurrency: caps.paypal.supportedForCurrency,
+      available: publicAvailable && caps.paypal.supportedForCurrency,
+      currency: caps.paypal.currency,
+      reason: publicReason,
+    },
+    hostedButtons: caps.hostedButtons
+      ? {
+          enabled: Boolean(caps.hostedButtons.enabled && caps.hostedButtons.serverVerificationReady),
+          clientIdConfigured: caps.hostedButtons.clientIdConfigured,
+          serverVerificationReady: caps.hostedButtons.serverVerificationReady,
+          environment: caps.hostedButtons.environment,
+          blockedReason: publicAvailable ? null : publicReason,
+        }
+      : undefined,
+    supportsPayPalSdkCheckout: publicAvailable && caps.supportsPayPalSdkCheckout,
+    supportsHostedRedirectFallback: publicAvailable && caps.supportsHostedRedirectFallback,
+    supportsCustomerPortal: false,
+    supportsTrialWithPaymentMethod: caps.supportsTrialWithPaymentMethod,
+    trialDays: caps.trialDays,
+    companyTrialDays: caps.companyTrialDays,
+    companyTrialEnabled: caps.companyTrialEnabled,
+    annualDiscountPct: caps.annualDiscountPct,
+    defaultTrialMode: caps.defaultTrialMode,
+    commercial: {
+      checkoutArchitecture: caps.commercial.checkoutArchitecture,
+      pricesConfirmed: caps.commercial.pricesConfirmed,
+      allRequiredPlanIdsConfigured: caps.commercial.allRequiredPlanIdsConfigured,
+      companyTrialApprovedByAdmin: caps.commercial.companyTrialApprovedByAdmin,
+      companyTrialDays: caps.commercial.companyTrialDays,
+      checkoutEnabled: publicAvailable,
+      sandboxTested: caps.commercial.sandboxTested,
+      readinessState: caps.commercial.readinessState,
+      readinessLabel: publicAvailable ? 'Checkout available' : 'Checkout unavailable',
+      planMappings: [],
+      purchasingEnabled: publicAvailable,
+      purchasingBlockedReason: publicAvailable ? null : publicReason,
+    },
+    unconfiguredReason: publicAvailable ? undefined : publicReason,
+  };
 }
 
 export function getBillingConfigFromEnv(): {

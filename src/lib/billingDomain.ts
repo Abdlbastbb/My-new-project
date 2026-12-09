@@ -315,7 +315,7 @@ export interface PayPalHostedButtonsCapability {
   serverVerificationReady: boolean;
   environment: 'sandbox' | 'production';
   blockedReason: string | null;
-  buttons: PayPalHostedButtonCapabilityEntry[];
+  buttons?: PayPalHostedButtonCapabilityEntry[];
 }
 
 export type BillingPersistenceMode = 'netlify_blobs' | 'local_disk' | 'ephemeral_tmp';
@@ -353,7 +353,7 @@ export interface PayPalCatalogVerificationReport {
   discoveredProductCount: number;
   discoveredPlanCount: number;
   autoMatchedEnvVars: string[];
-  webhookStatus: 'verified' | 'missing' | 'mismatch';
+  webhookStatus: 'verified' | 'missing' | 'mismatch' | 'unverified';
   webhookUrl: string | null;
   webhookSource: 'env' | 'stored' | 'missing';
   requiredWebhookEvents: string[];
@@ -392,8 +392,8 @@ export interface ProviderCapabilitySnapshot {
   configured: boolean;
   clientIdConfigured: boolean;
   paypalClientId: string | null;
-  clientSecretConfigured: boolean;
-  webhookIdConfigured: boolean;
+  clientSecretConfigured?: boolean;
+  webhookIdConfigured?: boolean;
   checkoutEnabled: boolean;
   environment: 'sandbox' | 'production';
   readinessState: PayPalReadinessState;
@@ -844,17 +844,9 @@ export function resolveClientCheckoutStrategy(input: {
       : '';
 
   if (!capabilities) {
-    if (isValidPayPalClientId(normalizedOverride)) {
-      return {
-        mode: 'paypal_hosted_buttons',
-        clientId: normalizedOverride,
-        environment: publicEnvironmentOverride === 'sandbox' ? 'sandbox' : 'production',
-        currency: normalizeCurrencyCode(session?.currency, 'USD'),
-      };
-    }
     return {
       mode: 'error',
-      reason: 'PayPal billing capabilities have not finished loading.',
+      reason: 'Checkout is temporarily unavailable while billing verification completes.',
     };
   }
 
@@ -864,7 +856,9 @@ export function resolveClientCheckoutStrategy(input: {
 
   if (capabilities.checkoutArchitecture === 'hosted_buttons') {
     if (
+      capabilities.commercial.purchasingEnabled &&
       capabilities.hostedButtons?.enabled &&
+      capabilities.hostedButtons?.serverVerificationReady !== false &&
       isValidPayPalClientId(resolvedClientId)
     ) {
       const hostedEnv: 'sandbox' | 'production' =
@@ -883,7 +877,7 @@ export function resolveClientCheckoutStrategy(input: {
       reason:
         capabilities.hostedButtons?.blockedReason ||
         capabilities.commercial.purchasingBlockedReason ||
-        'PayPal Hosted Buttons checkout requires a valid PayPal Client ID matching the active environment.',
+        'PayPal checkout is temporarily unavailable. Please try again later or contact support.',
     };
   }
 
@@ -913,6 +907,6 @@ export function resolveClientCheckoutStrategy(input: {
     mode: 'error',
     reason:
       capabilities.commercial.purchasingBlockedReason ||
-      'PayPal Subscriptions Checkout requires PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET, PAYPAL_WEBHOOK_ID, and PayPal Plan IDs.',
+      'PayPal checkout is temporarily unavailable. Please contact an administrator.',
   };
 }

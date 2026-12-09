@@ -139,6 +139,10 @@ import {
   type DelegationRequestInput,
   type ServiceIdentityRecord,
 } from './server/identity/serviceIdentityService.ts';
+import {
+  scrubOpenAISecret,
+  verifyOpenAIConnectivity,
+} from './server/integrations/openaiConfig.ts';
 
 function resolveServerBaseDir(): string {
   try {
@@ -310,10 +314,14 @@ function generateAgentKey(): { plaintextKeyOnce: string; apiKeyPrefix: string; a
 }
 
 function scrubSecretValues(input: string): string {
-  let sanitized = redactSensitiveData(input);
+  let sanitized = scrubOpenAISecret(input);
   const ppSecret = process.env.PAYPAL_CLIENT_SECRET?.trim();
   if (ppSecret && ppSecret.length >= 6) {
     sanitized = sanitized.split(ppSecret).join('[REDACTED_PAYPAL_SECRET]');
+  }
+  const ppWebhookId = process.env.PAYPAL_WEBHOOK_ID?.trim();
+  if (ppWebhookId && ppWebhookId.length >= 6) {
+    sanitized = sanitized.split(ppWebhookId).join('[REDACTED_WEBHOOK_ID]');
   }
   return sanitized;
 }
@@ -447,6 +455,7 @@ const auditWriteQueues = new Map<string, Promise<unknown>>();
 const ipRateLimiter = new SlidingWindowRateLimiter(3000, 60_000);
 const billingPublicRateLimiter = new SlidingWindowRateLimiter(120, 60_000);
 const billingWebhookRateLimiter = new SlidingWindowRateLimiter(300, 60_000);
+const openaiVerifyRateLimiter = new SlidingWindowRateLimiter(20, 60_000);
 const agentRateLimiter = new SlidingWindowRateLimiter(60, 60_000);
 const failedAuthTracker = new SlidingWindowRateLimiter(200, 5 * 60_000);
 const dedupeGuard = new DuplicateEventGuard(3_600_000);
@@ -5650,6 +5659,43 @@ export async function createSentinelApp(options?: {
     });
   });
 
+  // Admin-only minimal server-side OpenAI API configuration & connectivity verification (metadata-only /v1/models check)
+  app.get('/api/v1/integrations/openai/verify', async (req, res) => {
+    const authResult = await authorizeDashboardRequest(req);
+    if (!authResult.ok) {
+      return res.status(authResult.status).json({ error: authResult.error });
+    }
+    const orgId = typeof req.query.orgId === 'string' && req.query.orgId.trim() ? req.query.orgId.trim() : DEMO_ORG_ID;
+    const orgCheck = resolveDashboardOrg(authResult, orgId, 'admin');
+    if (!orgCheck.ok) {
+      return res.status(orgCheck.status).json({ code: 'RBAC_DENIED', error: orgCheck.error });
+    }
+    const clientIp = req.ip || 'unknown';
+    const limit = openaiVerifyRateLimiter.check(`openai_verify:${orgId}:${clientIp}`);
+    if (!limit.allowed) {
+      res.setHeader('Retry-After', String(limit.retryAfterSec));
+      return res.status(429).json({
+        code: 'OPENAI_VERIFY_RATE_LIMITED',
+        error: 'Too many OpenAI verification checks. Retry after cooldown.',
+        retryAfterSec: limit.retryAfterSec,
+      });
+    }
+
+    const result = await verifyOpenAIConnectivity();
+    const responseStatus = result.status === 'configured_and_reachable' ? 200 : result.httpStatus;
+    return res.status(responseStatus).json({
+      orgId,
+      status: result.status,
+      configured: result.configured,
+      reachable: result.reachable,
+      httpStatus: result.httpStatus,
+      ...(result.modelCount !== undefined ? { modelCount: result.modelCount } : {}),
+      ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+      message: scrubSecretValues(result.message),
+      checkedAtMs: result.checkedAtMs,
+    });
+  });
+
   // ==========================================================
   // Billing & Subscription Infrastructure Endpoints
   // ==========================================================
@@ -5933,7 +5979,9 @@ export async function createSentinelApp(options?: {
         billing: orgState.billing,
       },
       authResult.uid,
-      authResult.email
+      authResult.email,
+      Date.now(),
+      { includeAdminDiagnostics: orgCheck.role === 'admin' }
     );
     if (snapshot.subscription.status !== beforeStatus || remoteSynced) {
       await persistOrgBillingDurable(orgId);
@@ -6060,7 +6108,9 @@ export async function createSentinelApp(options?: {
             billing: orgState.billing,
           },
           authResult.uid,
-          authResult.email
+          authResult.email,
+          Date.now(),
+          { includeAdminDiagnostics: true }
         ),
       });
     } catch (err) {
@@ -6151,7 +6201,9 @@ export async function createSentinelApp(options?: {
             billing: orgState.billing,
           },
           authResult.uid,
-          authResult.email
+          authResult.email,
+          Date.now(),
+          { includeAdminDiagnostics: true }
         ),
       });
     } catch (err) {
@@ -6205,7 +6257,9 @@ export async function createSentinelApp(options?: {
             billing: orgState.billing,
           },
           authResult.uid,
-          authResult.email
+          authResult.email,
+          Date.now(),
+          { includeAdminDiagnostics: true }
         ),
       });
     } catch (err) {
