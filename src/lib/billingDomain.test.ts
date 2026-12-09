@@ -2282,3 +2282,116 @@ test('Security hardening: Hosted Buttons fails closed without server verificatio
     }
   );
 });
+
+test('Live BAA... Hosted Buttons Client ID forces production environment and supports separate REST OAuth Client ID', async () => {
+  const liveHostedId =
+    'BAALXqiSQnuHOkBKMX-nV3BPuvQyvPXhRUpccUkXium22rRqtush21Sm0TxPjRbpbqr1ia4D_BuYTBewmQ';
+  const restClientId = 'ALiveRestAppClientId0123456789ABCDEF';
+  const restSecret = 'ELiveRestAppSecret0123456789ABCDEF';
+
+  // 1. Even if PAYPAL_ENVIRONMENT=sandbox is left in Netlify env, BAA... forces production OAuth & capabilities
+  await withSavedEnv(
+    {
+      ...VALID_PAYPAL_ENV,
+      PAYPAL_ENVIRONMENT: 'sandbox',
+      PAYPAL_CLIENT_ID: liveHostedId,
+      VITE_PAYPAL_CLIENT_ID: liveHostedId,
+      PAYPAL_CLIENT_SECRET: restSecret,
+      PAYPAL_PLAN_STARTER_MONTHLY: undefined,
+      PAYPAL_PLAN_PRO_MONTHLY: undefined,
+      PAYPAL_PLAN_PRO_ANNUAL: undefined,
+      PAYPAL_PLAN_COMPANY_ANNUAL: undefined,
+    },
+    async () => {
+      assert.equal(resolvePayPalEnvironment(), 'production');
+      const requestedUrls: string[] = [];
+      const adapter = new PayPalProviderAdapter({
+        fetchImpl: async (url) => {
+          requestedUrls.push(String(url));
+          return new Response(
+            JSON.stringify({
+              error: 'invalid_client',
+              error_description: 'Client Authentication failed',
+            }),
+            { status: 401, headers: { 'Content-Type': 'application/json' } }
+          );
+        },
+      });
+      const caps = adapter.getCapabilities({
+        trialDays: 0,
+        annualDiscountPct: 0,
+        defaultTrialMode: 'payment_method_required',
+      });
+      assert.equal(caps.environment, 'production');
+      assert.equal(caps.hostedButtons?.environment, 'production');
+
+      const report = await adapter.verifyCatalogPlans({ originUrl: 'https://sentinelsoft.netlify.app' });
+      assert.equal(report.oauthVerified, false);
+      assert.ok(requestedUrls[0]?.startsWith('https://api-m.paypal.com/v1/oauth2/token'));
+      assert.match(report.accountStatusMessage, /PAYPAL_HOSTED_BUTTON_CLIENT_ID/);
+    }
+  );
+
+  // 2. When PAYPAL_HOSTED_BUTTON_CLIENT_ID is set separately, OAuth uses REST PAYPAL_CLIENT_ID while catalog exposes hosted BAA... ID
+  await withSavedEnv(
+    {
+      ...VALID_PAYPAL_ENV,
+      PAYPAL_ENVIRONMENT: 'production',
+      PAYPAL_CLIENT_ID: restClientId,
+      VITE_PAYPAL_CLIENT_ID: undefined,
+      PAYPAL_HOSTED_BUTTON_CLIENT_ID: liveHostedId,
+      PAYPAL_CLIENT_SECRET: restSecret,
+      PAYPAL_PLAN_STARTER_MONTHLY: undefined,
+      PAYPAL_PLAN_PRO_MONTHLY: undefined,
+      PAYPAL_PLAN_PRO_ANNUAL: undefined,
+      PAYPAL_PLAN_COMPANY_ANNUAL: undefined,
+    },
+    async () => {
+      let seenAuthHeader = '';
+      const adapter = new PayPalProviderAdapter({
+        fetchImpl: async (url, init) => {
+          const u = String(url);
+          if (u.includes('/v1/oauth2/token')) {
+            seenAuthHeader = String((init?.headers as Record<string, string>)?.Authorization || '');
+            return new Response(JSON.stringify({ access_token: 'tok_live', expires_in: 3600 }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          if (u.includes('/v1/notifications/webhooks')) {
+            return new Response(
+              JSON.stringify({
+                webhooks: [
+                  {
+                    id: VALID_PAYPAL_ENV.PAYPAL_WEBHOOK_ID,
+                    url: 'https://sentinelsoft.netlify.app/api/v1/billing/webhooks/paypal',
+                    event_types: [{ name: 'PAYMENT.CAPTURE.COMPLETED' }],
+                  },
+                ],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          return new Response('{}', { status: 404 });
+        },
+      });
+
+      const caps = adapter.getCapabilities({
+        trialDays: 0,
+        annualDiscountPct: 0,
+        defaultTrialMode: 'payment_method_required',
+      });
+      assert.equal(caps.checkoutArchitecture, 'hosted_buttons');
+      assert.equal(caps.environment, 'production');
+      assert.equal(caps.paypalClientId, liveHostedId);
+      assert.equal(caps.commercial.purchasingEnabled, true);
+
+      const report = await adapter.verifyCatalogPlans({ originUrl: 'https://sentinelsoft.netlify.app' });
+      assert.equal(report.oauthVerified, true);
+      assert.equal(report.webhookStatus, 'verified');
+      const decodedBasic = Buffer.from(seenAuthHeader.replace(/^Basic\s+/i, ''), 'base64').toString('utf8');
+      assert.equal(decodedBasic, `${restClientId}:${restSecret}`);
+    }
+  );
+});
+

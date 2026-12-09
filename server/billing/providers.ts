@@ -244,7 +244,23 @@ export function readEnvTrimmed(key: string): string {
   return raw.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
 }
 
+export function isLiveHostedButtonsClientId(raw: string | undefined): boolean {
+  if (typeof raw !== 'string') return false;
+  return /^BAA[A-Za-z0-9_-]{20,}$/.test(raw.trim());
+}
+
 export function resolvePayPalEnvironment(): 'sandbox' | 'production' {
+  const clientIdCandidates = [
+    readEnvTrimmed('PAYPAL_CLIENT_ID'),
+    readEnvTrimmed('PAYPAL_HOSTED_BUTTON_CLIENT_ID'),
+    readEnvTrimmed('VITE_PAYPAL_CLIENT_ID'),
+  ];
+  if (clientIdCandidates.some((id) => isLiveHostedButtonsClientId(id))) {
+    // Hosted Buttons BAA... tokens only exist in PayPal Live; routing them to
+    // api-m.sandbox.paypal.com causes HTTP 401 invalid_client authentication failures.
+    return 'production';
+  }
+
   const raw = (
     readEnvTrimmed('PAYPAL_ENVIRONMENT') ||
     readEnvTrimmed('PAYPAL_ENV') ||
@@ -258,7 +274,9 @@ export function resolvePayPalEnvironment(): 'sandbox' | 'production' {
     readEnvTrimmed('CONTEXT').toLowerCase() === 'production' ||
     readEnvTrimmed('NODE_ENV').toLowerCase() === 'production';
   const hasAnyClientId = Boolean(
-    readEnvTrimmed('PAYPAL_CLIENT_ID') || readEnvTrimmed('VITE_PAYPAL_CLIENT_ID')
+    readEnvTrimmed('PAYPAL_CLIENT_ID') ||
+      readEnvTrimmed('PAYPAL_HOSTED_BUTTON_CLIENT_ID') ||
+      readEnvTrimmed('VITE_PAYPAL_CLIENT_ID')
   );
   if (isProductionDeploy && hasAnyClientId) {
     return 'production';
@@ -529,25 +547,31 @@ export class PayPalProviderAdapter {
 
   private getClientIdAlignment(): {
     clientId: string;
+    hostedPublicClientId: string;
     clientIdConfigured: boolean;
     mismatch: boolean;
   } {
     const serverClientId = readEnvTrimmed('PAYPAL_CLIENT_ID');
     const viteClientId = readEnvTrimmed('VITE_PAYPAL_CLIENT_ID');
+    const dedicatedHostedClientId = readEnvTrimmed('PAYPAL_HOSTED_BUTTON_CLIENT_ID');
     const serverValid = isValidPayPalClientId(serverClientId);
     const viteValid = isValidPayPalClientId(viteClientId);
+    const dedicatedHostedValid = isValidPayPalClientId(dedicatedHostedClientId);
 
     if (serverValid && viteValid && serverClientId !== viteClientId) {
       return {
         clientId: '',
+        hostedPublicClientId: '',
         clientIdConfigured: false,
         mismatch: true,
       };
     }
 
     const clientId = serverValid ? serverClientId : viteValid ? viteClientId : '';
+    const hostedPublicClientId = dedicatedHostedValid ? dedicatedHostedClientId : clientId;
     return {
       clientId,
+      hostedPublicClientId,
       clientIdConfigured: isValidPayPalClientId(clientId),
       mismatch: false,
     };
@@ -750,7 +774,11 @@ export class PayPalProviderAdapter {
       configured:
         checkoutArchitecture === 'hosted_buttons' ? hostedButtonsCheckoutEnabled : configured,
       clientIdConfigured,
-      paypalClientId: clientIdConfigured ? rawClientId : null,
+      paypalClientId: clientIdConfigured
+        ? checkoutArchitecture === 'hosted_buttons'
+          ? clientAlignment.hostedPublicClientId
+          : rawClientId
+        : null,
       clientSecretConfigured,
       webhookIdConfigured,
       checkoutEnabled:
@@ -897,9 +925,12 @@ export class PayPalProviderAdapter {
     };
 
     if (res.status === 401 || data.error === 'invalid_client') {
+      const hint = isLiveHostedButtonsClientId(clientId)
+        ? 'PAYPAL_CLIENT_ID is currently set to a Hosted Buttons BAA... token; REST OAuth requires the Live REST App Client ID paired with PAYPAL_CLIENT_SECRET (you may keep BAA... in PAYPAL_HOSTED_BUTTON_CLIENT_ID).'
+        : 'Ensure Client ID, Secret, and Sandbox/Production setting match.';
       throw new BillingConfigurationError(
         'CREDENTIAL_ENVIRONMENT_MISMATCH',
-        `PayPal OAuth rejected credentials for PAYPAL_ENVIRONMENT=${env} (${data.error_description || 'invalid_client'}). Ensure Client ID, Secret, and Sandbox/Production setting match.`,
+        `PayPal OAuth rejected credentials for PAYPAL_ENVIRONMENT=${env} (${data.error_description || 'invalid_client'}). ${hint}`,
         401
       );
     }

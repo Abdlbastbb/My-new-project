@@ -286,6 +286,25 @@ export function buildPayPalDirectCheckoutAnchor(input: {
   return link;
 }
 
+function lockElementHidden(el: Element | null): void {
+  if (!(el instanceof HTMLElement)) return;
+  if (!el.hasAttribute('hidden')) {
+    el.setAttribute('hidden', '');
+  }
+  if (el.getAttribute('aria-hidden') !== 'true') {
+    el.setAttribute('aria-hidden', 'true');
+  }
+  if (!el.inert) {
+    el.inert = true;
+  }
+  if (!el.classList.contains('hidden!')) {
+    el.classList.add('hidden!');
+  }
+  if (el.classList.contains('visible')) {
+    el.classList.remove('visible');
+  }
+}
+
 export function applyDirectPayPalCheckoutLink(input: {
   container: HTMLElement;
   hostedButtonId: string;
@@ -316,18 +335,12 @@ export function applyDirectPayPalCheckoutLink(input: {
   const sdkButtonContainer =
     container.querySelector(`#js-sdk-container-${hostedButtonId}`) ??
     container.querySelector('.js-sdk-container');
+  lockElementHidden(sdkButtonContainer);
 
-  if (sdkButtonContainer instanceof HTMLElement) {
-    sdkButtonContainer.setAttribute('hidden', '');
-    sdkButtonContainer.setAttribute('aria-hidden', 'true');
-    sdkButtonContainer.inert = true;
-    sdkButtonContainer.classList.add('hidden!');
-  }
-
+  // Also lock #generic-error ("Something went wrong. Contact the merchant for help.") hidden
+  // so unawaited PayPal inner SDK render callbacks cannot expose it above our working buttons.
   const genericErrorEl = container.querySelector('#generic-error');
-  if (genericErrorEl instanceof HTMLElement) {
-    genericErrorEl.classList.remove('visible');
-  }
+  lockElementHidden(genericErrorEl);
 
   const directLink = buildPayPalDirectCheckoutAnchor({
     doc,
@@ -356,6 +369,7 @@ export async function renderPayPalHostedButton(
   }
 
   let destroyed = false;
+  let observer: MutationObserver | null = null;
 
   const paypal = await getPayPalHostedButtonsClient({
     clientId: options.clientId,
@@ -388,9 +402,28 @@ export async function renderPayPalHostedButton(
     environment: options.environment,
   });
 
+  if (typeof MutationObserver !== 'undefined') {
+    observer = new MutationObserver(() => {
+      if (destroyed) return;
+      lockElementHidden(
+        options.container.querySelector(`#js-sdk-container-${hostedButtonId}`) ??
+          options.container.querySelector('.js-sdk-container')
+      );
+      lockElementHidden(options.container.querySelector('#generic-error'));
+    });
+    observer.observe(options.container, {
+      attributes: true,
+      attributeFilter: ['class', 'hidden', 'aria-hidden'],
+      childList: true,
+      subtree: true,
+    });
+  }
+
   return {
     destroy: () => {
       destroyed = true;
+      observer?.disconnect();
+      observer = null;
       options.container.replaceChildren();
     },
   };
