@@ -176,9 +176,14 @@ const APP_VERSION = resolvePackageVersion();
 function isServerlessRuntime(): boolean {
   return Boolean(
     process.env.AWS_LAMBDA_FUNCTION_NAME ||
-      process.env.NETLIFY === 'true' ||
+      process.env.AWS_EXECUTION_ENV ||
       process.env.LAMBDA_TASK_ROOT ||
-      process.env.NETLIFY_LOCAL === 'true'
+      process.env.NETLIFY === 'true' ||
+      process.env.NETLIFY === '1' ||
+      process.env.NETLIFY_LOCAL === 'true' ||
+      process.env.NETLIFY_BLOBS_CONTEXT ||
+      process.env.NETLIFY_SITE_ID ||
+      process.env.DEPLOY_ID
   );
 }
 

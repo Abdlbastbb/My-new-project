@@ -33,7 +33,7 @@ import {
   readEnvTrimmed,
   sanitizeCapabilitiesForPublic,
 } from '../../server/billing/providers';
-import { normalizeNetlifyPath } from '../../netlify/functions/api';
+import { hasValidNetlifyBlobsPayload, normalizeNetlifyPath } from '../../netlify/functions/api';
 import {
   clearDynamicPayPalConfigCache,
   hydrateDynamicPayPalConfig,
@@ -2076,12 +2076,36 @@ test('Quoted Netlify PayPal env vars normalize cleanly and Netlify Function path
   );
 
   assert.equal(normalizeNetlifyPath('/.netlify/functions/api'), '/api/health');
+  assert.equal(
+    normalizeNetlifyPath('/.netlify/functions/api', 'https://sentinelsoftware.netlify.app/api/v1/billing/catalog'),
+    '/api/v1/billing/catalog'
+  );
+  assert.equal(
+    normalizeNetlifyPath('/', 'https://sentinelsoftware.netlify.app/api/v1/billing/catalog'),
+    '/api/v1/billing/catalog'
+  );
   assert.equal(normalizeNetlifyPath('/.netlify/functions/api/v1/billing/catalog'), '/api/v1/billing/catalog');
   assert.equal(normalizeNetlifyPath('/.netlify/functions/api/.well-known/security.txt'), '/.well-known/security.txt');
   assert.equal(normalizeNetlifyPath('/.netlify/functions/api/security.txt'), '/.well-known/security.txt');
   assert.equal(
     normalizeNetlifyPath('/.netlify/functions/api/sentinel-enforcement-protocol.json'),
     '/.well-known/sentinel-enforcement-protocol.json'
+  );
+
+  assert.equal(hasValidNetlifyBlobsPayload({ blobs: 'not-valid', headers: {} }), false);
+  assert.equal(
+    hasValidNetlifyBlobsPayload({
+      blobs: Buffer.from(JSON.stringify({ url: 'ftp://bad', token: 'tok' }), 'utf8').toString('base64'),
+      headers: {},
+    }),
+    false
+  );
+  assert.equal(
+    hasValidNetlifyBlobsPayload({
+      blobs: Buffer.from(JSON.stringify({ url: 'https://blobs.netlify.app', token: 'tok_123' }), 'utf8').toString('base64'),
+      headers: { 'x-nf-site-id': 'site_1' },
+    }),
+    true
   );
 });
 

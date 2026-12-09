@@ -5,7 +5,13 @@
 
 [functions]
   node_bundler = "esbuild"
-  external_node_modules = ["vite", "lightningcss"]
+  external_node_modules = [
+    "@netlify/blobs",
+    "dotenv",
+    "express",
+    "firebase-admin",
+    "serverless-http"
+  ]
   included_files = ["firebase-applet-config.json"]
 
 [[redirects]]
