@@ -1,4 +1,8 @@
 import { loadScript, type PayPalNamespace } from '@paypal/paypal-js';
+import {
+  isValidPayPalHostedButtonId,
+  resolvePayPalHostedCheckoutDestination,
+} from './paypalHostedButtons';
 
 export interface PayPalHostedButtonsInstance {
   render: (container: string | HTMLElement) => Promise<void>;
@@ -210,19 +214,158 @@ export interface RenderPayPalHostedButtonOptions {
   currency?: string;
 }
 
+function isRunningInsideIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+export function buildPayPalDirectCheckoutAnchor(input: {
+  doc: Document;
+  checkoutUrl: string;
+  hostedButtonId: string;
+  embeddedInIframe?: boolean;
+}): HTMLAnchorElement {
+  const { doc, checkoutUrl, hostedButtonId } = input;
+  const embedded = input.embeddedInIframe ?? isRunningInsideIframe();
+
+  const link = doc.createElement('a');
+  link.href = checkoutUrl;
+  link.target = embedded ? '_blank' : '_top';
+  if (embedded) {
+    link.rel = 'noopener noreferrer';
+  }
+  link.setAttribute('aria-label', 'PayPal');
+  link.setAttribute('data-testid', 'paypal-direct-checkout-link');
+  link.setAttribute('data-hosted-button-id', hostedButtonId);
+  link.className =
+    'flex w-full items-center justify-center gap-1.5 rounded bg-[#ffc439] hover:bg-[#f2ba36] active:bg-[#e5ae2d] text-[#003087] text-[15px] font-bold h-[42px] px-4 transition-colors no-underline shadow-xs cursor-pointer select-none';
+
+  const svgNs = 'http://www.w3.org/2000/svg';
+  const icon = doc.createElementNS(svgNs, 'svg');
+  icon.setAttribute('viewBox', '0 0 24 24');
+  icon.setAttribute('aria-hidden', 'true');
+  icon.setAttribute('class', 'w-[18px] h-[18px] shrink-0');
+
+  const pathPrimary = doc.createElementNS(svgNs, 'path');
+  pathPrimary.setAttribute('fill', '#003087');
+  pathPrimary.setAttribute(
+    'd',
+    'M7.076 21.337H2.47a.641.641 0 0 1-.633-.74L4.944 3.72a.77.77 0 0 1 .76-.65h6.556c2.838 0 4.84 1.333 4.353 4.187-.477 2.8-2.345 4.357-5.182 4.357H8.838a.77.77 0 0 0-.76.65l-.994 5.955-.008 3.118Z'
+  );
+
+  const pathAccent = doc.createElementNS(svgNs, 'path');
+  pathAccent.setAttribute('fill', '#0070BA');
+  pathAccent.setAttribute(
+    'd',
+    'M18.926 7.405c-.55 2.98-2.464 4.74-5.483 4.74h-2.42a.77.77 0 0 0-.76.65l-1.08 6.473-.312 1.869h3.124a.641.641 0 0 0 .633-.54l.516-3.09a.641.641 0 0 1 .633-.54h1.367c2.495 0 4.287-1.158 4.863-3.952.387-1.872.078-3.368-1.081-4.61Z'
+  );
+
+  icon.appendChild(pathPrimary);
+  icon.appendChild(pathAccent);
+
+  const labelWrapper = doc.createElement('span');
+  labelWrapper.className = 'inline-flex items-baseline tracking-tight leading-none font-bold';
+
+  const paySpan = doc.createElement('span');
+  paySpan.className = 'text-[#003087] italic font-extrabold';
+  paySpan.textContent = 'Pay';
+
+  const palSpan = doc.createElement('span');
+  palSpan.className = 'text-[#0070ba] italic font-extrabold';
+  palSpan.textContent = 'Pal';
+
+  labelWrapper.appendChild(paySpan);
+  labelWrapper.appendChild(palSpan);
+
+  link.appendChild(icon);
+  link.appendChild(labelWrapper);
+  return link;
+}
+
+export function applyDirectPayPalCheckoutLink(input: {
+  container: HTMLElement;
+  hostedButtonId: string;
+  environment?: 'sandbox' | 'production';
+  embeddedInIframe?: boolean;
+}): { checkoutUrl: string } {
+  const { container, environment } = input;
+  const hostedButtonId = input.hostedButtonId.trim().toUpperCase();
+  const doc = container.ownerDocument;
+
+  const existingLink = container.querySelector('[data-testid="paypal-direct-checkout-link"]');
+  if (existingLink) {
+    existingLink.remove();
+  }
+
+  const formEl = container.querySelector('form');
+  const renderedFormAction = formEl?.getAttribute('action') ?? null;
+
+  const checkoutUrl = resolvePayPalHostedCheckoutDestination({
+    hostedButtonId,
+    environment,
+    renderedFormAction,
+  });
+
+  // Hide the failing embedded Smart Button SDK container without removing it from the DOM,
+  // because PayPal's HostedButtons.render expects #js-sdk-container-<id> to remain mounted
+  // while its unawaited inner SDK render resolves. Leave <form> and #checkout-button untouched.
+  const sdkButtonContainer =
+    container.querySelector(`#js-sdk-container-${hostedButtonId}`) ??
+    container.querySelector('.js-sdk-container');
+
+  if (sdkButtonContainer instanceof HTMLElement) {
+    sdkButtonContainer.setAttribute('hidden', '');
+    sdkButtonContainer.setAttribute('aria-hidden', 'true');
+    sdkButtonContainer.inert = true;
+    sdkButtonContainer.classList.add('hidden!');
+  }
+
+  const genericErrorEl = container.querySelector('#generic-error');
+  if (genericErrorEl instanceof HTMLElement) {
+    genericErrorEl.classList.remove('visible');
+  }
+
+  const directLink = buildPayPalDirectCheckoutAnchor({
+    doc,
+    checkoutUrl,
+    hostedButtonId,
+    embeddedInIframe: input.embeddedInIframe,
+  });
+
+  if (sdkButtonContainer && sdkButtonContainer.parentElement) {
+    sdkButtonContainer.parentElement.insertBefore(directLink, sdkButtonContainer);
+  } else if (formEl) {
+    formEl.insertBefore(directLink, formEl.firstChild);
+  } else {
+    container.appendChild(directLink);
+  }
+
+  return { checkoutUrl };
+}
+
 export async function renderPayPalHostedButton(
   options: RenderPayPalHostedButtonOptions
 ): Promise<{ destroy: () => void }> {
-  const hostedButtonId = options.hostedButtonId.trim();
-  if (!hostedButtonId) {
-    throw new Error('Hosted Button ID is required to render PayPal checkout.');
+  const hostedButtonId = options.hostedButtonId.trim().toUpperCase();
+  if (!isValidPayPalHostedButtonId(hostedButtonId)) {
+    throw new Error('A valid PayPal Hosted Button ID is required to render PayPal checkout.');
   }
+
+  let destroyed = false;
 
   const paypal = await getPayPalHostedButtonsClient({
     clientId: options.clientId,
     environment: options.environment,
     currency: options.currency,
   });
+
+  if (destroyed) {
+    return { destroy: () => {} };
+  }
 
   if (!paypal || typeof paypal.HostedButtons !== 'function') {
     throw new Error(
@@ -234,8 +377,20 @@ export async function renderPayPalHostedButton(
   const hostedButton = paypal.HostedButtons({ hostedButtonId });
   await hostedButton.render(options.container);
 
+  if (destroyed) {
+    options.container.replaceChildren();
+    return { destroy: () => {} };
+  }
+
+  applyDirectPayPalCheckoutLink({
+    container: options.container,
+    hostedButtonId,
+    environment: options.environment,
+  });
+
   return {
     destroy: () => {
+      destroyed = true;
       options.container.replaceChildren();
     },
   };

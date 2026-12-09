@@ -1,4 +1,5 @@
 import {
+  isSafePayPalApproveUrl,
   isValidPayPalClientId,
   resolvePlanCadence,
   type BillingCadence,
@@ -79,6 +80,84 @@ export const KNOWN_PAYPAL_HOSTED_BUTTON_IDS: ReadonlySet<string> = new Set(
 export function isKnownPayPalHostedButtonId(raw: unknown): boolean {
   if (typeof raw !== 'string') return false;
   return KNOWN_PAYPAL_HOSTED_BUTTON_IDS.has(raw.trim().toUpperCase());
+}
+
+export function isValidPayPalHostedButtonId(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false;
+  const normalized = raw.trim().toUpperCase();
+  if (!normalized) return false;
+  // Explicitly reject REST Subscription Plan IDs (P-...) and REST Product IDs (PROD-...).
+  if (normalized.startsWith('P-') || normalized.startsWith('PROD-')) {
+    return false;
+  }
+  return /^[A-Z0-9]{10,20}$/.test(normalized);
+}
+
+export function buildPayPalHostedCheckoutUrl(input: {
+  hostedButtonId: string;
+  environment?: 'sandbox' | 'production' | null;
+  locale?: string | null;
+  country?: string | null;
+}): string {
+  const hostedButtonId = typeof input.hostedButtonId === 'string' ? input.hostedButtonId.trim().toUpperCase() : '';
+  if (!isValidPayPalHostedButtonId(hostedButtonId)) {
+    throw new Error('Invalid PayPal Hosted Button ID for hosted checkout destination.');
+  }
+
+  const origin =
+    input.environment === 'sandbox' ? 'https://www.sandbox.paypal.com' : 'https://www.paypal.com';
+  const url = new URL(`/ncp/payment/${hostedButtonId}`, origin);
+
+  const locale = typeof input.locale === 'string' ? input.locale.trim() : '';
+  if (/^[a-z]{2}(?:-[A-Z]{2}|_[A-Z]{2})$/.test(locale)) {
+    url.searchParams.set('locale.x', locale);
+  }
+
+  const country = typeof input.country === 'string' ? input.country.trim().toUpperCase() : '';
+  if (/^[A-Z]{2}$/.test(country)) {
+    url.searchParams.set('country.x', country);
+  }
+
+  const rendered = url.toString();
+  if (!isSafePayPalApproveUrl(rendered)) {
+    throw new Error('Constructed PayPal Hosted Checkout URL failed security validation.');
+  }
+  return rendered;
+}
+
+export function resolvePayPalHostedCheckoutDestination(input: {
+  hostedButtonId: string;
+  environment?: 'sandbox' | 'production' | null;
+  renderedFormAction?: string | null;
+}): string {
+  const fallbackUrl = buildPayPalHostedCheckoutUrl({
+    hostedButtonId: input.hostedButtonId,
+    environment: input.environment,
+  });
+
+  const rawAction = typeof input.renderedFormAction === 'string' ? input.renderedFormAction.trim() : '';
+  if (!rawAction || !isSafePayPalApproveUrl(rawAction)) {
+    return fallbackUrl;
+  }
+
+  try {
+    const parsed = new URL(rawAction);
+    const expectedId = input.hostedButtonId.trim().toUpperCase();
+    const expectedPath = `/NCP/PAYMENT/${expectedId}`;
+    const host = parsed.hostname.toLowerCase();
+    const isExpectedEnvHost =
+      input.environment === 'sandbox'
+        ? host === 'www.sandbox.paypal.com' || host === 'sandbox.paypal.com'
+        : host === 'www.paypal.com' || host === 'paypal.com';
+
+    if (!isExpectedEnvHost || parsed.pathname.toUpperCase() !== expectedPath) {
+      return fallbackUrl;
+    }
+
+    return parsed.toString();
+  } catch {
+    return fallbackUrl;
+  }
 }
 
 export function resolveHostedButtonSpecByAmountCents(

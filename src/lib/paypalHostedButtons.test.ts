@@ -3,11 +3,14 @@ import assert from 'node:assert/strict';
 import {
   HOSTED_BUTTON_SERVER_VERIFICATION_NOTICE,
   PAYPAL_HOSTED_BUTTON_SPECS,
+  buildPayPalHostedCheckoutUrl,
   getPayPalHostedButtonId,
   getPayPalHostedButtonSpec,
   isKnownPayPalHostedButtonId,
+  isValidPayPalHostedButtonId,
   resolveHostedButtonForPlanCard,
   resolveHostedButtonSpecByAmountCents,
+  resolvePayPalHostedCheckoutDestination,
   resolvePayPalPublicClientConfig,
 } from './paypalHostedButtons';
 import { computePlanPricing, resolveClientCheckoutStrategy } from './billingDomain';
@@ -297,3 +300,120 @@ test('resolvePayPalPublicClientConfig trims accidental quotes and fails closed u
   });
   assert.equal(strategyDisabledByServer.mode, 'error');
 });
+
+test('Direct PayPal checkout URL builder validates Hosted Button IDs and rejects REST Product or Plan IDs', () => {
+  assert.equal(isValidPayPalHostedButtonId('G87NB5GYJ3CAL'), true);
+  assert.equal(isValidPayPalHostedButtonId('7uwwgnfp3txcj'), true);
+  assert.equal(isValidPayPalHostedButtonId('9QXYNW5PKHJ5J'), true);
+  assert.equal(isValidPayPalHostedButtonId('K256JTJ4V9H8Y'), true);
+
+  assert.equal(isValidPayPalHostedButtonId('P-9A842100AB123456X'), false);
+  assert.equal(isValidPayPalHostedButtonId('PROD-8XY12345Z9876543A'), false);
+  assert.equal(isValidPayPalHostedButtonId(''), false);
+  assert.equal(isValidPayPalHostedButtonId('short'), false);
+
+  assert.throws(() =>
+    buildPayPalHostedCheckoutUrl({
+      hostedButtonId: 'P-9A842100AB123456X',
+      environment: 'production',
+    })
+  );
+  assert.throws(() =>
+    buildPayPalHostedCheckoutUrl({
+      hostedButtonId: 'PROD-8XY12345Z9876543A',
+      environment: 'production',
+    })
+  );
+
+  // Exact per-plan PayPal Hosted Checkout URLs
+  assert.equal(
+    buildPayPalHostedCheckoutUrl({
+      hostedButtonId: resolveHostedButtonForPlanCard('STARTER', 'monthly').hostedButtonId,
+      environment: 'production',
+    }),
+    'https://www.paypal.com/ncp/payment/G87NB5GYJ3CAL'
+  );
+  assert.equal(
+    buildPayPalHostedCheckoutUrl({
+      hostedButtonId: resolveHostedButtonForPlanCard('PROFESSIONAL', 'monthly').hostedButtonId,
+      environment: 'production',
+    }),
+    'https://www.paypal.com/ncp/payment/7UWWGNFP3TXCJ'
+  );
+  assert.equal(
+    buildPayPalHostedCheckoutUrl({
+      hostedButtonId: resolveHostedButtonForPlanCard('PROFESSIONAL', 'annual').hostedButtonId,
+      environment: 'production',
+    }),
+    'https://www.paypal.com/ncp/payment/9QXYNW5PKHJ5J'
+  );
+  assert.equal(
+    buildPayPalHostedCheckoutUrl({
+      hostedButtonId: resolveHostedButtonForPlanCard('COMPANY', 'annual').hostedButtonId,
+      environment: 'production',
+    }),
+    'https://www.paypal.com/ncp/payment/K256JTJ4V9H8Y'
+  );
+
+  assert.equal(
+    buildPayPalHostedCheckoutUrl({
+      hostedButtonId: 'G87NB5GYJ3CAL',
+      environment: 'sandbox',
+      locale: 'en-US',
+      country: 'US',
+    }),
+    'https://www.sandbox.paypal.com/ncp/payment/G87NB5GYJ3CAL?locale.x=en-US&country.x=US'
+  );
+});
+
+test('resolvePayPalHostedCheckoutDestination honors valid matching form action and rejects mismatched or unsafe URLs', () => {
+  // Valid PayPal-rendered form action for Professional monthly is preserved
+  assert.equal(
+    resolvePayPalHostedCheckoutDestination({
+      hostedButtonId: '7UWWGNFP3TXCJ',
+      environment: 'production',
+      renderedFormAction: 'https://www.paypal.com/ncp/payment/7UWWGNFP3TXCJ?locale.x=en-US&country.x=US',
+    }),
+    'https://www.paypal.com/ncp/payment/7UWWGNFP3TXCJ?locale.x=en-US&country.x=US'
+  );
+
+  // Mismatched Hosted Button ID falls back to the selected plan's exact URL
+  assert.equal(
+    resolvePayPalHostedCheckoutDestination({
+      hostedButtonId: '9QXYNW5PKHJ5J',
+      environment: 'production',
+      renderedFormAction: 'https://www.paypal.com/ncp/payment/G87NB5GYJ3CAL?locale.x=en-US',
+    }),
+    'https://www.paypal.com/ncp/payment/9QXYNW5PKHJ5J'
+  );
+
+  // Spoofed origin or checkout=success injection falls back safely
+  assert.equal(
+    resolvePayPalHostedCheckoutDestination({
+      hostedButtonId: 'K256JTJ4V9H8Y',
+      environment: 'production',
+      renderedFormAction: 'https://evil.example.com/ncp/payment/K256JTJ4V9H8Y',
+    }),
+    'https://www.paypal.com/ncp/payment/K256JTJ4V9H8Y'
+  );
+
+  assert.equal(
+    resolvePayPalHostedCheckoutDestination({
+      hostedButtonId: 'K256JTJ4V9H8Y',
+      environment: 'production',
+      renderedFormAction: 'https://www.paypal.com/ncp/payment/K256JTJ4V9H8Y?checkout=success',
+    }),
+    'https://www.paypal.com/ncp/payment/K256JTJ4V9H8Y'
+  );
+
+  // Environment mismatch falls back to the configured environment host
+  assert.equal(
+    resolvePayPalHostedCheckoutDestination({
+      hostedButtonId: 'G87NB5GYJ3CAL',
+      environment: 'production',
+      renderedFormAction: 'https://www.sandbox.paypal.com/ncp/payment/G87NB5GYJ3CAL',
+    }),
+    'https://www.paypal.com/ncp/payment/G87NB5GYJ3CAL'
+  );
+});
+
